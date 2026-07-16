@@ -1,0 +1,18 @@
+# 默认由两位负责人共同关注。
+*                           @hn666 @Jy1-Xu
+
+# 人设一致性模块由人设负责人审核。
+/persona_consistency/       @hn666
+
+# 对话策略模块由对话策略负责人审核。
+/dialogue_strategy/         @Jy1-Xu
+
+# 公共模块由两位负责人共同关注；任意一位批准即可满足
+# GitHub 的 Code Owner 审核要求。
+/llm_clients/               @hn666 @Jy1-Xu
+/pipeline.py                @hn666 @Jy1-Xu
+/tests/                     @hn666 @Jy1-Xu
+/requirements.txt           @hn666 @Jy1-Xu
+
+# 仓库协作规则与自动化配置由总负责人维护。
+/.github/                   @hn666
