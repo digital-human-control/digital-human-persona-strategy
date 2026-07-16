@@ -1,0 +1,151 @@
+name: PR Path Check
+
+on:
+  pull_request:
+    branches:
+      - dev-persona
+      - dev-dialogue
+      - dev-llm
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  validate-paths:
+    name: Validate target paths
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check changed files against target branch
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const pullNumber = context.payload.pull_request.number;
+            const targetBranch = context.payload.pull_request.base.ref;
+
+            const branchModules = {
+              'dev-persona': {
+                directory: 'persona_consistency/',
+                label: '人设一致性',
+              },
+              'dev-dialogue': {
+                directory: 'dialogue_strategy/',
+                label: '对话策略',
+              },
+              'dev-llm': {
+                directory: 'llm_clients/',
+                label: '大模型接口',
+              },
+            };
+
+            const moduleDirectories = Object.fromEntries(
+              Object.entries(branchModules).map(([branch, module]) => [
+                module.directory,
+                { branch, label: module.label },
+              ]),
+            );
+
+            const publicDirectories = [
+              'tests/',
+              'docs/',
+              '.github/',
+            ];
+
+            const publicRootFiles = new Set([
+              'README.md',
+              'pipeline.py',
+              'requirements.txt',
+              '.gitignore',
+              'LICENSE',
+            ]);
+
+            const changedFiles = await github.paginate(
+              github.rest.pulls.listFiles,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: pullNumber,
+                per_page: 100,
+              },
+            );
+
+            const changedPaths = changedFiles.map((file) => file.filename);
+            const detectedModules = new Map();
+            const unknownPaths = [];
+
+            for (const path of changedPaths) {
+              const moduleEntry = Object.entries(moduleDirectories).find(
+                ([directory]) => path.startsWith(directory),
+              );
+
+              if (moduleEntry) {
+                const [directory, module] = moduleEntry;
+                detectedModules.set(directory, module);
+                continue;
+              }
+
+              const isPublicDirectory = publicDirectories.some((directory) =>
+                path.startsWith(directory),
+              );
+              const isPublicRootFile = publicRootFiles.has(path);
+
+              if (!isPublicDirectory && !isPublicRootFile) {
+                unknownPaths.push(path);
+              }
+            }
+
+            const expectedModule = branchModules[targetBranch];
+            const mismatchedModules = [...detectedModules.entries()].filter(
+              ([directory]) => directory !== expectedModule.directory,
+            );
+
+            const moduleSummary = detectedModules.size > 0
+              ? [...detectedModules.values()].map((module) => module.label).join('、')
+              : '仅公共路径';
+
+            await core.summary
+              .addHeading('PR 路径检查')
+              .addTable([
+                [
+                  { data: '项目', header: true },
+                  { data: '结果', header: true },
+                ],
+                ['目标分支', targetBranch],
+                ['识别到的业务模块', moduleSummary],
+                ['变更文件数量', String(changedPaths.length)],
+              ])
+              .write();
+
+            const errors = [];
+
+            if (mismatchedModules.length > 0) {
+              const details = mismatchedModules.map(([directory, module]) =>
+                `${directory}（应提交到 ${module.branch}）`,
+              );
+              errors.push(
+                `目标分支 ${targetBranch} 不允许修改：${details.join('；')}。` +
+                '请更换目标分支，或将跨模块改动拆分为不同 PR。',
+              );
+            }
+
+            if (unknownPaths.length > 0) {
+              errors.push(
+                `发现未分类路径：${unknownPaths.join('；')}。` +
+                '请先在 PR 路径检查工作流中登记这些路径。',
+              );
+            }
+
+            if (errors.length > 0) {
+              core.setFailed(errors.join('\n'));
+              return;
+            }
+
+            core.info(
+              `路径检查通过：${moduleSummary} → ${targetBranch}，` +
+              `共检查 ${changedPaths.length} 个文件。`,
+            );
