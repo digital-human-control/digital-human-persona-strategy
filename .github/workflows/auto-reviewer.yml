@@ -1,4 +1,4 @@
-name: Auto Request Reviewers
+﻿name: Auto Request Reviewers
 
 on:
   pull_request_target:
@@ -28,7 +28,7 @@ jobs:
 
     steps:
       - name: Select and request reviewers
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -104,3 +104,4 @@ jobs:
             });
 
             core.info(`Requested reviewers: ${pendingReviewers.join(", ")}`);
+
