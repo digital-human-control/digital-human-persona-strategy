@@ -34,7 +34,7 @@ jobs:
                     'persona_consistency/',
                     'persona_schema/',
                     'personas/',
-                    'evaluation/characterbench/',
+                    'evaluation/',
                   ],
                   label: '人设一致性',
               },
