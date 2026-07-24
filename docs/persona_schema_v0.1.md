@@ -1,225 +1,249 @@
-# persona_schema_v0.1 设计说明
-
-对应 GitHub Issue 3 / B1。
+# persona_schema v0.1 共享人设约束契约
 
 ## 1. 定位
 
-`persona_schema/` 是**共享契约层**（shared contract package），不是"第三方共享包"——
-它是项目内部的，被 `persona_consistency`（一致性检测消费方）和 `dialogue_strategy`
-（策略管理消费方）共同只读依赖，不属于其中任何一个。
+`persona_schema/` 是项目内部共享契约层，被以下模块只读消费：
+
+- A3 离线 P 资产建设；
+- B2 人设一致性检测；
+- 对话策略管理；
+- A5 benchmark target linking；
+- 公共编排与日志追溯。
 
 它负责：
-- 定义一个角色的人设由哪五类约束构成；
-- 定义约束如何序列化到 YAML；
-- 定义 constraint_id 如何生成；
-- 加载时做基本的完整性校验。
+
+- 定义角色人设由哪些约束构成；
+- 定义约束如何序列化；
+- 定义 `constraint_id` 如何生成；
+- 加载时执行 fail-fast 完整性校验。
 
 它不负责：
-- 判断一段回复是否跑偏（`persona_consistency/checker.py` 的职责）；
-- 选择用什么对话策略（`dialogue_strategy/manager.py` 的职责）。
 
-## 2. 目录位置
+- 判断回复是否跑偏；
+- 选择对话策略；
+- 从 CharacterBench 自动生成正式 P；
+- 决定 benchmark 样本关联哪条约束。
 
-```
-digital-human-persona-strategy/
-├─ persona_schema/              # 本包：schema定义本身
-│  ├─ __init__.py
-│  ├─ models.py                 # 约束的"形状"
-│  ├─ id_generator.py           # constraint_id 确定性生成
-│  └─ loader.py                 # 读写 + 反序列化时的完整性校验
-│
-├─ personas/                    # 具体角色的实例数据（数据，不是代码）
-│  ├─ README.md
-│  └─ examples/                 # 示例/测试用角色，不是正式上线角色
-│     └─ persona_bai_zhantang.yaml
-│
-├─ persona_consistency/         # 消费方①：import persona_schema
-├─ dialogue_strategy/           # 消费方②：import persona_schema
-│
-├─ evaluation/characterbench/   # 离线数据集/评测工具，独立生命周期，不进本PR
-│
-├─ tests/persona_schema/
-│  └─ test_persona_schema.py
-│
-└─ docs/persona_schema_v0.1.md  # 本文档
+## 2. 目录与消费方式
+
+```text
+persona_schema/
+├─ models.py
+├─ id_generator.py
+└─ loader.py
+
+personas/
+└─ examples/
+
+persona_consistency/   # 只读消费
+ dialogue_strategy/    # 只读消费
+ evaluation/           # 离线构建与评测
 ```
 
-`persona_consistency/models.py` 和 `dialogue_strategy/models.py` 放的是**各自模块特有**
-的数据结构（检测结果、策略指令卡等），不是人设本身的schema——同名文件放不同内容，
-不冲突。
-
-## 3. 运行时依赖方式：组合根加载一次，两个模块各自只读注入
-
-**不要**让 `persona_consistency` 和 `dialogue_strategy` 各自调用 `load_persona()`。
-两次独立加载可能读到不同版本，而且两个模块本不需要知道人设数据存在文件里。
+运行时由组合根统一加载一次，再注入两个业务模块：
 
 ```python
 from persona_schema.loader import load_persona
 
-persona = load_persona(persona_path)                          # 只加载一次
-
+persona = load_persona(persona_path)
 strategy_manager = DialogueStrategyManager(persona_constraints=persona)
 consistency_checker = PersonaConsistencyChecker(persona_constraints=persona)
 ```
 
+两个业务模块不直接读取 YAML，也不各自加载不同版本。
+
+## 3. 五类约束
+
+### 3.1 `identity_facts`
+
+表达角色自身可核验的稳定事实，例如背景、经历、成就、兴趣和人格特征。
+
+### 3.2 `relationships`
+
+表达目标 persona 与其他实体之间的关系。
+
+必须保留：
+
+- relation type；
+- target entity；
+- relation status；
+- source relation；
+- evidence；
+- owner 是否确实为目标 persona。
+
+复杂 owner 归属不得仅凭词面关键词直接确认，应进入 A3-MC、A3-L1.5 或 A3-L2。
+
+当前 `RelationType` 包含基础关系和由真实数据补充的 classmate、family_member、in_law、teammate、ally、authority 等类型；`RelationStatus` 使用 current/former/unknown 表达关系状态。
+
+### 3.3 `value_boundaries`
+
+表达角色对明确主题的稳定立场、偏好与价值边界。
+
+只有原始证据足以支持 topic 和 preferred position 时，才允许进入正式 P snapshot。
+
+### 3.4 `prohibited_items`
+
+v0.1 提供结构占位，用于未来表达明确禁止、拒绝或不可接受的内容。
+
+当前 CharacterBench A3-L1 不能稳定产出此类约束。没有可靠 evidence 和 `human_confirmed` 结论时必须标记 unsupported，不得为了 B2 检测范围补造约束。
+
+### 3.5 `language_style`
+
+v0.1 提供语言风格结构，但当前离线数据只支持有限维度。无法稳定映射的风格描述不得直接进入正式 P snapshot。
+
+## 4. A3 映射提醒
+
+原始 domain 只能作为候选提示，不能直接静态映射为 constraint type。
+
+例如，原始“社会关系”记录可能实际属于：
+
+- identity fact；
+- value boundary；
+- aspiration；
+- unsupported。
+
+A3-L1 必须保留 mapping confidence、mapping method 和 unsupported 状态。复杂关系归属进入 A3-MC/A3-L1.5/A3-L2，不继续扩充词面规则。
+
+## 5. 状态分层
+
+不同阶段的状态不能混用：
+
+```text
+A3-L1 mapping_status:
+  auto_mapped | needs_review
+
+A3-L1.5:
+  llm_proposed | abstain
+
+A3-L2 human decision:
+  human_confirmed | rejected | unsupported | pending
 ```
-personas/*.yaml
-      ↓
-persona_schema.loader
-      ↓
-PersonaConstraints对象（frozen，不可变）
-      ↓
-pipeline.py 统一注入
-      ├─→ dialogue_strategy
-      └─→ persona_consistency
+
+只有 `human_confirmed` 可以进入 P snapshot。
+
+- `auto_mapped` 不等于 `human_confirmed`；
+- `llm_proposed` 不等于 `human_confirmed`；
+- `pending` 不得进入 preview、rc1 或 v1.0；
+- `rejected` 和 `unsupported` 必须与正式约束隔离。
+
+## 6. 映射风险与 Issue 优先级
+
+A3 映射风险使用：
+
+```text
+mapping_risk_tier = MR0-MR5
 ```
 
-两个业务模块因此：
-- 都不知道 YAML 文件放在哪里，都不处理文件 IO；
-- 都只依赖 `PersonaConstraints` 这一个接口；
-- 不会加载出两个不同版本的人设；
-- 以后把 YAML 换成数据库，不需要改这两个模块。
+GitHub Issue 业务优先级使用：
 
-## 4. 五类约束结构
-
-两层：`identity_facts`/`relationships` 必须可直接支撑 A3 映射；`value_boundaries`
-基础结构；`prohibited_items`/`language_style` 扩展结构（形状已定，完整判定逻辑留到后续）。
-
-| 约束类型 | 子类型/受控词表 | 说明 |
-|---|---|---|
-| `identity_facts` | `IdentitySubtype`: background/experience/achievement/interest/personality | |
-| `relationships` | `RelationType`（19值，见下）+ `RelationStatus`: current/former/unknown | 原始 CharacterBench 措辞保留在 `source_relation` |
-| `value_boundaries` | `strength`: soft/hard | |
-| `prohibited_items` | `severity`: soft/hard | |
-| `language_style` | — | 至少一个属性非空才允许创建 |
-
-**`RelationType` 词表**（基于对250条 `attribute_consistency_bot` 真实数据中全部43条
-`relationship_setting` 记录的核验确定，不是凭空猜的）：
-
-基础13类：`spouse` `parent` `child` `sibling` `friend` `colleague` `teacher` `student`
-`employer` `employee` `partner` `rival` `other`
-
-数据驱动新增6类：`classmate`（同班同学，≥3条真实样本）`family_member`（"视为家人"等
-非血缘家人关系）`in_law`（姻亲：妹夫、大舅子等）`teammate`（教练/队友复合关系）
-`ally`（结盟/同伴关系）`authority`（君主/统治者与臣民关系）
-
-明确不单独开类型的近义词（归入更通用类型，原文进 `source_relation`）：
-`confidant`→friend；`coach`→teacher；`fan`→other；`companion`→视上下文归入 friend/partner/ally
-
-**`RelationStatus`** 处理"前女友""前妻"这类关系：不为每个"前-"关系单独开
-`RelationType`值，而是用正交的 `status` 字段（`RelationType.PARTNER` +
-`RelationStatus.FORMER`），避免枚举过度膨胀。
-
-`RelationType`/`RelationStatus` 冻结前必须确定；后续扩表会导致已生成的
-`constraint_id` 变化（哈希payload包含relation/status取值），扩表前评估好影响面。
-
-## 4.1 A3 映射提醒：不能盲信原始 domain
-
-250条真实数据核验发现：即使原始 domain 标注是"社会关系"，也有记录语义上不该
-进 `relationships`——例如"想完全控制网络舆论、成为网络女皇"（更接近
-value_boundary/aspiration）、"在E.L. Medical公司工作"（更接近
-identity_fact.background）、"穿越前家庭贫困"（identity_fact.background）。
-
-Issue 4（A3 Layer1）不能写成简单的 `domain → constraint_type` 静态映射表，
-应该是"原始domain提供候选类型 → 结合query/answer/目标事实做语义判断 → 输出最终
-constraint_type"，且要保留 `mapping_confidence` 和 `unsupported_in_schema_v0.1`
-这两个已经规划的字段——这几条真实反例正好证明它们不是过度设计。
-
-## 5. constraint_id：确定性、非自由文本哈希、且与内容强绑定
-
-规则：`<persona_id>:<constraint_type>:<subtype>:<content_hash>`
-
-`content_hash` 不是哈希调用方随手拼的字符串，而是哈希一个**结构化 payload**（按key排序
-的canonical JSON，SHA-256截断12位）。好处：
-
-- 同一逻辑约束不会因为不同人拼字符串的习惯不同得到不同ID；
-- 同一输入重复运行得到相同ID；
-- 数据重排序不改变ID；
-- 不同 persona 之间不碰撞（`persona_id` 是哈希payload之外、ID本身的前缀）；
-- 空内容在构造阶段直接抛 `ValueError`，不会生成"看起来合法"的假ID。
-
-**哪些字段进ID哈希、哪些不进，是明确的产品决策，不是随手漏掉**：
-
-| 约束类型 | 进ID（内容语义的一部分） | 不进ID（附属配置，靠persona_version追踪） |
-|---|---|---|
-| `IdentityFact` | subtype, value | — |
-| `Relationship` | subject, relation, value, **status** | — |
-| `ValueBoundary` | topic, preferred_position, **strength** | exceptions |
-| `ProhibitedItem` | scenario, prohibited_behavior（severity通过ID的subtype槊位体现） | fallback_action, trigger_patterns |
-| `LanguageStyle` | formality, sentence_length, empathy_level, preferred_phrases, **avoided_phrases** | — |
-
-粗体是相对第一版修正的地方：`strength`/`avoided_phrases`/`status` 之前漏了，
-会导致"软性倾向"和"硬性规则"、"避免说A"和"避免说B"、"现任"和"前任"在其余
-字段相同时得到同一个ID——这些都是内容语义层面的问题，必须参与哈希。
-`exceptions`/`fallback_action`/`trigger_patterns` 则是有意排除：调整豁免场景、
-兜底话术或触发词不代表"变成另一条约束"，只通过 `persona_version` 追踪。
-
-**每个类都提供 `expected_constraint_id(persona_id)`**，用当前字段值重新计算一遍ID。
-`PersonaConstraints.validate()` 会用它核对"存的ID"和"按当前内容应该是的ID"是否
-一致——只改内容不改ID（篡改，或者migration脚本半途改了一半）会被直接抓出来，
-不会像纯粹的"ID非空+不重复+前缀对"这类结构检查那样被放过。
-
-## 6. 只读约束：运行时保证，不是口头约定
-
-`PersonaConstraints` 及五类叶子结构全部 `@dataclass(frozen=True)`，集合字段全部是
-`tuple` 不是 `list`。`persona.identity_facts.append(...)` 会直接抛异常，而不是"两个
-模块说好不改"这种依赖自觉的约定。
-
-当前选择保留标准库 `dataclasses` 而不是引入 Pydantic——项目还没有在别处统一采用
-Pydantic 之前，不为这一个包单独引入新依赖。如果以后项目整体转向 Pydantic，把这些
-`@dataclass(frozen=True)` 换成 `BaseModel(frozen=True)` 是对下游调用方透明的小改动。
-
-## 7. 反序列化时的完整性校验（fail-fast）
-
-`load_persona(path, strict=True)`（默认）：
-
-1. `schema_version` 必须与包内 `SCHEMA_VERSION` 完全一致，不一致直接抛异常——
-   本包只实现了 v0.1，不接受声称是别的版本的文件，真正需要兼容旧版时应该做
-   显式的 migration 层，不能让 loader 自己猜。
-2. 每条记录的 `constraint_type` 字段必须与它所在的数组一致（`identity_facts` 数组里
-   的记录必须标 `identity_fact`……），不一致直接抛 `PersonaSchemaValidationError`，
-   不会静默按数组位置纠正——文件损坏了就是损坏了，不能假装没看见。
-3. 每个约束类自己的 `__post_init__` 无条件校验必填字段非空——不管是 `.create()`、
-   loader直接构造、还是别的路径，都逃不掉，不存在"某条路径比较严格、某条路径
-   比较宽松"的情况。
-4. 构造完成后自动跑 `PersonaConstraints.validate()`：重复ID / persona前缀不匹配 /
-   **`constraint_id` 与当前内容重新计算出的ID是否一致**（检测内容被篡改但ID
-   没跟着更新的情况），有问题直接抛异常。
-
-`strict=False` 只允许离线调试工具使用（比如"先加载看看具体哪里有问题"这种场景），
-不应该出现在正式 pipeline 里。
-
-## 8. 已知限制 / 下一步
-
-- `value_boundaries`/`prohibited_items`/`language_style` 目前只保证结构合法，完整
-  判定逻辑（B2硬红线检测器等）留到后续周期。
-- `RelationType`/`RelationStatus` 词表基于250条真实数据核验，但只是v0.1；随A3
-  实际映射过程可能还需要补充，补充前评估对已生成 `constraint_id` 的影响。
-- 本包不提供批量迁移工具——CharacterBench 250条数据到 `PersonaConstraints` 的映射
-  是 Issue 4（A3 Layer1）的范围，不在本PR内。A3映射时注意不能盲信原始domain
-  字段，见4.1节的真实反例。
-
-## 9. 策略管理负责人 review 清单
-
-策略管理负责人不需要审查哈希实现细节，重点确认以下几点，可直接复制进 Issue 3 评论：
-
-```markdown
-## dialogue_strategy 字段评审
-
-已从对话策略管理模块视角检查 persona_schema_v0.1：
-
-- [ ] dialogue_strategy 仅依赖 PersonaConstraints，不依赖 persona_consistency
-- [ ] 人设实例由组合根统一加载，manager.py 不直接读 YAML
-- [ ] value_boundaries 能支持策略候选硬约束过滤
-- [ ] prohibited_items 能支持禁止行为短路和兜底动作选择
-- [ ] language_style 能支持策略指令卡的语气与避免事项生成
-- [ ] RelationType / RelationStatus 能覆盖当前策略所需的关系判断
-
-评审结论：
-
-- [ ] APPROVE
-- [ ] REQUEST CHANGES
-
-修改意见：
-（填写具体字段和原因）
+```text
+P0 / P1 / P2
 ```
+
+两者必须严格区分。旧 `review_priority=P0-P6` 不再作为正式 A3 风险口径。
+
+## 7. constraint_id
+
+格式：
+
+```text
+<persona_id>:<constraint_type>:<subtype>:<content_hash>
+```
+
+`content_hash` 基于排序后的 canonical JSON 计算，并截断 SHA-256。
+
+要求：
+
+- 同一逻辑约束重复运行得到相同 ID；
+- 数据重排序不改变 ID；
+- 内容变化必须反映在 ID 中；
+- schema 或 ID 规则变化必须提升版本；
+- A5 target linking 必须绑定具体 P snapshot 和 constraint ID。
+
+语义字段进入 ID；附属运行配置通过 persona version 追踪。
+
+## 8. 只读与完整性校验
+
+`PersonaConstraints` 及叶子约束使用不可变结构。
+
+`load_persona(path, strict=True)` 必须检查：
+
+- schema version 完全匹配；
+- constraint type 与所在数组一致；
+- 必填字段非空；
+- ID 不重复；
+- persona 前缀正确；
+- 存储的 ID 与当前内容重新计算结果一致。
+
+`strict=False` 只允许离线诊断，不用于正式运行链。
+
+## 9. P snapshot 分阶段发布
+
+A3-L2 按以下阶段发布：
+
+```text
+persona_snapshot_preview
+persona_snapshot_rc1
+persona_snapshot_v1.0
+```
+
+每个阶段都只能包含 `human_confirmed` 约束，但覆盖范围和冻结程度不同。
+
+每个 snapshot 至少记录：
+
+- release stage；
+- persona snapshot version；
+- persona schema version；
+- mapping/risk/review version；
+- input SHA-256；
+- artifact SHA-256；
+- included personas；
+- included constraint types；
+- unresolved counts。
+
+## 10. 与 B2-SIGNAL 的关系
+
+B2-SIGNAL 读取指定版本 P snapshot，并输出 `PersonaConsistencySignal`。
+
+一期检测范围只包含当前数据能够稳定支撑的：
+
+- identity facts；
+- confirmed relationships；
+- explicit value boundaries。
+
+`prohibited_items` 和部分 `language_style` 在有稳定 P 来源前不进入一期检测范围。
+
+## 11. 与 A5 的关系
+
+A5-Target 只能把评测样本关联到指定版本 P snapshot 中已经存在的 constraint ID。
+
+A5 不得：
+
+- 反向新增 P 约束；
+- 修改 P 内容；
+- 用 annotation score 决定约束是否进入 P；
+- 把 A3-L1 自动候选当作正式 P。
+
+## 12. v0.1 冻结边界
+
+v0.1 不继续承载以下扩展：
+
+- conversation memory 与稳定人设的完整分离模型；
+- 更细的 behavior/style 约束；
+- knowledge boundary；
+- safety override metadata；
+- 多模态角色约束。
+
+确有需求时应创建新的 schema 版本 Issue，并提供迁移规则与兼容性测试。
+
+## 13. 对话策略负责人评审清单
+
+对话策略负责人重点确认：
+
+- [ ] dialogue_strategy 仅依赖 `PersonaConstraints`；
+- [ ] 人设实例由组合根统一加载；
+- [ ] value boundaries 能支持策略候选约束过滤；
+- [ ] prohibited items 的结构不会阻塞未来短路与 fallback；
+- [ ] language style 能支持策略指令卡；
+- [ ] relation type/status 能覆盖当前策略需要；
+- [ ] 当前 v0.1 契约不会阻塞首版 StrategyExecutionSignal。
