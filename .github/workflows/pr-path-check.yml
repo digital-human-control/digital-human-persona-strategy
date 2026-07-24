@@ -30,12 +30,13 @@ jobs:
 
             const branchModules = {
               'dev-persona': {
-                directories: [
-                  'persona_consistency/',
-                  'persona_schema/',
-                  'personas/',
-                ],
-                label: '人设一致性',
+                  directories: [
+                    'persona_consistency/',
+                    'persona_schema/',
+                    'personas/',
+                    'evaluation/characterbench/',
+                  ],
+                  label: '人设一致性',
               },
               'dev-dialogue': {
                 directories: ['dialogue_strategy/'],
