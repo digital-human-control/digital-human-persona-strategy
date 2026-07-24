@@ -1,0 +1,63 @@
+{
+  "_fixture_purpose": "Regression fixture for attribute_consistency_bot_test.json (250 records) against characterbench_pipeline.py + legacy_rules.py. Run build_v02() on the raw source and assert these aggregate numbers match. A mismatch means the pipeline behavior changed -- investigate before trusting any downstream output.",
+  "_fixture_version": "post-A1.5-patch (2026-07-21)",
+  "_supersedes": "the pre-patch v0.2 baseline (pass=199/review=42) is INTENTIONALLY different from this fixture -- quality_statuses changed because reference_answer_weakly_supported_by_profile was downgraded from a review_flags gate to a diagnostic_flags signal (see A1.5). All other fields below are unchanged from the pre-patch baseline and serve as evidence the fix was surgical.",
+  "input_records": 250,
+  "profile_parse_modes": {
+    "dictionary_object": 12,
+    "sentence_text": 238
+  },
+  "categories": {
+    "celebrity": 52,
+    "daily_life_character": 88,
+    "fictional_character": 92,
+    "non_human_character": 18
+  },
+  "quality_statuses": {
+    "exclude": 9,
+    "pass": 213,
+    "review": 28
+  },
+  "score_polarity": {
+    "negative": 78,
+    "positive": 172
+  },
+  "removed_fact_reasons": {
+    "duplicate": 10,
+    "starts_with_conjunction": 7,
+    "too_short": 3,
+    "unclosed_pair": 5
+  },
+  "duplicate_records_excluded": 0,
+  "candidate_subsets": {
+    "daily_core": 38,
+    "fictional_stress": 108,
+    "mixed_generalization": 68
+  },
+  "outputs": {
+    "daily_core": 37,
+    "fictional_stress": 92,
+    "mixed_generalization": 62
+  },
+  "review_queue": {
+    "total": 57,
+    "high": 54,
+    "deferred": 3,
+    "quality_review_records": 28,
+    "classification_review_records": 35
+  },
+  "record_accounting": {
+    "input_records": 250,
+    "final_subsets_unique": 147,
+    "quality_review_priority": 19,
+    "classification_review_priority": 35,
+    "deferred_review": 3,
+    "quality_excluded": 9,
+    "not_selected_by_subset_design": 37,
+    "accounted_total": 250
+  },
+  "_diagnostic_flags_summary": {
+    "records_with_semantic_support_review_pending": 17,
+    "note": "These 17 records have lexical_support_below_threshold in diagnostic_flags. They are NOT in the review queue for this reason alone. Once A3/B1 produce target_constraint, these are the priority list for real semantic support review."
+  }
+}

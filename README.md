@@ -39,6 +39,10 @@ digital-human-persona-strategy/
 │  └─ characterbench/
 │     ├─ __init__.py
 │     ├─ README.md
+│     ├─ preprocessing/             # A1.5 原始数据清洗流水线
+│     │  ├─ characterbench_pipeline.py
+│     │  ├─ legacy_rules.py
+│     │  └─ regression_check.py
 │     ├─ mapping/                   # A3 Layer1 映射代码
 │     ├─ audits/
 │     │  └─ layer1_v4_14/           # 版本化审计与 manifest
@@ -68,6 +72,8 @@ digital-human-persona-strategy/
 │  │  └─ test_persona_schema.py
 │  └─ evaluation/
 │     └─ characterbench/
+│        ├─ preprocessing/
+│        │  └─ test_pipeline_regression.py
 │        └─ mapping/
 │           ├─ test_layer1_5_types.py
 │           ├─ test_layer1_mapper.py
@@ -107,12 +113,16 @@ CharacterBench 数据流程共同使用的契约。当前 v0.1 包含：
 
 ### CharacterBench 离线流程
 
-CharacterBench 映射、人工审核和发布校验位于
-`evaluation/characterbench/`，不进入在线对话调用链。处理后的输入仅保存在
-本地：
+CharacterBench 清洗、映射、人工审核和发布校验位于
+`evaluation/characterbench/`，不进入在线对话调用链。
+
+`preprocessing/`（A1.5 基线）把原始 CharacterBench 测试文件清洗成 A3
+Layer1 的输入；`mapping/` 在此基础上做 A3 Layer1 规则映射。原始输入和处理后
+的输出都只保存在本地：
 
 ```text
-data/characterbench/processed/all_processed_records.json
+data/characterbench/raw/attribute_consistency_bot_test.json   # 清洗前，preprocessing 的输入
+data/characterbench/processed/all_processed_records.json      # 清洗后，mapping 的输入
 data/characterbench/processed/manifest.json
 ```
 
@@ -127,6 +137,13 @@ data/characterbench/processed/manifest.json
 [`evaluation/characterbench/audits/layer1_v4_14/`](evaluation/characterbench/audits/layer1_v4_14/)。
 完整使用方法见
 [`evaluation/characterbench/README.md`](evaluation/characterbench/README.md)。
+
+**已知问题（换行符）**：在 Windows 本地重新运行
+`evaluation/characterbench/preprocessing/characterbench_pipeline.py` 生成
+`all_processed_records.json` 时，输出换行符是 CRLF，而仓库里已冻结的版本是
+LF——两者内容逐字节一致，但 SHA-256 不同。本地重新生成数据后，不要用本地
+哈希覆盖 `data/characterbench/processed/manifest.json` 或审计文件里已冻结的
+SHA-256，应始终以仓库中已发布的版本为准。
 
 ## 二、分支说明
 
