@@ -9,7 +9,33 @@ A3-L1 是纯规则、确定性离线阶段。当前规则层已经冻结；复�
 - A3-L1 规则、候选 ID 与确定性输出已经实现并测试；
 - A3-L1.5 数据结构和确定性校验器已经编码；
 - 真实模型调用、prompt 正文和 API 接入尚未实现；
-- 当前实现仍保留旧 `review_priority/review_reason`，待 #24 迁移为 `mapping_risk_*`。
+- 旧 `review_priority/review_reason` 已由 #24 迁移为 `mapping_risk_tier` / `mapping_risk_reason` / `mapping_risk_flags`，旧字段已删除。
+
+## 映射风险分层（MR0-MR5）
+
+`mapping_risk_tier` 只描述映射归属的不确定程度。`source_annotation_score`（benchmark 严重性，属 A5 链）和 `source_semantic_support_review_pending`（数据质量疑点，属 A2/A6 链）保留为来源元数据，但**不参与定级**。
+
+| 等级 | 口径 |
+| --- | --- |
+| `MR0` | 发布阻塞：`persona_resolution_pending` 或 `context_dependent`，归属未解决 |
+| `MR1` | `needs_review` 的 relationship 候选 |
+| `MR2` | `needs_review` 且 `constraint_type_candidate == unknown` |
+| `MR3` | `needs_review` 的中置信度 `content_keyword_match` 命中 |
+| `MR4` | 其余 `needs_review` |
+| `MR5` | 未命中 MR0 的 `auto_mapped` |
+
+MR0 优先于其余所有等级，且与 `mapping_status` 正交——`auto_mapped` 的候选同样可能是 MR0。
+
+### 发布审计池与分层正交
+
+审计池**不由 MR5 推导**，恒等于全部 `mapping_status == auto_mapped` 的候选（`run_layer1.auto_mapped_audit_pool()`）。`auto_mapped + persona_resolution_pending` 会落进 MR0，但仍必须留在审计池里，否则 `verify_release_csv.py` 的门禁会漏项。`audit_sample_selected` 只表示是否被随机抽中，不参与定级。
+
+当前固定输入下的分布：
+
+```text
+MR0=92  MR1=247  MR2=994  MR3=472  MR4=60  MR5=34
+审计池=34（等于全部 auto_mapped）
+```
 
 ## 用法
 

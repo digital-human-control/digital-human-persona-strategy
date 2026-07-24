@@ -2,7 +2,7 @@
 evaluation.characterbench.mapping.run_layer1
 
 跑 A3 Layer1：读取A1.5修复后的250条记录 -> 自动映射候选（去重后）-> 导出：
-  - layer1_candidates.json / .csv   全部候选，按review_priority排序，Layer2复核用
+  - layer1_candidates.json / .csv   全部候选，按mapping_risk_tier排序，Layer2复核用
   - layer1_summary.json             统计 + persona同名冲突报告
   - personas_preview/*.yaml         仅用auto_mapped候选生成的预览（非正式产出，
                                      同名冲突未解决的persona不生成预览）
@@ -31,12 +31,28 @@ from typing import Any
 
 from persona_schema.loader import save_persona
 
-from .layer1_mapper import apply_review_priority, map_dataset
+from .layer1_mapper import (
+    _AUTO_MAPPED_THRESHOLD,
+    MappingCandidate,
+    apply_mapping_risk,
+    map_dataset,
+)
 from .promote import PromotionError, promote_auto_mapped
 
-_PRIORITY_ORDER = {f"P{i}": i for i in range(7)}
+_RISK_TIER_ORDER = {f"MR{i}": i for i in range(6)}
 _AUDIT_SAMPLE_RATE = 0.10
 _AUDIT_SAMPLING_SEED = 20260723
+
+
+def auto_mapped_audit_pool(candidates: list[MappingCandidate]) -> list[MappingCandidate]:
+    """发布审计池：全部mapping_status==auto_mapped的候选，与mapping_risk_tier正交。
+
+    刻意不按MR等级筛选。auto_mapped且persona_resolution_pending的候选会落进
+    MR0（归属未解决属于发布阻塞级风险），但它依然是auto_mapped，依然必须有
+    审计记录——verify_release_csv的门禁核对的是全部auto_mapped候选，用MR5
+    推导审计范围会让这类候选悄悄漏出门禁。
+    """
+    return [c for c in candidates if c.mapping_status == "auto_mapped"]
 
 _OWNED_OUTPUT_FILES = (
     "layer1_candidates.json",
@@ -125,21 +141,23 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
         for c in grouped[pid]:
             c.persona_resolution_pending = True
 
-    apply_review_priority(grouped)  # 依赖上面的pending标记，所以放在标记之后调用
+    apply_mapping_risk(grouped)  # 依赖上面的pending标记，所以放在标记之后调用
 
     all_candidates = [c for candidates in grouped.values() for c in candidates]
 
-    # ---- P5实际抽样：之前P5这个池子本身被误当成"已经抽出的10%"，现在真的按
-    # 10%抽一遍，固定随机种子保证可复现，抽中的标audit_sample_selected=True ----
-    p5_pool = sorted((c for c in all_candidates if c.review_priority == "P5"),
-                      key=lambda c: c.mapping_candidate_id)  # 排序保证抽样跟枚举顺序无关
+    # ---- 审计抽样：池子口径是mapping_status==auto_mapped，跟mapping_risk_tier
+    # 正交。不能用MR5推导——auto_mapped且persona_resolution_pending的候选会落
+    # MR0，但它仍然要进审计池，否则verify_release_csv的发布门禁会漏项。
+    # 固定随机种子保证可复现，抽中的标audit_sample_selected=True ----
+    audit_pool = sorted(auto_mapped_audit_pool(all_candidates),
+                        key=lambda c: c.mapping_candidate_id)  # 排序保证抽样跟枚举顺序无关
     rng = random.Random(_AUDIT_SAMPLING_SEED)
-    sample_size = max(1, math.ceil(len(p5_pool) * _AUDIT_SAMPLE_RATE)) if p5_pool else 0
-    for c in rng.sample(p5_pool, min(sample_size, len(p5_pool))):
+    sample_size = max(1, math.ceil(len(audit_pool) * _AUDIT_SAMPLE_RATE)) if audit_pool else 0
+    for c in rng.sample(audit_pool, min(sample_size, len(audit_pool))):
         c.audit_sample_selected = True
 
     all_candidates.sort(key=lambda c: (
-        _PRIORITY_ORDER.get(c.review_priority, 9), c.persona_id, c.mapping_candidate_id,
+        _RISK_TIER_ORDER.get(c.mapping_risk_tier, 9), c.persona_id, c.mapping_candidate_id,
     ))
 
     candidates_json = [c.to_dict() for c in all_candidates]
@@ -167,7 +185,7 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
     status_counts = Counter(c.mapping_status for c in all_candidates)
     method_counts = Counter(c.mapping_method for c in all_candidates)
     type_counts = Counter(c.constraint_type_candidate for c in all_candidates)
-    priority_counts = Counter(c.review_priority for c in all_candidates)
+    risk_tier_counts = Counter(c.mapping_risk_tier for c in all_candidates)
     confidence_buckets = Counter()
     for c in all_candidates:
         if c.mapping_confidence >= 0.8:
@@ -236,14 +254,14 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
         "mapping_method_counts": dict(method_counts),
         "constraint_type_candidate_counts": dict(type_counts),
         "confidence_bucket_counts": dict(confidence_buckets),
-        "review_priority_counts": dict(priority_counts),
+        "mapping_risk_tier_counts": dict(risk_tier_counts),
         "audit_sampling": {
             "rate": _AUDIT_SAMPLE_RATE,
             "seed": _AUDIT_SAMPLING_SEED,
-            "p5_pool_size": len(p5_pool),
+            "audit_pool_size": len(audit_pool),
             "sampled_count": sum(1 for c in all_candidates if c.audit_sample_selected),
         },
-        "auto_mapped_threshold": 0.8,
+        "auto_mapped_threshold": _AUTO_MAPPED_THRESHOLD,
         "records_without_any_candidate": sorted(records_without_candidates),
         "personas_fully_auto_mapped_no_pending_review": clean_persona_count,
         "personas_partially_auto_mapped_some_pending_review": partial_persona_count,

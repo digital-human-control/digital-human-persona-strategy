@@ -15,7 +15,7 @@ from persona_schema import IdentitySubtype, RelationType
 from evaluation.characterbench.mapping.layer1_mapper import (
     _classify_segment,
     _split_compound_fact,
-    apply_review_priority,
+    apply_mapping_risk,
     map_dataset,
     map_record_facts,
 )
@@ -156,23 +156,28 @@ def test_candidate_id_and_representative_fields_independent_of_input_order():
 
 # ---------- persona冲突隔离 ----------
 
-def test_review_priority_flags_resolution_pending_as_p2():
+def test_resolution_pending_is_mr0_mapping_risk():
     record = _fake_record("身份背景", ["性格温柔"], character_name="冲突角色")
     grouped = map_dataset([record])
     pid = list(grouped.keys())[0]
     for c in grouped[pid]:
         c.persona_resolution_pending = True
-    apply_review_priority(grouped)
-    assert all(c.review_priority == "P2" for c in grouped[pid])
+    apply_mapping_risk(grouped)
+    assert all(c.mapping_risk_tier == "MR0" for c in grouped[pid])
 
 
-def test_score_1_gets_p0_priority():
+def test_score_1_does_not_drive_mapping_risk_tier():
+    """A3-MC（#24）：annotation_score 是 benchmark 标签，属 A5 链。
+    旧口径把 score=1 当成最高优先级 P0，会把 benchmark 严重性混进
+    "这条人设事实该不该进 P" 的判断里。"""
     record = _fake_record("身份背景", ["性格温柔"])
     record["annotation_score"] = 1
     grouped = map_dataset([record])
-    apply_review_priority(grouped)
+    apply_mapping_risk(grouped)
     pid = list(grouped.keys())[0]
-    assert grouped[pid][0].review_priority == "P0"
+    c = grouped[pid][0]
+    assert c.mapping_risk_tier != "MR0"
+    assert c.mapping_risk_flags == []
 
 
 # ---------- v4.4：连接字符可能是名字一部分，不能无脑当分隔符 ----------

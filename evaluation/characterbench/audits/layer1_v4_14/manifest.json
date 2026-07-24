@@ -1,13 +1,30 @@
 {
-  "artifact_version": "layer1_v4.14",
+  "artifact_version": "layer1_v4.15",
   "github_issue": 9,
   "input_file": "data/characterbench/processed/all_processed_records.json",
   "input_sha256": "e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f",
-  "mapping_version": "4.14",
+  "layer1_rule_version": "4.1",
+  "mapping_pipeline_version": "4.15",
+  "mapping_risk_schema_version": "a3_mc_v0.1",
   "persona_schema_version": "0.1",
   "total_candidates": 1899,
   "auto_mapped": 34,
   "needs_review": 1865,
+  "mapping_risk_tier_counts": {
+    "MR0": 92,
+    "MR1": 247,
+    "MR2": 994,
+    "MR3": 472,
+    "MR4": 60,
+    "MR5": 34
+  },
+  "auto_mapped_audit_pool_size": 34,
   "reviewer_type": "ai_assisted_code_review",
-  "audit_record_count": 34
+  "audit_record_count": 34,
+  "version_notes": {
+    "layer1_rule_version": "规则层自 4.1 起冻结，A3-MC 未改动抽取规则、candidate ID 或 mapping_status",
+    "mapping_pipeline_version": "4.14 -> 4.15：review_priority/review_reason 迁移为 mapping_risk_*，审计池与风险分层解耦",
+    "mapping_risk_schema_version": "MR0-MR5 首版口径（#24）",
+    "audit_records": "34 条审计记录绑定稳定的 mapping_candidate_id，不依赖已删除的 review_priority，迁移后仍然全部有效"
+  }
 }

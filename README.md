@@ -174,15 +174,24 @@ needs_review = 1865
 
 ### 风险等级与发布审计
 
-#24 将旧 `review_priority/review_reason` 迁移为纯映射风险字段：
+#24 已将旧 `review_priority/review_reason` 迁移为纯映射风险字段（旧字段已删除）：
 
 ```text
-mapping_risk_tier
+mapping_risk_tier     MR0-MR5
 mapping_risk_reason
 mapping_risk_flags
 ```
 
-MR0-MR5 只描述映射风险，不定义发布审计池。发布审计池始终是全部 `mapping_status == auto_mapped` 候选，避免未来 `auto_mapped + persona_resolution_pending → MR0` 时漏出审计门禁。
+MR0-MR5 只描述映射风险，不定义发布审计池。发布审计池始终是全部 `mapping_status == auto_mapped` 候选，避免 `auto_mapped + persona_resolution_pending → MR0` 时漏出审计门禁。
+
+当前固定输入下的分布：
+
+```text
+MR0=92  MR1=247  MR2=994  MR3=472  MR4=60  MR5=34
+```
+
+等级口径与正交性说明见
+[`evaluation/characterbench/mapping/README.md`](evaluation/characterbench/mapping/README.md)。
 
 ### 已知换行问题
 
