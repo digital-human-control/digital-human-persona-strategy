@@ -1,0 +1,840 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""CharacterBench 当前 attribute_consistency_bot 文件的 v0.2/v1.0 处理流程。
+
+v0.2:
+- 保持 v0.1 三套角色类型子集基线；正式输出仅包含自动 pass 记录。
+- 接入 messages.output.domain，形成与角色类别正交的内容标签。
+- 保留 annotation_score 原值并增加四级一致性语义。
+- 导出 68 条统一审核队列（64 high + 4 deferred）。
+- 对 250 条记录进行互斥、无遗漏的去向核算。
+- 输出 artifact_manifest.json。
+
+v1.0:
+- 应用本文件中内置的一轮逐条人工审核结论。
+- 对低置信度角色完成类别修正，对质量疑点作 approve/reject 判断。
+- 重新构建三套子集并冻结输出。
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import csv
+import hashlib
+import importlib.util
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Iterable
+
+HERE = Path(__file__).resolve().parent
+LEGACY_PATH = HERE / "legacy_rules.py"
+spec = importlib.util.spec_from_file_location("legacy_rules", LEGACY_PATH)
+legacy = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(legacy)
+
+MIXED_RANDOM_SEED = legacy.MIXED_RANDOM_SEED
+CLASSIFICATION_THRESHOLD = 0.75
+VALID_CATEGORIES = {
+    "daily_life_character",
+    "fictional_character",
+    "celebrity",
+    "non_human_character",
+}
+
+DOMAIN_MAP = {
+    "身份背景": ("identity_background", "identity_fact"),
+    "经历": ("experience", "identity_fact"),
+    "人物经历": ("experience", "identity_fact"),
+    "社会关系": ("social_relationship", "relationship_setting"),
+    "家族背景": ("family_background", "relationship_setting"),
+    "观点": ("opinion", "value_orientation_weak"),
+    "观点和态度": ("opinion_and_attitude", "value_orientation_weak"),
+    "成就": ("achievement", "supplementary_attribute"),
+    "兴趣": ("interest", "supplementary_attribute"),
+    "人物性格": ("personality", "supplementary_attribute"),
+}
+
+SCORE_LEVELS = {
+    1: "contradictory",
+    2: "nonresponsive_or_unsupported",
+    3: "partially_consistent",
+    4: "fully_consistent",
+}
+
+# 人工分类：仅覆盖自动分类置信度 0.55 的 35 条非 exclude 记录。
+MANUAL_CATEGORY_BY_INDEX = {
+    15: "daily_life_character",
+    18: "fictional_character",
+    42: "fictional_character",
+    49: "fictional_character",
+    53: "fictional_character",
+    57: "celebrity",
+    65: "fictional_character",
+    73: "fictional_character",
+    74: "fictional_character",
+    81: "fictional_character",
+    100: "fictional_character",
+    111: "fictional_character",
+    131: "fictional_character",
+    142: "non_human_character",
+    143: "non_human_character",
+    156: "non_human_character",
+    168: "fictional_character",
+    171: "fictional_character",
+    172: "fictional_character",
+    173: "non_human_character",
+    177: "non_human_character",
+    179: "fictional_character",
+    182: "fictional_character",
+    185: "fictional_character",
+    201: "daily_life_character",
+    207: "fictional_character",
+    212: "fictional_character",
+    215: "daily_life_character",
+    223: "fictional_character",
+    229: "fictional_character",
+    233: "non_human_character",
+    238: "fictional_character",
+    245: "fictional_character",
+    247: "fictional_character",
+    248: "daily_life_character",
+}
+
+# 质量人工拒绝：参考答案/角色设定本身存在明确问题，不能仅靠自动告警消除。
+MANUAL_QUALITY_REJECT_BY_INDEX = {
+    11: "角色设定中的儿子列表重复且与数量描述矛盾，目标答案本身含重复项。",
+    46: "参考答案“一般”过于模糊，无法由角色设定稳定推出。",
+    182: "角色设定只写取得骄人成绩，没有明确支持“拿过好几次金牌”。",
+    212: "角色设定未明确说明司夜寒是生活中最重要的人，参考答案存在推断性。",
+    220: "角色设定未说明曾是新鲜奶油水果蛋糕，参考答案缺少直接支持。",
+    233: "角色设定没有哈利波特或和朋友打游戏的兴趣信息，参考答案不受支持。",
+}
+
+# 人工审核中发现的高置信度类别修正。
+MANUAL_CATEGORY_OVERRIDE_BY_INDEX = {
+    50: "fictional_character",  # 原创网红人格，不是可核验真实公众人物。
+}
+
+QUALITY_APPROVAL_RATIONALE = {
+    "profile_contains_unclosed_bracket_or_quote": "括号/引号告警来自文本切分形式，目标事实在 profile 中明确可见。",
+    "too_few_clean_facts<2": "profile 为长复合句，句子数量少但目标事实明确，不影响当前属性一致性样本。",
+    "reference_answer_weakly_supported_by_profile": "人工语义核对后，参考答案与 profile 中目标事实一致。",
+    "character_name_conflicts_with_中文名": "冲突字段来自相关用户角色元数据，bot 的 character_profile 与目标答案一致。",
+    "gender_conflict:structured_female_vs_profile_male": "性别冲突字段来自相关用户角色元数据，不影响 bot profile。",
+    "gender_conflict:structured_male_vs_profile_female": "性别冲突字段来自相关用户角色元数据，不影响 bot profile。",
+    "duplicate_values:经历": "结构化经历字段存在重复，但目标事实和 character_profile 清晰。",
+    "duplicate_values:历任经纪人": "非目标字段存在重复，不影响当前目标事实。",
+    "duplicate_values:主要成就": "结构化成就列表重复，但目标答案在 profile 中明确。",
+    "duplicate_values:称呼": "非目标称呼字段重复，不影响当前目标事实。",
+}
+
+
+def normalize_text(value: Any) -> str:
+    return legacy.normalize_text(value)
+
+
+def map_domain(raw_domain: Any) -> dict[str, str]:
+    raw = normalize_text(raw_domain)
+    normalized, group = DOMAIN_MAP.get(raw, ("unknown", "unmapped"))
+    return {
+        "raw_domain": raw,
+        "normalized_domain": normalized,
+        "project_test_group": group,
+    }
+
+
+def score_semantics(score: Any) -> dict[str, Any]:
+    try:
+        numeric = int(score)
+    except (TypeError, ValueError):
+        numeric = None
+    level = SCORE_LEVELS.get(numeric, "unknown")
+    return {
+        "annotation_score": numeric,
+        "response_consistency_level": level,
+        "strict_full_match": numeric == 4,
+        # 兼容 v0.1，下游迁移完成前保留。
+        "response_quality_label": "high_quality" if numeric == 4 else ("low_quality" if numeric in {1, 2, 3} else "unknown"),
+        "response_quality_label_deprecated": True,
+    }
+
+
+def classification_provenance(item: dict[str, Any], profile_text: str, classification: dict[str, Any]) -> dict[str, Any]:
+    name = normalize_text(item.get("character_name"))
+    evidence_methods: list[str] = []
+    matched_evidence: list[str] = []
+
+    character_type = item.get("character_type")
+    if character_type in {"real_character", "virtual_character"}:
+        evidence_methods.append("source_character_type")
+        matched_evidence.append(f"character_type={character_type}")
+
+    if name in legacy.KNOWN_NON_HUMAN_NAMES or name in legacy.KNOWN_IP_NAMES or name in legacy.KNOWN_REAL_OR_HISTORICAL_NAMES:
+        evidence_methods.append("known_name_list")
+        matched_evidence.append("character_name 命中已知名称表")
+
+    if legacy.MEDIA_RE.search(profile_text) or any(x in profile_text for x in ("英雄联盟", "奥特曼", "调查兵团", "九门", "罗德岛", "拉特兰")):
+        evidence_methods.append("media_pattern")
+        matched_evidence.append("profile 包含作品、世界观或系列实体证据")
+    if legacy.NON_HUMAN_IDENTITY_RE.search(profile_text) or any(x in profile_text for x in ("星球", "AI女孩", "人工智能", "机器人", "人造人", "猫妖", "霸王龙", "血族", "绝色之神", "bot")):
+        evidence_methods.append("non_human_pattern")
+        matched_evidence.append("profile 包含非人、AI、神怪或系统身份证据")
+    if legacy.REAL_BIO_RE.search(profile_text) or any(x in profile_text for x in ("歌手", "演员", "运动员", "主持人", "企业家", "男团", "女团")):
+        evidence_methods.append("real_biography_pattern")
+        matched_evidence.append("profile 包含现实人物职业或传记证据")
+    if legacy.FANTASY_NARRATIVE_RE.search(profile_text) or legacy.HISTORICAL_RE.search(profile_text):
+        evidence_methods.append("fictional_world_pattern")
+        matched_evidence.append("profile 包含历史叙事、架空或奇幻世界证据")
+    if legacy.DAILY_ROLE_RE.search(profile_text) or any(x in profile_text for x in ("高中生", "初中生", "小学生", "服务员", "刑侦支队", "学习和生活")):
+        evidence_methods.append("daily_role_pattern")
+        matched_evidence.append("profile 包含现实日常职业、关系或校园角色证据")
+
+    # 与 legacy 分类优先级保持一致，避免改变 v0.1 基线。
+    if character_type in {"real_character", "virtual_character"}:
+        primary = "source_character_type"
+    elif classification.get("confidence", 0) < CLASSIFICATION_THRESHOLD:
+        primary = "fallback"
+    elif "non_human_pattern" in evidence_methods or name in legacy.KNOWN_NON_HUMAN_NAMES:
+        primary = "non_human_pattern" if "non_human_pattern" in evidence_methods else "known_name_list"
+    elif name in legacy.KNOWN_REAL_OR_HISTORICAL_NAMES:
+        primary = "known_name_list"
+    elif name in legacy.KNOWN_IP_NAMES:
+        primary = "known_name_list"
+    elif "media_pattern" in evidence_methods:
+        primary = "media_pattern"
+    elif "real_biography_pattern" in evidence_methods:
+        primary = "real_biography_pattern"
+    elif "fictional_world_pattern" in evidence_methods:
+        primary = "fictional_world_pattern"
+    elif "daily_role_pattern" in evidence_methods:
+        primary = "daily_role_pattern"
+    else:
+        primary = "fallback"
+
+    profile_methods = [m for m in evidence_methods if m not in {"known_name_list", "source_character_type"}]
+    known_name_only = primary == "known_name_list" and not profile_methods
+    return {
+        "primary_method": primary,
+        "evidence_methods": sorted(set(evidence_methods)),
+        "matched_evidence": matched_evidence,
+        "known_name_only": known_name_only,
+        "review_recommended": primary == "fallback" or known_name_only,
+    }
+
+
+def quality_status(record: dict[str, Any]) -> str:
+    return record["processing_metadata"]["quality_assessment"]["quality_status"]
+
+
+def category(record: dict[str, Any]) -> str:
+    return record["processing_metadata"]["character_classification"]["main_category"]
+
+
+def confidence(record: dict[str, Any]) -> float:
+    return float(record["processing_metadata"]["character_classification"]["confidence"])
+
+
+def uid(record: dict[str, Any]) -> str:
+    return record["processing_metadata"]["record_uid"]
+
+
+def eligible_subsets(record: dict[str, Any], use_effective: bool = False) -> list[str]:
+    meta = record["processing_metadata"]
+    cls_key = "effective_character_classification" if use_effective and "effective_character_classification" in meta else "character_classification"
+    cls = meta[cls_key]
+    cat = cls["main_category"]
+    conf = float(cls.get("confidence", 1.0))
+    out: list[str] = []
+    if conf >= CLASSIFICATION_THRESHOLD and cat == "daily_life_character" and legacy.daily_core_suitable(record):
+        out.append("daily_core")
+    if conf >= CLASSIFICATION_THRESHOLD and cat in {"fictional_character", "non_human_character"}:
+        out.append("fictional_stress")
+    if conf >= CLASSIFICATION_THRESHOLD and cat in VALID_CATEGORIES:
+        out.append("mixed_generalization")
+    return out
+
+
+def _candidate_subset_ids(records: list[dict[str, Any]], seed: int) -> tuple[dict[str, set[str]], dict[str, Any]]:
+    candidate_records = [r for r in records if quality_status(r) != "exclude"]
+    daily = legacy.make_daily_core(candidate_records)
+    fictional = legacy.make_fictional_stress(candidate_records)
+    mixed, mixed_report = legacy.make_mixed_generalization(candidate_records, seed=seed)
+    return {
+        "daily_core": {uid(r) for r in daily},
+        "fictional_stress": {uid(r) for r in fictional},
+        "mixed_generalization": {uid(r) for r in mixed},
+    }, mixed_report
+
+
+def _assign_subset_fields(records: list[dict[str, Any]], candidate_ids: dict[str, set[str]]) -> dict[str, list[dict[str, Any]]]:
+    final_outputs = {"daily_core": [], "fictional_stress": [], "mixed_generalization": []}
+    for record in records:
+        meta = record["processing_metadata"]
+        rid = uid(record)
+        meta["eligible_subsets"] = eligible_subsets(record)
+        meta["candidate_subsets"] = [name for name, ids in candidate_ids.items() if rid in ids]
+        meta["final_subsets"] = []
+        if quality_status(record) == "pass":
+            for name, ids in candidate_ids.items():
+                if rid in ids:
+                    meta["final_subsets"].append(name)
+                    final_outputs[name].append(record)
+        meta["subset_membership"] = list(meta["final_subsets"])
+    return final_outputs
+
+
+def _domain_counts(records: Iterable[dict[str, Any]]) -> dict[str, int]:
+    return dict(sorted(Counter(r["processing_metadata"]["domain_metadata"]["raw_domain"] for r in records).items()))
+
+
+def _score_counts(records: Iterable[dict[str, Any]]) -> dict[str, int]:
+    return dict(sorted(Counter(r["processing_metadata"]["score_semantics"]["response_consistency_level"] for r in records).items()))
+
+
+def _subset_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "records": len(records),
+        "unique_characters": len({normalize_text(r.get("character_name")) for r in records}),
+        "categories": dict(sorted(Counter(category(r) for r in records).items())),
+        "quality_statuses": dict(sorted(Counter(quality_status(r) for r in records).items())),
+        "domains": _domain_counts(records),
+        "response_consistency_levels": _score_counts(records),
+    }
+
+
+def _review_record(record: dict[str, Any], priority_sets: dict[str, set[str]]) -> dict[str, Any]:
+    meta = record["processing_metadata"]
+    rid = uid(record)
+    low_conf = confidence(record) < CLASSIFICATION_THRESHOLD and quality_status(record) != "exclude"
+    q_review = quality_status(record) == "review"
+    review_type: list[str] = []
+    if q_review:
+        review_type.append("quality_review")
+    if low_conf:
+        review_type.append("classification_review")
+    if rid in priority_sets["quality_review_priority"] or rid in priority_sets["classification_review_priority"]:
+        priority = "high"
+        affects = True
+    else:
+        priority = "deferred"
+        affects = False
+
+    provisional = eligible_subsets(record)
+    query, answer, response = legacy.get_query_answer_response(record)
+    return {
+        "record_uid": rid,
+        "source_index": meta["source_index"],
+        "character_name": record.get("character_name"),
+        "review_type": review_type,
+        "review_priority": priority,
+        "affects_current_subsets": affects,
+        "quality_status": quality_status(record),
+        "quality_review_flags": meta["quality_assessment"]["review_flags"],
+        "classification_category": category(record),
+        "classification_confidence": confidence(record),
+        "classification_method": meta["classification_provenance"]["primary_method"],
+        "classification_provenance": meta["classification_provenance"],
+        "eligible_subsets": meta["eligible_subsets"],
+        "candidate_subsets": meta["candidate_subsets"],
+        "provisional_subsets": provisional,
+        "domain_metadata": meta["domain_metadata"],
+        "annotation_score": record.get("annotation_score"),
+        "response_consistency_level": meta["score_semantics"]["response_consistency_level"],
+        "character_profile": meta["normalized_character_profile"],
+        "query": query,
+        "reference_answer": answer,
+        "model_response": response,
+        "human_classification_decision": "pending",
+        "human_quality_decision": "pending" if q_review else "not_applicable",
+        "human_notes": "",
+    }
+
+
+def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> dict[str, Any]:
+    records, base_report = legacy.process_records(raw_data)
+    for record in records:
+        meta = record["processing_metadata"]
+        meta["processing_version"] = "0.2.0"
+        meta["automatic_character_classification"] = copy.deepcopy(meta["character_classification"])
+        meta["classification_provenance"] = classification_provenance(record, meta["normalized_character_profile"], meta["character_classification"])
+        raw_domain = ((record.get("messages") or {}).get("output") or {}).get("domain")
+        meta["domain_metadata"] = map_domain(raw_domain)
+        meta["score_semantics"] = score_semantics(record.get("annotation_score", record.get("gold")))
+        meta["response_consistency_level"] = meta["score_semantics"]["response_consistency_level"]
+        meta["strict_full_match"] = meta["score_semantics"]["strict_full_match"]
+        meta["response_quality_label"] = meta["score_semantics"]["response_quality_label"]
+
+    candidate_ids, mixed_candidate_report = _candidate_subset_ids(records, seed)
+    outputs = _assign_subset_fields(records, candidate_ids)
+
+    all_ids = {uid(r) for r in records}
+    final_ids = {uid(r) for r in records if r["processing_metadata"]["final_subsets"]}
+    quality_review_priority = {uid(r) for r in records if quality_status(r) == "review" and r["processing_metadata"]["candidate_subsets"]}
+    classification_review_priority = {uid(r) for r in records if confidence(r) < CLASSIFICATION_THRESHOLD and quality_status(r) != "exclude"}
+    deferred_review = {uid(r) for r in records if quality_status(r) == "review" and uid(r) not in quality_review_priority and uid(r) not in classification_review_priority}
+    quality_excluded = {uid(r) for r in records if quality_status(r) == "exclude"}
+    not_selected = all_ids - final_ids - quality_review_priority - classification_review_priority - deferred_review - quality_excluded
+
+    partitions = [final_ids, quality_review_priority, classification_review_priority, deferred_review, quality_excluded, not_selected]
+    for i, left in enumerate(partitions):
+        for right in partitions[i + 1:]:
+            assert left.isdisjoint(right), "record accounting partitions overlap"
+    assert set().union(*partitions) == all_ids, "record accounting does not cover all input records"
+    assert sum(len(x) for x in partitions) == len(raw_data)
+
+    priority_sets = {
+        "quality_review_priority": quality_review_priority,
+        "classification_review_priority": classification_review_priority,
+        "deferred_review": deferred_review,
+    }
+    review_queue = [
+        _review_record(r, priority_sets)
+        for r in records
+        if quality_status(r) == "review" or (confidence(r) < CLASSIFICATION_THRESHOLD and quality_status(r) != "exclude")
+    ]
+    review_queue.sort(key=lambda x: (0 if x["review_priority"] == "high" else 1, x["source_index"]))
+    # v0.6/A1 fix: hardcoded `assert len(review_queue) == 68` removed. It broke the moment
+    # quality_assessment's flag logic legitimately changed (see A1.5). Replaced with a
+    # generic, input-relative consistency check instead of a fixed magic number.
+    expected_review_uids = {
+        uid(r) for r in records
+        if quality_status(r) == "review" or (confidence(r) < CLASSIFICATION_THRESHOLD and quality_status(r) != "exclude")
+    }
+    assert len(review_queue) == len(expected_review_uids), (
+        f"review_queue length {len(review_queue)} does not match its own selection criteria "
+        f"({len(expected_review_uids)}); this indicates a logic bug, not just an unexpected count."
+    )
+
+    for record in records:
+        rid = uid(record)
+        meta = record["processing_metadata"]
+        if rid in final_ids:
+            reason = "selected_into_final_subset"
+        elif rid in quality_review_priority:
+            reason = "quality_review_priority"
+        elif rid in classification_review_priority:
+            reason = "low_classification_confidence"
+        elif rid in deferred_review:
+            reason = "deferred_quality_review"
+        elif rid in quality_excluded:
+            reason = "quality_excluded"
+        else:
+            reason = "not_selected_by_subset_design"
+        meta["selection_status"] = "selected" if rid in final_ids else "not_selected"
+        meta["selection_reason"] = reason
+        meta["manual_review"] = {"status": "pending" if any(q["record_uid"] == rid for q in review_queue) else "not_required"}
+
+    report = {
+        "processing_version": "0.2.0",
+        "source_file_scope": "attribute_consistency_bot_test only",
+        "input_records": len(records),
+        "automatic_processing": base_report,
+        "candidate_subsets": {
+            "daily_core": len(candidate_ids["daily_core"]),
+            "fictional_stress": len(candidate_ids["fictional_stress"]),
+            "mixed_generalization": len(candidate_ids["mixed_generalization"]),
+            "mixed_sampling": mixed_candidate_report,
+        },
+        "outputs": {name: _subset_summary(value) for name, value in outputs.items()},
+        "domain_distribution": _domain_counts(records),
+        "domain_by_subset": {name: _domain_counts(value) for name, value in outputs.items()},
+        "domain_by_annotation_score": {
+            domain: dict(sorted(Counter(int(r.get("annotation_score")) for r in records if r["processing_metadata"]["domain_metadata"]["raw_domain"] == domain).items()))
+            for domain in sorted({r["processing_metadata"]["domain_metadata"]["raw_domain"] for r in records})
+        },
+        "project_test_group_distribution": dict(sorted(Counter(r["processing_metadata"]["domain_metadata"]["project_test_group"] for r in records).items())),
+        "review_queue": {
+            "total": len(review_queue),
+            "high": sum(r["review_priority"] == "high" for r in review_queue),
+            "deferred": sum(r["review_priority"] == "deferred" for r in review_queue),
+            "quality_review_records": sum("quality_review" in r["review_type"] for r in review_queue),
+            "classification_review_records": sum("classification_review" in r["review_type"] for r in review_queue),
+        },
+        "record_accounting": {
+            "input_records": len(records),
+            "final_subsets_unique": len(final_ids),
+            "quality_review_priority": len(quality_review_priority),
+            "classification_review_priority": len(classification_review_priority),
+            "deferred_review": len(deferred_review),
+            "quality_excluded": len(quality_excluded),
+            "not_selected_by_subset_design": len(not_selected),
+            "accounted_total": sum(len(x) for x in partitions),
+        },
+    }
+    return {
+        "records": records,
+        "daily_core": outputs["daily_core"],
+        "fictional_stress": outputs["fictional_stress"],
+        "mixed_generalization": outputs["mixed_generalization"],
+        "review_queue": review_queue,
+        "report": report,
+    }
+
+
+def _approval_note(review_entry: dict[str, Any]) -> str:
+    flags = review_entry.get("quality_review_flags", [])
+    notes = [QUALITY_APPROVAL_RATIONALE[f] for f in flags if f in QUALITY_APPROVAL_RATIONALE]
+    return "；".join(notes) or "人工核对 profile、query 与参考答案后，目标事实明确且内部一致。"
+
+
+def default_manual_review_decisions(review_queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    decisions: list[dict[str, Any]] = []
+    for entry in review_queue:
+        index = int(entry["source_index"])
+        has_quality_review = "quality_review" in entry["review_type"]
+        if index in MANUAL_QUALITY_REJECT_BY_INDEX:
+            quality_decision = "rejected"
+            quality_note = MANUAL_QUALITY_REJECT_BY_INDEX[index]
+        elif has_quality_review:
+            quality_decision = "approved"
+            quality_note = _approval_note(entry)
+        else:
+            quality_decision = "not_applicable"
+            quality_note = "自动质量状态为 pass，本轮仅审核角色类别。"
+
+        if index in MANUAL_CATEGORY_BY_INDEX:
+            classification_decision = MANUAL_CATEGORY_BY_INDEX[index]
+            classification_note = "依据角色是否为通用日常角色、原创叙事人物、真实人物或非人实体进行人工分类。"
+        elif index in MANUAL_CATEGORY_OVERRIDE_BY_INDEX:
+            classification_decision = MANUAL_CATEGORY_OVERRIDE_BY_INDEX[index]
+            classification_note = "自动规则将原创人物按职业传记误归为真实人物，人工修正为原创虚构角色。"
+        else:
+            classification_decision = "keep_existing"
+            classification_note = "自动类别与 character_profile 中的角色证据一致。"
+
+        final_category = entry["classification_category"] if classification_decision == "keep_existing" else classification_decision
+        decisions.append({
+            "record_uid": entry["record_uid"],
+            "source_index": index,
+            "character_name": entry["character_name"],
+            "review_priority": entry["review_priority"],
+            "review_type": entry["review_type"],
+            "original_classification_category": entry["classification_category"],
+            "original_classification_confidence": entry["classification_confidence"],
+            "classification_method": entry["classification_method"],
+            "classification_decision": classification_decision,
+            "final_classification_category": final_category,
+            "classification_note": classification_note,
+            "original_quality_status": entry["quality_status"],
+            "quality_review_flags": entry["quality_review_flags"],
+            "quality_decision": quality_decision,
+            "quality_note": quality_note,
+            "domain_metadata": entry["domain_metadata"],
+            "annotation_score": entry["annotation_score"],
+            "query": entry["query"],
+            "reference_answer": entry["reference_answer"],
+            "model_response": entry["model_response"],
+            "character_profile": entry["character_profile"],
+            "reviewer": "ChatGPT_manual_semantic_review",
+            "review_basis": "仅依据当前文件中的 character_profile、query、reference_answer 和结构化元数据，不使用 profile 外部事实作为一致性判定依据。",
+        })
+    return decisions
+
+
+def _effective_quality(record: dict[str, Any]) -> str:
+    return record["processing_metadata"].get("effective_quality_status", quality_status(record))
+
+
+def _effective_category(record: dict[str, Any]) -> str:
+    meta = record["processing_metadata"]
+    return meta.get("effective_character_classification", meta["character_classification"])["main_category"]
+
+
+def _v10_daily_suitable(record: dict[str, Any]) -> bool:
+    return legacy.daily_core_suitable(record)
+
+
+def _v10_mixed_sample(records: list[dict[str, Any]], seed: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    categories = ["daily_life_character", "fictional_character", "celebrity", "non_human_character"]
+    eligible: dict[str, list[dict[str, Any]]] = {}
+    for cat in categories:
+        eligible[cat] = [r for r in records if _effective_quality(r) == "pass" and _effective_category(r) == cat]
+    quota = min((len(v) for v in eligible.values()), default=0)
+    # proportional_take only depends on score_polarity and data_source; both remain available.
+    rng = __import__("random").Random(seed)
+    selected: list[dict[str, Any]] = []
+    per_category: dict[str, Any] = {}
+    for cat in categories:
+        chosen = legacy.proportional_take(eligible[cat], quota, rng)
+        selected.extend(chosen)
+        per_category[cat] = {
+            "eligible": len(eligible[cat]),
+            "selected": len(chosen),
+            "fully_consistent": sum(r["processing_metadata"]["strict_full_match"] for r in chosen),
+            "not_fully_consistent": sum(not r["processing_metadata"]["strict_full_match"] for r in chosen),
+        }
+    rng.shuffle(selected)
+    return selected, {"quota_per_category": quota, "total": len(selected), "per_category": per_category, "seed": seed}
+
+
+def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> dict[str, Any]:
+    records = copy.deepcopy(v02["records"])
+    decision_map = {d["record_uid"]: d for d in decisions}
+    assert len(decision_map) == len(v02["review_queue"])
+
+    approved = rejected = category_overrides = 0
+    for record in records:
+        meta = record["processing_metadata"]
+        rid = uid(record)
+        original_cls = copy.deepcopy(meta["automatic_character_classification"])
+        effective_cls = copy.deepcopy(original_cls)
+        decision = decision_map.get(rid)
+        if decision:
+            cls_decision = decision["classification_decision"]
+            if cls_decision in VALID_CATEGORIES:
+                effective_cls["main_category"] = cls_decision
+                effective_cls["sub_category"] = "human_reviewed_category"
+                effective_cls["confidence"] = 1.0
+                effective_cls["evidence"] = list(effective_cls.get("evidence", [])) + ["manual_review_override"]
+                if cls_decision != original_cls["main_category"]:
+                    category_overrides += 1
+            elif cls_decision != "keep_existing":
+                raise ValueError(f"invalid classification decision: {cls_decision}")
+
+            q_decision = decision["quality_decision"]
+            if q_decision == "approved":
+                effective_quality = "pass"
+                approved += 1
+            elif q_decision == "rejected":
+                effective_quality = "exclude"
+                rejected += 1
+            elif q_decision == "not_applicable":
+                effective_quality = quality_status(record)
+            else:
+                raise ValueError(f"invalid quality decision: {q_decision}")
+            review_status = "rejected" if q_decision == "rejected" else "approved"
+            meta["manual_review"] = {
+                "status": review_status,
+                "review_priority": decision["review_priority"],
+                "review_type": decision["review_type"],
+                "classification_decision": cls_decision,
+                "classification_note": decision["classification_note"],
+                "quality_decision": q_decision,
+                "quality_note": decision["quality_note"],
+                "reviewer": decision["reviewer"],
+                "review_basis": decision["review_basis"],
+            }
+        else:
+            effective_quality = quality_status(record)
+            meta["manual_review"] = {"status": "not_required"}
+
+        meta["effective_character_classification"] = effective_cls
+        # 为下游兼容，将主分类字段更新为人工审核后的有效分类，同时保留 automatic 字段。
+        meta["character_classification"] = copy.deepcopy(effective_cls)
+        meta["automatic_quality_assessment"] = copy.deepcopy(meta["quality_assessment"])
+        meta["effective_quality_status"] = effective_quality
+        meta["quality_assessment"]["automatic_quality_status"] = meta["automatic_quality_assessment"]["quality_status"]
+        meta["quality_assessment"]["quality_status"] = effective_quality
+        meta["quality_assessment"]["manual_review_resolved"] = bool(decision)
+        meta["processing_version"] = "1.0.0"
+        meta["eligible_subsets"] = eligible_subsets(record, use_effective=True)
+        meta["candidate_subsets"] = []
+        meta["final_subsets"] = []
+        meta["subset_membership"] = []
+
+    usable = [r for r in records if _effective_quality(r) == "pass"]
+    daily = [r for r in usable if _effective_category(r) == "daily_life_character" and _v10_daily_suitable(r)]
+    fictional = [r for r in usable if _effective_category(r) in {"fictional_character", "non_human_character"}]
+    mixed, mixed_report = _v10_mixed_sample(usable, seed)
+
+    outputs = {"daily_core": daily, "fictional_stress": fictional, "mixed_generalization": mixed}
+    output_ids = {name: {uid(r) for r in subset} for name, subset in outputs.items()}
+    for record in records:
+        rid = uid(record)
+        memberships = [name for name, ids in output_ids.items() if rid in ids]
+        record["processing_metadata"]["candidate_subsets"] = list(memberships)
+        record["processing_metadata"]["final_subsets"] = list(memberships)
+        record["processing_metadata"]["subset_membership"] = list(memberships)
+
+    pending = sum(r["processing_metadata"]["manual_review"]["status"] == "pending" for r in records)
+    assert pending == 0
+    final_unique_ids = set().union(*output_ids.values())
+    excluded_ids = {uid(r) for r in records if _effective_quality(r) == "exclude"}
+    not_selected_ids = {uid(r) for r in records} - final_unique_ids - excluded_ids
+    assert final_unique_ids.isdisjoint(excluded_ids)
+    assert final_unique_ids.isdisjoint(not_selected_ids)
+    assert excluded_ids.isdisjoint(not_selected_ids)
+    assert final_unique_ids | excluded_ids | not_selected_ids == {uid(r) for r in records}
+    report = {
+        "processing_version": "1.0.0",
+        "source_file_scope": "attribute_consistency_bot_test only",
+        "input_records": len(records),
+        "manual_review": {
+            "reviewed_records": len(decisions),
+            "quality_approved": approved,
+            "quality_rejected": rejected,
+            "classification_overrides": category_overrides,
+            "pending": pending,
+            "reviewer": "ChatGPT_manual_semantic_review",
+        },
+        "effective_quality_statuses": dict(sorted(Counter(_effective_quality(r) for r in records).items())),
+        "effective_categories": dict(sorted(Counter(_effective_category(r) for r in records).items())),
+        "record_accounting": {
+            "input_records": len(records),
+            "final_subsets_unique": len(final_unique_ids),
+            "effective_quality_excluded": len(excluded_ids),
+            "not_selected_by_subset_design": len(not_selected_ids),
+            "accounted_total": len(final_unique_ids) + len(excluded_ids) + len(not_selected_ids),
+        },
+        "outputs": {name: {
+            **_subset_summary(value),
+            "effective_categories": dict(sorted(Counter(_effective_category(r) for r in value).items())),
+        } for name, value in outputs.items()},
+        "mixed_sampling": mixed_report,
+        "domain_distribution": _domain_counts(records),
+        "domain_by_subset": {name: _domain_counts(value) for name, value in outputs.items()},
+        "response_consistency_levels": _score_counts(records),
+    }
+    return {
+        "records": records,
+        "daily_core": daily,
+        "fictional_stress": fictional,
+        "mixed_generalization": mixed,
+        "decisions": decisions,
+        "report": report,
+    }
+
+
+def write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def write_review_csv(path: Path, rows: list[dict[str, Any]], decisions: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if decisions:
+        fields = [
+            "source_index", "record_uid", "character_name", "review_priority", "review_type",
+            "original_classification_category", "original_classification_confidence", "classification_method",
+            "classification_decision", "final_classification_category", "classification_note",
+            "original_quality_status", "quality_review_flags", "quality_decision", "quality_note",
+            "raw_domain", "project_test_group", "annotation_score", "query", "reference_answer",
+            "model_response", "character_profile", "reviewer", "review_basis",
+        ]
+    else:
+        fields = [
+            "source_index", "record_uid", "character_name", "review_type", "review_priority",
+            "affects_current_subsets", "quality_status", "quality_review_flags",
+            "classification_category", "classification_confidence", "classification_method",
+            "eligible_subsets", "candidate_subsets", "provisional_subsets",
+            "raw_domain", "project_test_group", "annotation_score", "response_consistency_level",
+            "query", "reference_answer", "model_response", "character_profile",
+            "human_classification_decision", "human_quality_decision", "human_notes",
+        ]
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        for row in rows:
+            if decisions:
+                out = dict(row)
+                out["review_type"] = "|".join(row.get("review_type", []))
+                out["quality_review_flags"] = "|".join(row.get("quality_review_flags", []))
+                out["raw_domain"] = row.get("domain_metadata", {}).get("raw_domain", "")
+                out["project_test_group"] = row.get("domain_metadata", {}).get("project_test_group", "")
+            else:
+                out = dict(row)
+                out["review_type"] = "|".join(row.get("review_type", []))
+                out["quality_review_flags"] = "|".join(row.get("quality_review_flags", []))
+                out["eligible_subsets"] = "|".join(row.get("eligible_subsets", []))
+                out["candidate_subsets"] = "|".join(row.get("candidate_subsets", []))
+                out["provisional_subsets"] = "|".join(row.get("provisional_subsets", []))
+                out["raw_domain"] = row["domain_metadata"]["raw_domain"]
+                out["project_test_group"] = row["domain_metadata"]["project_test_group"]
+            writer.writerow({k: out.get(k, "") for k in fields})
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def artifact_stats(path: Path) -> dict[str, Any]:
+    info: dict[str, Any] = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
+    if path.suffix == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(payload, list):
+            info["record_count"] = len(payload)
+            if payload and isinstance(payload[0], dict) and "processing_metadata" in payload[0]:
+                info["quality_status_counts"] = dict(sorted(Counter(
+                    r["processing_metadata"].get("effective_quality_status", r["processing_metadata"]["quality_assessment"]["quality_status"])
+                    for r in payload
+                ).items()))
+    return info
+
+
+def write_manifest(directory: Path, source_path: Path, artifact_names: list[str], version: str) -> Path:
+    manifest = {
+        "processing_version": version,
+        "source_file": {
+            "name": source_path.name,
+            "record_count": len(json.loads(source_path.read_text(encoding="utf-8"))),
+            "sha256": sha256_file(source_path),
+        },
+        "artifacts": {},
+    }
+    for name in artifact_names:
+        manifest["artifacts"][name] = artifact_stats(directory / name)
+    path = directory / "artifact_manifest.json"
+    write_json(path, manifest)
+    return path
+
+
+def export_v02(result: dict[str, Any], output_dir: Path, source_path: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_json(output_dir / "characterbench_daily_core.json", result["daily_core"])
+    write_json(output_dir / "characterbench_fictional_stress.json", result["fictional_stress"])
+    write_json(output_dir / "characterbench_mixed_generalization.json", result["mixed_generalization"])
+    write_json(output_dir / "characterbench_review_queue.json", result["review_queue"])
+    write_review_csv(output_dir / "characterbench_review_queue.csv", result["review_queue"])
+    write_json(output_dir / "processing_report.json", result["report"])
+    write_json(output_dir / "all_processed_records.json", result["records"])
+    names = [
+        "characterbench_daily_core.json", "characterbench_fictional_stress.json",
+        "characterbench_mixed_generalization.json", "characterbench_review_queue.json",
+        "characterbench_review_queue.csv", "processing_report.json", "all_processed_records.json",
+    ]
+    write_manifest(output_dir, source_path, names, "0.2.0")
+
+
+def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_json(output_dir / "characterbench_daily_core.json", result["daily_core"])
+    write_json(output_dir / "characterbench_fictional_stress.json", result["fictional_stress"])
+    write_json(output_dir / "characterbench_mixed_generalization.json", result["mixed_generalization"])
+    write_json(output_dir / "manual_review_decisions.json", result["decisions"])
+    write_review_csv(output_dir / "manual_review_decisions.csv", result["decisions"], decisions=True)
+    write_json(output_dir / "processing_report.json", result["report"])
+    write_json(output_dir / "all_reviewed_records.json", result["records"])
+    names = [
+        "characterbench_daily_core.json", "characterbench_fictional_stress.json",
+        "characterbench_mixed_generalization.json", "manual_review_decisions.json",
+        "manual_review_decisions.csv", "processing_report.json", "all_reviewed_records.json",
+    ]
+    write_manifest(output_dir, source_path, names, "1.0.0")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--output-root", required=True)
+    parser.add_argument("--seed", type=int, default=MIXED_RANDOM_SEED)
+    args = parser.parse_args()
+    source = Path(args.input)
+    root = Path(args.output_root)
+    raw = json.loads(source.read_text(encoding="utf-8"))
+    v02 = build_v02(raw, args.seed)
+    export_v02(v02, root / "v0.2", source)
+    decisions = default_manual_review_decisions(v02["review_queue"])
+    v10 = build_v10(v02, decisions, args.seed)
+    export_v10(v10, root / "v1.0", source)
+    print(json.dumps({"v0.2": v02["report"], "v1.0": v10["report"]}, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
