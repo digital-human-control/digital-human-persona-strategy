@@ -20,30 +20,39 @@ CharacterBench 数据处理、A3 映射和人工校准属于离线链路。
 ```mermaid
 flowchart TB
     R["CharacterBench 原始数据"]
-    A1["A1 数据预处理与审核任务生成"]
-    A2["A2 / A6<br/>数据质量与角色分类审核"]
+    A1["A1 数据预处理<br/>审核任务生成 / apply-decisions"]
+    A2["A2<br/>数据质量与角色分类人工校准"]
+    A6["A6<br/>双 Prompt 审核与人工仲裁"]
     L1["A3-L1<br/>确定性规则候选"]
     MC["A3-MC<br/>映射风险校准"]
     L15["A3-L1.5<br/>LLM 关系归属预标注<br/>可选离线辅助"]
     L2["A3-L2<br/>人工确认"]
     P["P snapshot<br/>preview / rc1 / v1.0"]
-    T["A5-Target<br/>目标约束关联"]
+    TGT["A5-Target<br/>目标约束关联"]
     B["A5-Bench<br/>离线 benchmark"]
 
     R --> A1
     A1 --> A2
+    A1 --> A6
+    A2 --> A6
+    A6 -. "review decision file" .-> A1
     A1 --> L1
     L1 --> MC
     MC --> L15
     MC --> L2
     L15 --> L2
     L2 --> P
-    P --> T
-    T --> B
+    P --> TGT
+    A6 --> TGT
+    TGT --> B
+    A6 --> B
 ```
 
 边界：
 
+- A2 建立人工校准集，A6 基于校准协议执行双 Prompt 审核和人工仲裁；
+- A6 输出的 decision file 回流 A1 的 `apply-decisions` 模式，生成审核后数据版本；
+- A5-Target 和 A5-Bench 只消费已经解决数据质量与角色分类问题的记录；
 - A3-L1.5 不进入实时对话链；
 - `llm_proposed` 必须经过 A3-L2 人工确认；
 - A5 只消费指定版本 P snapshot，不反向修改 P；
@@ -60,7 +69,7 @@ flowchart TB
     LLM["商用大模型生成"]
     Q["候选回复"]
     PCG["人设一致性组<br/>PersonaConsistencySignal"]
-    SEG["对话策略组<br/>StrategyExecutionSignal"]
+    SEG["对话策略组<br/>StrategyExecutionSignal<br/>合同草案"]
     A["FinalActionArbiter"]
     O["DialogueOrchestrator<br/>接口预留"]
 
@@ -188,7 +197,7 @@ B2-SIGNAL 分两个验收阶段：
 flowchart TB
     P["共享人设画像 / 约束库<br/>P snapshot"]
     I["意图 / 情绪识别小模型"]
-    T["大模型教师 / 兜底"]
+    TEACH["大模型教师 / 兜底"]
     D["策略选择"]
     M["长期记忆检索"]
     C["约束装配"]
@@ -201,9 +210,8 @@ flowchart TB
     OFF["离线批次 / 版本评估"]
 
     I --> D
-    I --> T
-    P -.-> T
-    T --> D
+    I --> TEACH
+    TEACH --> D
     D --> C
     M --> C
     P -.-> C
@@ -215,14 +223,15 @@ flowchart TB
     PC --> FA
     SD --> FA
     PC --> DR
+    P -.-> DR
     DR --> OFF
 ```
 
 二期图中的 P 仍是共享只读资源：
 
-- P → T：教师/兜底模型读取人设约束进行策略辅助判断；
 - P → C：约束装配读取目标角色约束；
-- P → PC：人设一致性检测读取同一版本 P snapshot。
+- P → PC：人设一致性检测读取同一版本 P snapshot；
+- P → DR：漂移监测结合 persona snapshot version 判断累积偏离与版本变化。
 
 二期新增：
 
@@ -274,6 +283,7 @@ flowchart TB
 
 - `A1/A2/A3/A4/A5/A6/A7`：离线数据、P 资产和 benchmark 链；
 - `B1/B2/B3/B5`：人设一致性工程与评测能力；
+- `B4`：原计划中的公共仲裁/编排职责已并入 `PUB-0`，不再创建独立 B4 Issue；
 - `PUB-*`：跨组公共合同和编排能力；
 - `MR0-MR5`：A3 映射风险等级；
 - P0/P1/P2：GitHub Issue 业务优先级，不得与 mapping risk 混用；
