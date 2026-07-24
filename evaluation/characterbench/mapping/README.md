@@ -1,106 +1,133 @@
-# A3 Layer1 自动映射（Issue #9，内部版本 4.1–4.14）
+# A3-L1 确定性规则映射（Issue #9，内部版本 4.1–4.14）
 
-对应 GitHub Issue #9。把 A1.5 修复后的 250 条 `all_processed_records.json`
-按角色分组，自动映射成 `persona_schema` 候选约束，供 Layer2 人工复核。
-**内部版本 4.1（Layer1 规则层）
-已冻结**，这部分不再变化。本轮的三处修改全部在Layer1.5接口（尚未接入真实模型）
-和发布校验脚本上，不影响Layer1的分类结果。
+本目录把 A1 生成的 250 条 `all_processed_records.json` 按角色分组，映射成 `persona_schema` 候选约束，供 #24 A3-MC 风险校准和 #10 A3-L2 人工确认使用。
+
+A3-L1 是纯规则、确定性离线阶段。当前规则层已经冻结；复杂关系归属问题不再通过继续增加词面规则解决，而转入 #23 A3-L1.5 或 A3-L2 人工判断。
+
+## 当前状态
+
+- A3-L1 规则、候选 ID 与确定性输出已经实现并测试；
+- A3-L1.5 数据结构和确定性校验器已经编码；
+- 真实模型调用、prompt 正文和 API 接入尚未实现；
+- 当前实现仍保留旧 `review_priority/review_reason`，待 #24 迁移为 `mapping_risk_*`。
 
 ## 用法
 
 ```bash
 python -m evaluation.characterbench.mapping.run_layer1 \
-  <corrected_dataset>/all_processed_records.json \
-  <输出目录>
+  data/characterbench/processed/all_processed_records.json \
+  layer1_output
 
 python -m evaluation.characterbench.mapping.verify_release_csv \
   data/characterbench/processed/all_processed_records.json \
   --audit-file evaluation/characterbench/audits/layer1_v4_14/auto_mapped_audit.json
 ```
 
-## v4.14：Layer1.5接口的两个校验漏洞 + 审计门禁的一个可选加固
+## 固定输入基线
 
-**1. 空`evidence_span`会被校验放过**：Python里`"" in "任何字符串"`永远是
-`True`，之前没有单独检查`evidence_span`是不是空字符串，导致
-`RelationProposal(evidence_span="")`这种输出不会被`validate_llm_output()`
-拒绝。修复：先检查非空，再检查是不是`source_fact_text`的子串。
+当前统计绑定：
 
-**2. 空字符串`abstain_reason`被当成合法弃权**：`abstain_reason=""`之前会
-被判定为"已弃权"，但没有真实弃权理由。修复：把三态契约做成硬约束，写进
-`Layer15Output.__post_init__()`——`None`=未弃权，非空字符串=明确弃权，
-空字符串直接在构造时报错，不留到`validate_llm_output()`才发现。
+```text
+input_sha256 = e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f
+input_records = 250
+unique_personas = 240
+mapping_candidates = 1899
+auto_mapped = 34
+needs_review = 1865
+```
 
-**3. 审计文件里可能残留过时记录**：门禁严格检查每条auto_mapped候选必须有
-一条approved审计记录，但没有检查审计文件里是否有"当前已经不再是
-auto_mapped"的旧记录。这类旧记录不是安全问题（规则收紧后候选变成
-needs_review了，不代表现在有风险被隐藏），所以做成**warning，不拦发布**——
-`verify_release_csv.py`现在会分别输出"提示"和"问题"两类信息，只有后者
-影响退出码。当前34条审计记录跟34条auto_mapped候选完全对应，没有触发这个
-警告。
+A1 输入或 A3-L1 规则变化后，必须重新生成统计和 manifest，不得沿用这些数量直接验收。
 
-**顺带清理**：设计文档第6节之前手写了一份`validate_llm_output()`的伪代码，
-跟`layer1_5_types.py`里真实实现的内容会独立演进——上一轮"示例自相矛盾"
-那个bug根源就是这种重复维护导致的脱节。这次把伪代码删掉，改成指向真实
-实现+测试文件，只列当前覆盖了哪些校验点，不再维护第二份会漂移的拷贝。
+## A3-L1.5 接口校验
+
+`layer1_5_types.py` 当前提供纯代码数据结构与校验，不包含模型调用。
+
+已覆盖：
+
+- 空 `evidence_span` 拒绝；
+- `evidence_span` 必须是 `source_fact_text` 的精确子串；
+- relation/status 必须来自 persona schema 枚举；
+- persona entity 数量、entity ID 和引用完整性检查；
+- `abstain_reason` 三态约束。
+
+具体契约见：
+
+- `docs/characterbench/layer1_5_design.md`
+- `tests/evaluation/characterbench/mapping/test_layer1_5_types.py`
+
+## auto_mapped 发布审计门禁
+
+发布审计池独立定义为：
+
+```text
+auto_mapped_audit_pool = all candidates where mapping_status == auto_mapped
+```
+
+它与 #24 的 `mapping_risk_tier` 正交：
+
+- MR0-MR5 只描述映射风险；
+- MR5 不能代替 auto_mapped 审计池；
+- 即使未来出现 `auto_mapped + persona_resolution_pending → MR0`，候选仍必须进入发布审计池；
+- `verify_release_csv.py` 必须继续核对全部 auto_mapped 候选的审计记录。
+
+当前 34 条 auto_mapped 候选与 34 条 approved 审计记录完全对应。审计结论属于规则/代码辅助审计，不等于 `human_confirmed`，不得直接作为正式 P 约束发布依据。
 
 ## 验证记录
 
-```
-$ python -m compileall -q .
-$ python -m pytest tests/ persona_schema/ -q
-79 passed
-$ python -m evaluation.characterbench.mapping.verify_release_csv <真实数据路径>
-发布前校验全部通过：CSV列表字段可解析、auto_mapped候选均有审计记录、正反序输出字节级一致。
-```
+当前冻结实现曾通过：
 
-新增测试：`test_empty_evidence_span_is_rejected_not_vacuously_true`、
-`test_empty_string_abstain_reason_is_illegal`，以及`verify_release_csv.py`
-本身的一整套pytest用例
-（`tests/evaluation/characterbench/mapping/test_verify_release_csv.py`，
-7个测试，包含显式审计文件参数校验，并用
-`monkeypatch`替换审计文件路径，不用像之前几轮那样手动改真实审计文件再改
-回来）——包括专门验证"过时审计记录是warning不拦发布"这条新加的宽容路径。
-
-## 架构问题：Layer1.5该不该进运行时对话流程
-
-明确结论：**不该**。Layer1.5产出的是运行时架构图里`P`（共享人设画像/约束库）
-这个只读资源本身，不是运行时流程里的一个节点——`P`在任何架构图里都没有
-入边，因为它是已经离线准备好、直接被读取的东西。二期对话策略管理组给
-意图/情绪识别加的"小模型主判+大模型教师/兜底"模式，跟
-`docs/characterbench/layer1_5_design.md`
-第10节设想的未来蒸馏路径是同一个模式，但即便真的做了蒸馏，产物也是让离线
-流水线本身更快重跑，不会变成实时对话链路上的一环。
-
-## 实际跑在250条真实数据上的最终结果（Layer1，未变化）
-
-```
-input_records: 250, unique_personas: 240
-mapping_status: auto_mapped=34, needs_review=1865
+```text
+python -m compileall -q .
+python -m pytest tests/ persona_schema/ -q
+python -m evaluation.characterbench.mapping.verify_release_csv <真实数据路径>
 ```
 
-## Issue #9 准确性收口阶段（内部版本 4.1–4.14）已冻结的边界
+发布校验覆盖：
 
-- [x] 真实250条数据全量运行，覆盖全部record
-- [x] 34条自动候选全部完成AI辅助代码与规则审计，结构化记录在
-  `auto_mapped_audit.json`；`reviewer_type=ai_assisted_code_review`，
-  该审计结论不等于`human_confirmed`
-- [x] 裸代词、连接词+代词、省略主语、命名续接（含最小场景）的跨分句风险
-  统一降级
-- [x] 去重时任何一个来源存在上下文风险，最终候选不得自动通过
-- [x] 正序/倒序输入的candidates.json/csv/summary/预览YAML全部字节级一致
-- [x] candidate_id不受字段分隔符、输入顺序影响
-- [x] 发布前校验脚本：CSV可解析、审计门禁严格核对、确定性覆盖全部产物
+- CSV 列表字段可解析；
+- 全量 auto_mapped 审计门禁；
+- 正序/倒序输出字节级一致；
+- 过时审计记录仅 warning，不隐藏当前缺失审计。
 
-不再继续为语言变体扩规则。后续同类问题统一转入Layer1.5（设计已完成，
-接口已编码并测试，模型调用未接入）。
+## 离线与在线边界
 
-## 已知、明确不在Layer1规则范围内的问题
+A3-L1 和 A3-L1.5 都属于离线 P 资产建设流程，不进入实时对话调用链：
 
-- 真正的语义共指消解——转Layer1.5
-- 多关系长句拆分——转Layer1.5
-- 实体规范化（带描述性前缀的实体名）——转Layer1.5
-- P0/P1按target constraint精确匹配收敛范围——转后续校准 Issue
-- `RelationType`词表覆盖动词性关系表达——转Layer1.5或人工扩表
-- `value_boundary`的topic/preferred_position语义抽取——转Layer1.5
-- persona同名冲突的精确判断（当前是启发式阈值）
-- 失败运行的原子性（临时目录+成功后替换）
+```text
+A1 输入
+  ↓
+A3-L1 规则候选
+  ↓
+A3-MC 风险校准
+  ↓
+A3-L1.5（可选离线预标注）
+  ↓
+A3-L2 人工确认
+  ↓
+P snapshot
+```
+
+在线模块只读取已发布的 P snapshot，不同步调用 A3-L1.5。
+
+## 已冻结边界
+
+- [x] 真实 250 条数据全量运行
+- [x] 34 条 auto_mapped 候选完成版本化规则审计
+- [x] 跨分句风险保守降级
+- [x] 去重时风险保守聚合
+- [x] 正序/倒序产物字节级一致
+- [x] candidate ID 不受输入顺序影响
+- [x] 发布校验覆盖全部 auto_mapped 候选
+
+不再继续为语言变体扩充 A3-L1 规则。
+
+## 明确不属于 A3-L1 的问题
+
+- 语义共指、省略主体和复杂关系 owner：转 A3-L1.5/A3-L2；
+- 多关系长句拆分：转 A3-L1.5/A3-L2；
+- persona 同名冲突：进入 A3-MC 的 `persona_resolution_pending`；
+- target constraint 关联：转 #22 A5-Target；
+- benchmark 标签与 score 分层：转 #12 A5-Bench；
+- 数据质量和角色分类：转 A2/A6；
+- `prohibited_items`、`language_style` 等当前无法可靠映射的维度：显式标记 unsupported，不伪造约束；
+- 失败运行原子替换：作为独立工程增强处理。
