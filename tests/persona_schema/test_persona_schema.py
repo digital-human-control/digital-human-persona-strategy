@@ -104,7 +104,7 @@ def test_constraint_id_no_cross_persona_collision():
     assert id_a != id_b
 
 
-def test_save_and_load_roundtrip(tmp_path=Path("/tmp/ps_test_roundtrip")):
+def test_save_and_load_roundtrip(tmp_path):
     persona = build_baizhantang_example()
     saved_path = save_persona(persona, tmp_path)
     loaded = load_persona(saved_path)
@@ -113,9 +113,9 @@ def test_save_and_load_roundtrip(tmp_path=Path("/tmp/ps_test_roundtrip")):
     assert loaded.validate() == []
 
 
-def test_full_five_type_roundtrip():
+def test_full_five_type_roundtrip(tmp_path):
     persona = build_full_five_type_example()
-    path = save_persona(persona, Path("/tmp/ps_test_full"))
+    path = save_persona(persona, tmp_path)
     loaded = load_persona(path)
     assert len(loaded.value_boundaries) == 1
     assert len(loaded.prohibited_items) == 1
@@ -151,11 +151,11 @@ def test_placeholder_types_reject_empty_content_regardless_of_construction_path(
         factory_call()
 
 
-def test_loader_rejects_schema_version_mismatch():
+def test_loader_rejects_schema_version_mismatch(tmp_path):
     """问题2：loader此前完全不检查schema_version，声称是9.9.9的文件也会被当成
     v0.1解析。现在必须完全匹配当前SCHEMA_VERSION。"""
     persona = build_baizhantang_example()
-    path = save_persona(persona, Path("/tmp/ps_test_version"))
+    path = save_persona(persona, tmp_path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["schema_version"] = "9.9.9"
     path.write_text(yaml.dump(raw, allow_unicode=True), encoding="utf-8")
@@ -164,11 +164,11 @@ def test_loader_rejects_schema_version_mismatch():
         load_persona(path)
 
 
-def test_validate_catches_content_tampered_without_updating_id():
+def test_validate_catches_content_tampered_without_updating_id(tmp_path):
     """问题3(最关键)：只改value不改constraint_id，之前validate()完全测不出来。
     现在validate()会用expected_constraint_id()重新算一遍，对不上就报错。"""
     persona = build_baizhantang_example()
-    path = save_persona(persona, Path("/tmp/ps_test_tamper"))
+    path = save_persona(persona, tmp_path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["identity_facts"][0]["value"] = "被篡改后的值"  # 只改内容，不改ID
     path.write_text(yaml.dump(raw, allow_unicode=True), encoding="utf-8")
@@ -181,9 +181,9 @@ def test_validate_catches_content_tampered_without_updating_id():
     assert any("与当前内容不一致" in p for p in problems)
 
 
-def test_loader_rejects_corrupted_constraint_type():
+def test_loader_rejects_corrupted_constraint_type(tmp_path):
     persona = build_baizhantang_example()
-    path = save_persona(persona, Path("/tmp/ps_test_corrupt_type"))
+    path = save_persona(persona, tmp_path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["identity_facts"][0]["constraint_type"] = "relationship"
     path.write_text(yaml.dump(raw, allow_unicode=True), encoding="utf-8")
