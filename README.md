@@ -4,14 +4,13 @@
 
 项目由两个业务小组共同开发：
 
-- 人设一致性组：负责人设一致性检测与控制。
-- 对话策略组：负责对话状态分析与策略选择。
-- 大模型接口：由两个小组共同维护。
+- 人设一致性组：负责人设约束资产、单轮一致性检测和漂移监测；
+- 对话策略组：负责对话状态分析、策略选择和策略执行信号；
+- 公共编排层：由两个小组共同维护信号合同、最终动作仲裁和运行编排；
+- 大模型接口：由两个小组共同维护；
 - 黄宁：负责跨模块协调以及 `main` 分支的最终审核与合并。
 
-> 当前已完成共享人设约束契约 `persona_schema v0.1`，并加入
-> CharacterBench A3 Layer1 离线映射、测试和版本化审计元数据。在线检测与
-> 对话策略能力将继续按 GitHub Issue 分阶段实现。
+> 当前已经完成共享人设约束契约 `persona_schema v0.1`、CharacterBench A1 数据预处理基线、A3-L1 确定性规则映射和 A3-L1.5 数据契约。真实模型调用、P snapshot 正式发布、在线一致性检测和公共编排仍按 GitHub Issue 分阶段实现。
 
 ## 一、目录架构
 
@@ -19,15 +18,15 @@
 digital-human-persona-strategy/
 ├─ README.md
 ├─ LICENSE
-├─ requirements.txt                 # Python 依赖列表
+├─ requirements.txt
 ├─ .gitignore
-├─ pipeline.py                      # 在线模块的组合入口
+├─ pipeline.py                      # 在线模块组合入口（待实现）
 │
-├─ persona_schema/                  # 人设约束共享契约 v0.1
+├─ persona_schema/                  # B1：共享人设约束契约 v0.1
 │  ├─ __init__.py
-│  ├─ id_generator.py               # 确定性约束 ID
-│  ├─ loader.py                     # 严格 YAML 读写
-│  └─ models.py                     # 五类约束数据模型
+│  ├─ id_generator.py
+│  ├─ loader.py
+│  └─ models.py
 │
 ├─ personas/                        # 版本化人设文件和示例
 │  ├─ README.md
@@ -37,29 +36,23 @@ digital-human-persona-strategy/
 ├─ evaluation/                      # 离线评测与数据建设
 │  ├─ __init__.py
 │  └─ characterbench/
-│     ├─ __init__.py
 │     ├─ README.md
-│     ├─ preprocessing/             # A1.5 原始数据清洗流水线
-│     │  ├─ characterbench_pipeline.py
-│     │  ├─ legacy_rules.py
-│     │  └─ regression_check.py
-│     ├─ mapping/                   # A3 Layer1 映射代码
-│     ├─ audits/
-│     │  └─ layer1_v4_14/           # 版本化审计与 manifest
-│     └─ artifacts/
-│        └─ README.md               # 正式快照管理说明
+│     ├─ preprocessing/             # A1：数据预处理与审核任务生成
+│     ├─ mapping/                   # A3-L1 / A3-L1.5
+│     ├─ audits/                    # 版本化规则审计与 manifest
+│     └─ artifacts/                 # P snapshot / benchmark 发布说明
 │
-├─ persona_consistency/             # 人设一致性在线模块
+├─ persona_consistency/             # B2：人设一致性在线模块
 │  ├─ __init__.py
-│  ├─ checker.py                    # 人设一致性检查入口
-│  ├─ models.py                     # 模块数据结构
-│  └─ config.yaml                   # 模块配置
+│  ├─ checker.py
+│  ├─ models.py
+│  └─ config.yaml
 │
 ├─ dialogue_strategy/               # 对话策略在线模块
 │  ├─ __init__.py
-│  ├─ manager.py                    # 对话策略管理和选择入口
-│  ├─ models.py                     # 模块数据结构
-│  └─ config.yaml                   # 模块配置
+│  ├─ manager.py
+│  ├─ models.py
+│  └─ config.yaml
 │
 ├─ llm_clients/                     # 大模型统一调用接口
 │  ├─ __init__.py
@@ -67,365 +60,260 @@ digital-human-persona-strategy/
 │  ├─ aliyun.py
 │  └─ tencent.py
 │
-├─ tests/                           # 单元测试和回归测试
+├─ tests/
 │  ├─ persona_schema/
-│  │  └─ test_persona_schema.py
-│  └─ evaluation/
-│     └─ characterbench/
-│        ├─ preprocessing/
-│        │  └─ test_pipeline_regression.py
-│        └─ mapping/
-│           ├─ test_layer1_5_types.py
-│           ├─ test_layer1_mapper.py
-│           ├─ test_run_layer1_determinism.py
-│           └─ test_verify_release_csv.py
+│  └─ evaluation/characterbench/
+│     ├─ preprocessing/
+│     └─ mapping/
 │
-└─ docs/                            # 架构设计、技术方案和项目说明
+└─ docs/
    ├─ architecture.md
    ├─ persona_schema_v0.1.md
    └─ characterbench/
       └─ layer1_5_design.md
 ```
 
-### 模块依赖关系
+## 二、核心架构
+
+完整一期/二期边界见 [`docs/architecture.md`](docs/architecture.md)。
+
+### 在线模块关系
 
 ```text
-pipeline.py
-├── persona_consistency ──→ llm_clients
-└── dialogue_strategy ────→ llm_clients
+用户输入
+   ↓
+对话策略与约束装配
+   ↓
+商用大模型
+   ↓
+候选回复
+   ↓
+PersonaConsistencySignal + StrategyExecutionSignal
+   ↓
+FinalActionArbiter
+   ↓
+DialogueOrchestrator
 ```
 
-原则上，`persona_consistency` 和 `dialogue_strategy` 不直接互相依赖。需要组合调用时，由 `pipeline.py` 负责协调。
+`persona_consistency` 和 `dialogue_strategy` 不直接互相依赖。两个模块通过公共信号合同接入最终动作仲裁，组合调用由公共编排层负责。
 
 ### 共享人设约束
 
-`persona_schema` 是在线人设一致性模块、对话策略模块与离线
-CharacterBench 数据流程共同使用的契约。当前 v0.1 包含：
+`persona_schema` 是在线人设一致性模块、对话策略模块与 CharacterBench 离线流程共同使用的契约。当前 v0.1 包含：
 
-- 身份事实（`identity_facts`）
-- 人物关系（`relationships`）
-- 价值边界（`value_boundaries`）
-- 禁止事项（`prohibited_items`）
-- 语言风格（`language_style`）
+- 身份事实：`identity_facts`
+- 人物关系：`relationships`
+- 价值边界：`value_boundaries`
+- 禁止事项结构：`prohibited_items`
+- 语言风格结构：`language_style`
 
-约束 ID 由角色、约束类型、子类型和规范化内容确定性生成。详细定义见
-[`docs/persona_schema_v0.1.md`](docs/persona_schema_v0.1.md)。
+其中 `prohibited_items` 和部分 `language_style` 当前只保证 schema 结构，不代表 CharacterBench A3-L1 已能可靠映射出正式约束。无法可靠映射的维度必须显式标记 unsupported，不能伪造 P 内容。
 
-### CharacterBench 离线流程
+约束 ID 由角色、约束类型、子类型和规范化内容确定性生成。详细定义见 [`docs/persona_schema_v0.1.md`](docs/persona_schema_v0.1.md)。
 
-CharacterBench 清洗、映射、人工审核和发布校验位于
-`evaluation/characterbench/`，不进入在线对话调用链。
+## 三、CharacterBench 离线链
 
-`preprocessing/`（A1.5 基线）把原始 CharacterBench 测试文件清洗成 A3
-Layer1 的输入；`mapping/` 在此基础上做 A3 Layer1 规则映射。原始输入和处理后
-的输出都只保存在本地：
+CharacterBench 数据流程不进入在线对话调用链。
 
 ```text
-data/characterbench/raw/attribute_consistency_bot_test.json   # 清洗前，preprocessing 的输入
-data/characterbench/processed/all_processed_records.json      # 清洗后，mapping 的输入
+A1 数据预处理与审核任务生成
+  ├─→ A2 / A6：数据质量与角色分类审核
+  └─→ A3-L1：确定性规则候选
+             ↓
+          A3-MC：映射风险校准
+             ↓
+          A3-L1.5：LLM 关系归属预标注（可选离线辅助）
+             ↓
+          A3-L2：人工确认并发布 P snapshot
+             ↓
+       ┌─────┴─────────┐
+       ↓               ↓
+ A5-Target         B2-SIGNAL
+       ↓
+ A5-Bench
+```
+
+### A1 输入与产物
+
+原始输入和可重建数据只保存在本地：
+
+```text
+data/characterbench/raw/attribute_consistency_bot_test.json
+data/characterbench/processed/all_processed_records.json
 data/characterbench/processed/manifest.json
 ```
 
-整个 `/data/` 目录由 `.gitignore` 忽略，不提交到仓库。当前 v1 数据：
-
-- 记录数：250
-- 文件大小：4,425,537 字节
-- SHA-256：`e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f`
-- 用途：Issue #9（A3 Layer1 自动映射）的输入与发布校验
-
-审计记录与输入哈希、映射版本绑定，保存在
-[`evaluation/characterbench/audits/layer1_v4_14/`](evaluation/characterbench/audits/layer1_v4_14/)。
-完整使用方法见
-[`evaluation/characterbench/README.md`](evaluation/characterbench/README.md)。
-
-**已知问题（换行符）**：在 Windows 本地重新运行
-`evaluation/characterbench/preprocessing/characterbench_pipeline.py` 生成
-`all_processed_records.json` 时，输出换行符是 CRLF，而仓库里已冻结的版本是
-LF——两者内容逐字节一致，但 SHA-256 不同。本地重新生成数据后，不要用本地
-哈希覆盖 `data/characterbench/processed/manifest.json` 或审计文件里已冻结的
-SHA-256，应始终以仓库中已发布的版本为准。
-
-## 二、分支说明
-
-项目保留一个稳定分支和三个小组集成分支：
-
-| 分支           | 作用                             | 管理人           |
-| -------------- | -------------------------------- | ---------------- |
-| `main`         | 稳定主分支，只保存经过审核的代码 | 总负责人         |
-| `dev-persona`  | 人设一致性组的集成分支           | 人设一致性负责人 |
-| `dev-dialogue` | 对话策略组的集成分支             | 对话策略负责人   |
-| `dev-llm`      | 大模型接口的集成分支             | 两组共同维护     |
-
-### 临时开发分支
-
-实际功能开发必须在临时分支上进行，不直接修改长期分支。
-
-| 分支格式             | 用途                           |
-| -------------------- | ------------------------------ |
-| `feature/persona-*`  | 人设一致性功能开发             |
-| `feature/dialogue-*` | 对话策略功能开发               |
-| `feature/llm-*`      | 大模型接口开发                 |
-| `feature/characterbench-*` | CharacterBench 离线评测开发 |
-| `fix/persona-*`      | 修复人设一致性模块问题         |
-| `fix/dialogue-*`     | 修复对话策略模块问题           |
-| `fix/llm-*`          | 修复大模型接口问题             |
-| `docs/*`             | 修改文档                       |
-| `chore/*`            | 工程配置、目录结构等非业务修改 |
-
-示例：
+整个 `/data/` 目录由 `.gitignore` 忽略，不提交仓库。当前固定输入：
 
 ```text
-feature/persona-consistency-check
-feature/dialogue-strategy-selector
-feature/llm-aliyun-client
-feature/characterbench-layer1-mapping
-fix/llm-request-timeout
-docs/update-readme
+records = 250
+size = 4,425,537 bytes
+sha256 = e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f
 ```
 
-分支名称统一使用英文小写，多个单词之间使用连字符。
+A1 完成 decision 外置或跨平台换行修复后，如输出字节或候选数量发生变化，必须重新生成 manifest 和所有下游统计，不能继续沿用旧哈希验收。
 
-## 三、人员分工
+### A3-L1 当前结果
 
-请将下表中的角色名称替换为实际成员姓名。
-
-| 人员 |                           负责内容                           |
-| :--: | :----------------------------------------------------------: |
-| 黄宁 | 确定整体技术方向；协调两个小组；审核模块级 PR；将 `dev-persona` 和 `dev-dialogue` 合并到 `main` |
-| 黄宁 | 审核本组 PR；维护 `dev-persona`；提交人设模块到 `main` 的 PR |
-| 家乐 | 开发人设一致性功能；补充测试和文档；向 `dev-persona` 提交 PR |
-| 静远 | 审核本组 PR；维护 `dev-dialogue`；提交对话策略模块到 `main` 的 PR |
-| 代阳 | 开发对话策略功能；补充测试和文档；向 `dev-dialogue` 提交 PR  |
-
-## 四、开发流程
-
-### 人设一致性开发流程
+当前固定输入下：
 
 ```text
-创建或认领任务
+mapping_candidates = 1899
+auto_mapped = 34
+needs_review = 1865
+```
+
+审计记录保存在：
+
+[`evaluation/characterbench/audits/layer1_v4_14/`](evaluation/characterbench/audits/layer1_v4_14/)
+
+完整运行方法见：
+
+- [`evaluation/characterbench/README.md`](evaluation/characterbench/README.md)
+- [`evaluation/characterbench/mapping/README.md`](evaluation/characterbench/mapping/README.md)
+
+### 风险等级与发布审计
+
+#24 将旧 `review_priority/review_reason` 迁移为纯映射风险字段：
+
+```text
+mapping_risk_tier
+mapping_risk_reason
+mapping_risk_flags
+```
+
+MR0-MR5 只描述映射风险，不定义发布审计池。发布审计池始终是全部 `mapping_status == auto_mapped` 候选，避免未来 `auto_mapped + persona_resolution_pending → MR0` 时漏出审计门禁。
+
+### 已知换行问题
+
+Windows 本地重跑旧 A1 基线时可能生成 CRLF，而当前冻结输入使用 LF。内容一致但 SHA-256 不同。#6 完成前，不应用本地重生成哈希覆盖当前 manifest；#6 完成后必须按新产物统一重跑下游统计。
+
+## 四、分支说明
+
+| 分支 | 作用 | 管理人 |
+| --- | --- | --- |
+| `main` | 稳定主分支，只保存经过审核的代码 | 总负责人 |
+| `dev-persona` | 人设一致性组集成分支 | 人设一致性负责人 |
+| `dev-dialogue` | 对话策略组集成分支 | 对话策略负责人 |
+| `dev-llm` | 大模型接口集成分支 | 两组共同维护 |
+
+实际功能开发必须从对应集成分支创建临时分支，不直接修改长期分支。
+
+| 分支格式 | 用途 |
+| --- | --- |
+| `feature/persona-*` | 人设一致性功能 |
+| `feature/dialogue-*` | 对话策略功能 |
+| `feature/llm-*` | 大模型接口 |
+| `feature/characterbench-*` | CharacterBench 离线流程 |
+| `fix/persona-*` | 人设一致性修复 |
+| `fix/dialogue-*` | 对话策略修复 |
+| `fix/llm-*` | 大模型接口修复 |
+| `docs/*` | 文档 |
+| `chore/*` | 工程配置 |
+
+## 五、人员分工
+
+| 人员 | 负责内容 |
+| --- | --- |
+| 黄宁 | 整体技术方向、跨组协调、`main` 最终审核与合并、人设工程设计与验收 |
+| 家乐 | CharacterBench 数据处理、审核任务和 A 线产物执行 |
+| 静远 | 对话策略组接口与 `dev-dialogue` 维护 |
+| 代阳 | 对话策略功能开发、测试与文档 |
+
+## 六、开发流程
+
+### 人设一致性组
+
+```text
+创建或认领 Issue
       ↓
 从 dev-persona 创建功能分支
       ↓
-开发、测试并提交代码
+开发、测试并提交
       ↓
-创建 PR：功能分支 → dev-persona
+功能分支 → dev-persona PR
       ↓
-人设一致性负责人审核
+组内审核并合入 dev-persona
       ↓
-合并到 dev-persona
+dev-persona → main 集成 PR
       ↓
-创建 PR：dev-persona → main
-      ↓
-总负责人审核并合并
+总负责人审核并合入 main
 ```
 
-### 对话策略开发流程
+### 对话策略组
 
 ```text
-创建或认领任务
+创建或认领 Issue
       ↓
 从 dev-dialogue 创建功能分支
       ↓
-开发、测试并提交代码
+开发、测试并提交
       ↓
-创建 PR：功能分支 → dev-dialogue
+功能分支 → dev-dialogue PR
       ↓
-对话策略负责人审核
+组内审核并合入 dev-dialogue
       ↓
-合并到 dev-dialogue
+dev-dialogue → main 集成 PR
       ↓
-创建 PR：dev-dialogue → main
-      ↓
-总负责人审核并合并
+总负责人审核并合入 main
 ```
 
 ### GitHub Project 状态
-
-任务在看板中的状态建议按照以下流程更新：
 
 ```text
 本周任务 → 进行中 → 组内审核 → 待合并 main → 已完成
 ```
 
-| 状态        | 含义                                 |
-| ----------- | ------------------------------------ |
-| 本周任务    | 已进入本周计划，但尚未开始           |
-| 进行中      | 已认领并开始开发                     |
-| 组内审核    | 已提交第一级 PR，等待项目负责人审核  |
-| 待合并 main | 已进入小组开发分支，等待总负责人审核 |
-| 已完成      | 已合并到 `main`                      |
+只有合入 `main` 才标记“已完成”。已进入 `dev-persona` 或 `dev-dialogue` 但尚未合入 `main` 的任务应保持 open，并标记为“待合并 main”。
 
-## 五、Git 操作命令
-
-### 1. 首次克隆仓库
+## 七、基本 Git 操作
 
 ```bash
 git clone https://github.com/digital-human-control/digital-human-persona-strategy.git
 cd digital-human-persona-strategy
-```
-
-查看所有分支：
-
-```bash
-git branch -a
-```
-
-### 2. 人设一致性组开始开发
-
-先同步小组开发分支：
-
-```bash
+git fetch origin
 git switch dev-persona
 git pull origin dev-persona
+git switch -c feature/persona-example
 ```
 
-创建功能分支：
-
-```bash
-git switch -c feature/persona-consistency-check
-```
-
-开发完成后提交：
+提交：
 
 ```bash
 git status
-git add .
-git commit -m "feat(persona): add consistency checker"
-git push -u origin feature/persona-consistency-check
+git add <files>
+git commit -m "feat: describe change"
+git push -u origin feature/persona-example
 ```
 
-然后在 GitHub 创建 PR：
-
-```text
-feature/persona-consistency-check → dev-persona
-```
-
-### 3. 对话策略组开始开发
-
-```bash
-git switch dev-dialogue
-git pull origin dev-dialogue
-git switch -c feature/dialogue-strategy-selector
-```
-
-开发完成后提交：
-
-```bash
-git status
-git add .
-git commit -m "feat(dialogue): add strategy selector"
-git push -u origin feature/dialogue-strategy-selector
-```
-
-然后在 GitHub 创建 PR：
-
-```text
-feature/dialogue-strategy-selector → dev-dialogue
-```
-
-### 4. 合并后清理临时分支
-
-PR 合并后更新本地开发分支：
+合并后删除本地临时分支：
 
 ```bash
 git switch dev-persona
 git pull origin dev-persona
+git branch -d feature/persona-example
 ```
 
-删除本地功能分支：
+## 八、提交与 PR 规范
 
-```bash
-git branch -d feature/persona-consistency-check
-```
-
-如果远程分支没有在 GitHub 中自动删除：
-
-```bash
-git push origin --delete feature/persona-consistency-check
-```
-
-### 5. 开发分支合并到 main
-
-该操作由对应负责人发起，由总负责人审核。
-
-发起 PR：
+常用提交前缀：
 
 ```text
-dev-persona → main
+feat:
+fix:
+docs:
+test:
+refactor:
+chore:
 ```
 
-或者：
+PR 必须包含：
 
-```text
-dev-dialogue → main
-```
+- 变更摘要；
+- 对应 Issue；
+- 测试命令与结果；
+- 数据/契约变化说明；
+- 版本、输入 SHA-256 和发布产物变化；
+- 是否影响另一业务组。
 
-总负责人合并后，各小组需要及时同步最新的 `main`。
-
-同步人设一致性开发分支：
-
-```bash
-git switch main
-git pull origin main
-
-git switch dev-persona
-git pull origin dev-persona
-git merge main
-git push origin dev-persona
-```
-
-同步对话策略开发分支：
-
-```bash
-git switch main
-git pull origin main
-
-git switch dev-dialogue
-git pull origin dev-dialogue
-git merge main
-git push origin dev-dialogue
-```
-
-如果同步时发生冲突，应先解决冲突并完成测试，再推送开发分支。
-
-## 六、提交信息规范
-
-提交信息格式：
-
-```text
-<类型>(<模块>): <简短说明>
-```
-
-### 类型
-
-| 类型       | 用途                 |
-| ---------- | -------------------- |
-| `feat`     | 新增功能             |
-| `fix`      | 修复问题             |
-| `docs`     | 修改文档             |
-| `test`     | 新增或修改测试       |
-| `refactor` | 重构代码             |
-| `chore`    | 工程、配置或目录调整 |
-
-### 模块
-
-```text
-persona
-dialogue
-llm
-pipeline
-schema
-characterbench
-```
-
-示例：
-
-```text
-feat(persona): add consistency checker
-feat(dialogue): add strategy selector
-feat(llm): add aliyun model client
-fix(pipeline): handle empty dialogue context
-feat(characterbench): add deterministic Layer1 mapping
-chore(characterbench): add Layer1 audit manifest
-docs: update development workflow
-```
+跨组共享契约、公共编排或根目录公共文件修改，需要两个业务组共同审核。
