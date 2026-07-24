@@ -1,0 +1,157 @@
+"""
+端到端可复现性测试：同一批record，正序跑一遍、倒序跑一遍，产物文件应该
+完全一致（不只是逻辑内容一致，行顺序也要一致）。这是集成测试，真的调用
+run_layer1.run()写文件到磁盘，不是只测内部数据结构。
+"""
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+
+from evaluation.characterbench.mapping.run_layer1 import run
+
+
+def _fake_full_record(character_name: str, record_uid: str, facts: list[str],
+                       raw_domain: str = "身份背景", annotation_score: int = 3,
+                       profile_text: str = "") -> dict:
+    return {
+        "character_profile": profile_text or f"{character_name}的简介文本占位",
+        "annotation_score": annotation_score,
+        "processing_metadata": {
+            "normalized_character_name": character_name,
+            "record_uid": record_uid,
+            "domain_metadata": {"raw_domain": raw_domain},
+            "cleaned_profile_facts": facts,
+            "quality_assessment": {"semantic_support_review_pending": False},
+        },
+    }
+
+
+def _build_dataset() -> list[dict]:
+    return [
+        _fake_full_record("张三", "uid_001", ["性格开朗热情", "妈妈是李红"], annotation_score=1),
+        _fake_full_record("李四", "uid_002", ["朋友是王五", "喜欢弹吉他"]),
+        _fake_full_record("重名角色", "uid_003", ["背景A"], profile_text="完全不同的简介甲"),
+        _fake_full_record("重名角色", "uid_004", ["背景B"], profile_text="完全不同的简介乙,内容差异很大"),
+        _fake_full_record("赵六", "uid_005", ["妻子是钱七"]),
+    ]
+
+
+def test_forward_and_reversed_input_produce_identical_output_files(tmp_path):
+    records = _build_dataset()
+
+    forward_input = tmp_path / "forward.json"
+    forward_input.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+    forward_out = tmp_path / "forward_out"
+
+    reversed_input = tmp_path / "reversed.json"
+    reversed_input.write_text(json.dumps(list(reversed(records)), ensure_ascii=False), encoding="utf-8")
+    reversed_out = tmp_path / "reversed_out"
+
+    run(forward_input, forward_out)
+    run(reversed_input, reversed_out)
+
+    forward_candidates = (forward_out / "layer1_candidates.json").read_text(encoding="utf-8")
+    reversed_candidates = (reversed_out / "layer1_candidates.json").read_text(encoding="utf-8")
+    assert forward_candidates == reversed_candidates, \
+        "同一批记录换个输入顺序，candidates.json应该字节级一致"
+
+    forward_summary = json.loads((forward_out / "layer1_summary.json").read_text(encoding="utf-8"))
+    reversed_summary = json.loads((reversed_out / "layer1_summary.json").read_text(encoding="utf-8"))
+    assert forward_summary == reversed_summary, \
+        "同一批记录换个输入顺序，summary.json（含persona_resolution里的record_uids顺序）应该完全一致"
+
+
+# ---------- 重复使用同一output_dir，不应残留上一次的产物 ----------
+
+def test_rerun_same_output_dir_removes_stale_preview(tmp_path):
+    output_dir = tmp_path / "output"
+
+    with_relation = [_fake_full_record("测试角色", "uid_a", ["妈妈是李红"])]
+    without_relation = [_fake_full_record("另一个角色", "uid_b", ["他觉得这样很好"])]
+
+    input_1 = tmp_path / "in1.json"
+    input_1.write_text(json.dumps(with_relation, ensure_ascii=False), encoding="utf-8")
+    run(input_1, output_dir)
+    assert list((output_dir / "personas_preview").glob("*.yaml")), "第一次运行应该产出预览文件"
+
+    input_2 = tmp_path / "in2.json"
+    input_2.write_text(json.dumps(without_relation, ensure_ascii=False), encoding="utf-8")
+    run(input_2, output_dir)
+    assert not list((output_dir / "personas_preview").glob("*.yaml")), \
+        "第二次运行没有auto候选，不应该还留着第一次的预览文件"
+
+
+def test_successful_rerun_removes_old_promotion_failures_file(tmp_path):
+    output_dir = tmp_path / "output"
+    (output_dir / "personas_preview").mkdir(parents=True)
+    (output_dir / "promotion_failures.json").write_text("[]", encoding="utf-8")
+
+    normal_input = tmp_path / "in.json"
+    normal_input.write_text(json.dumps(_build_dataset(), ensure_ascii=False), encoding="utf-8")
+    run(normal_input, output_dir)
+
+    assert not (output_dir / "promotion_failures.json").exists(), \
+        "这次运行没有promotion失败，不应该还留着上一次的promotion_failures.json"
+
+
+# ---------- CSV里的列表字段必须能被无歧义地解析回原始列表 ----------
+
+def test_csv_list_fields_round_trip_via_json_not_naive_join(tmp_path):
+    """source_record_uids/source_domains/source_annotation_scores这三个列表
+    字段，之前用"|".join()写CSV，理论上如果某个record_uid恰好含"|"字符就会
+    解析歧义。统一改成JSON编码后，csv.DictReader读回来的每个值都应该能被
+    json.loads()还原成列表，不用再自己按"|"切。"""
+    import csv as csv_module
+
+    output_dir = tmp_path / "output"
+    dataset_input = tmp_path / "in.json"
+    # 两条record共享同一个逻辑候选，确保跑出来的CSV里source_record_uids等
+    # 字段是长度>1的真实列表，不是csv看不出区别的单元素情况
+    records = [
+        _fake_full_record("重复角色", "uid_x", ["性格开朗"], raw_domain="身份背景", annotation_score=2),
+        _fake_full_record("重复角色", "uid_y", ["性格开朗"], raw_domain="观点", annotation_score=1),
+    ]
+    dataset_input.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+    run(dataset_input, output_dir)
+
+    with (output_dir / "layer1_candidates.csv").open(encoding="utf-8") as f:
+        rows = list(csv_module.DictReader(f))
+
+    target = next(r for r in rows if r["persona_id"].startswith("persona_重复角色"))
+    uids = json.loads(target["source_record_uids"])
+    domains = json.loads(target["source_domains"])
+    scores = json.loads(target["source_annotation_scores"])
+    assert uids == ["uid_x", "uid_y"]
+    assert domains == ["观点", "身份背景"]
+    assert scores == [1, 2]
+
+
+def test_all_csv_list_fields_are_valid_json_on_every_row(tmp_path):
+    """v4.10新增了source_fact_texts/segment_indices两个字段，但CSV导出当时
+    漏掉了，只有前三个列表字段过了json编码——这次对全部5个列表字段做校验。
+    用的是本文件里的小型构造数据集(_build_dataset())，不是真实250条数据——
+    单元测试保持小而快，真实250条产出的CSV校验放在下面的
+    verify_release_csv.py里单独跑，不耦合进日常跑的测试套件。"""
+    import csv as csv_module
+
+    output_dir = tmp_path / "output"
+    dataset_input = tmp_path / "in.json"
+    dataset_input.write_text(json.dumps(_build_dataset(), ensure_ascii=False), encoding="utf-8")
+    run(dataset_input, output_dir)
+
+    list_fields = ("source_record_uids", "source_domains", "source_annotation_scores",
+                   "source_fact_texts", "segment_indices")
+    with (output_dir / "layer1_candidates.csv").open(encoding="utf-8") as f:
+        rows = list(csv_module.DictReader(f))
+    assert rows, "测试数据集应该至少产出一条候选"
+    for row in rows:
+        for field_name in list_fields:
+            parsed = json.loads(row[field_name])
+            assert isinstance(parsed, list), f"{field_name}解析结果应该是list，实际是{type(parsed)}"
+
+
+if __name__ == "__main__":
+    import pytest
+    raise SystemExit(pytest.main([__file__, "-v"]))

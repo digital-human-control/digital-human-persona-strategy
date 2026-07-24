@@ -9,7 +9,9 @@
 - 大模型接口：由两个小组共同维护。
 - 黄宁：负责跨模块协调以及 `main` 分支的最终审核与合并。
 
-> 当前项目处于初始化阶段，具体接口和运行方式将随功能开发持续完善。
+> 当前已完成共享人设约束契约 `persona_schema v0.1`，并加入
+> CharacterBench A3 Layer1 离线映射、测试和版本化审计元数据。在线检测与
+> 对话策略能力将继续按 GitHub Issue 分阶段实现。
 
 ## 一、目录架构
 
@@ -17,33 +19,66 @@
 digital-human-persona-strategy/
 ├─ README.md
 ├─ LICENSE
-├─ requirements.txt					# Python 依赖列表
+├─ requirements.txt                 # Python 依赖列表
 ├─ .gitignore
-├─ pipeline.py						# 组合人设一致性、对话策略和大模型接口的统一入口
+├─ pipeline.py                      # 在线模块的组合入口
 │
-├─ persona_consistency/				# 黄宁：人设一致性
-│  ├─ __init__.py				   
-│  ├─ checker.py				   # 人设一致性检查的主要入口	
-│  ├─ models.py					   # 人设一致性模块使用的数据结构
-│  └─ config.yaml				   # 人设一致性模块配置
-│
-├─ dialogue_strategy/				# 静远：对话策略管理
+├─ persona_schema/                  # 人设约束共享契约 v0.1
 │  ├─ __init__.py
-│  ├─ manager.py				   # 对话策略管理和策略选择入口
-│  ├─ models.py					   # 对话策略模块使用的数据结构
-│  └─ config.yaml·				   # 对话策略模块配置
+│  ├─ id_generator.py               # 确定性约束 ID
+│  ├─ loader.py                     # 严格 YAML 读写
+│  └─ models.py                     # 五类约束数据模型
 │
-├─ llm_clients/						# 两组共同维护
+├─ personas/                        # 版本化人设文件和示例
+│  ├─ README.md
+│  └─ examples/
+│     └─ persona_bai_zhantang.yaml
+│
+├─ evaluation/                      # 离线评测与数据建设
 │  ├─ __init__.py
-│  ├─ base.py					   # 大模型客户端统一接口
-│  ├─ aliyun.py				
+│  └─ characterbench/
+│     ├─ __init__.py
+│     ├─ README.md
+│     ├─ mapping/                   # A3 Layer1 映射代码
+│     ├─ audits/
+│     │  └─ layer1_v4_14/           # 版本化审计与 manifest
+│     └─ artifacts/
+│        └─ README.md               # 正式快照管理说明
+│
+├─ persona_consistency/             # 人设一致性在线模块
+│  ├─ __init__.py
+│  ├─ checker.py                    # 人设一致性检查入口
+│  ├─ models.py                     # 模块数据结构
+│  └─ config.yaml                   # 模块配置
+│
+├─ dialogue_strategy/               # 对话策略在线模块
+│  ├─ __init__.py
+│  ├─ manager.py                    # 对话策略管理和选择入口
+│  ├─ models.py                     # 模块数据结构
+│  └─ config.yaml                   # 模块配置
+│
+├─ llm_clients/                     # 大模型统一调用接口
+│  ├─ __init__.py
+│  ├─ base.py
+│  ├─ aliyun.py
 │  └─ tencent.py
 │
-├─ tests/							# 单元测试和回归测试
-│  └─ .gitkeep
+├─ tests/                           # 单元测试和回归测试
+│  ├─ persona_schema/
+│  │  └─ test_persona_schema.py
+│  └─ evaluation/
+│     └─ characterbench/
+│        └─ mapping/
+│           ├─ test_layer1_5_types.py
+│           ├─ test_layer1_mapper.py
+│           ├─ test_run_layer1_determinism.py
+│           └─ test_verify_release_csv.py
 │
-└─ docs/							# 架构设计、技术方案和项目说明
-   └─ architecture.md
+└─ docs/                            # 架构设计、技术方案和项目说明
+   ├─ architecture.md
+   ├─ persona_schema_v0.1.md
+   └─ characterbench/
+      └─ layer1_5_design.md
 ```
 
 ### 模块依赖关系
@@ -56,25 +91,64 @@ pipeline.py
 
 原则上，`persona_consistency` 和 `dialogue_strategy` 不直接互相依赖。需要组合调用时，由 `pipeline.py` 负责协调。
 
+### 共享人设约束
+
+`persona_schema` 是在线人设一致性模块、对话策略模块与离线
+CharacterBench 数据流程共同使用的契约。当前 v0.1 包含：
+
+- 身份事实（`identity_facts`）
+- 人物关系（`relationships`）
+- 价值边界（`value_boundaries`）
+- 禁止事项（`prohibited_items`）
+- 语言风格（`language_style`）
+
+约束 ID 由角色、约束类型、子类型和规范化内容确定性生成。详细定义见
+[`docs/persona_schema_v0.1.md`](docs/persona_schema_v0.1.md)。
+
+### CharacterBench 离线流程
+
+CharacterBench 映射、人工审核和发布校验位于
+`evaluation/characterbench/`，不进入在线对话调用链。处理后的输入仅保存在
+本地：
+
+```text
+data/characterbench/processed/all_processed_records.json
+data/characterbench/processed/manifest.json
+```
+
+整个 `/data/` 目录由 `.gitignore` 忽略，不提交到仓库。当前 v1 数据：
+
+- 记录数：250
+- 文件大小：4,425,537 字节
+- SHA-256：`e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f`
+- 用途：Issue #9（A3 Layer1 自动映射）的输入与发布校验
+
+审计记录与输入哈希、映射版本绑定，保存在
+[`evaluation/characterbench/audits/layer1_v4_14/`](evaluation/characterbench/audits/layer1_v4_14/)。
+完整使用方法见
+[`evaluation/characterbench/README.md`](evaluation/characterbench/README.md)。
+
 ## 二、分支说明
 
-项目保留三个长期分支：
+项目保留一个稳定分支和三个小组集成分支：
 
 | 分支           | 作用                             | 管理人           |
 | -------------- | -------------------------------- | ---------------- |
 | `main`         | 稳定主分支，只保存经过审核的代码 | 总负责人         |
 | `dev-persona`  | 人设一致性组的集成分支           | 人设一致性负责人 |
 | `dev-dialogue` | 对话策略组的集成分支             | 对话策略负责人   |
+| `dev-llm`      | 大模型接口的集成分支             | 两组共同维护     |
 
 ### 临时开发分支
 
-实际功能开发必须在临时分支上进行，不直接修改三个长期分支。
+实际功能开发必须在临时分支上进行，不直接修改长期分支。
 
 | 分支格式             | 用途                           |
 | -------------------- | ------------------------------ |
 | `feature/persona-*`  | 人设一致性功能开发             |
 | `feature/dialogue-*` | 对话策略功能开发               |
 | `feature/llm-*`      | 大模型接口开发                 |
+| `feature/characterbench-*` | CharacterBench 离线评测开发 |
 | `fix/persona-*`      | 修复人设一致性模块问题         |
 | `fix/dialogue-*`     | 修复对话策略模块问题           |
 | `fix/llm-*`          | 修复大模型接口问题             |
@@ -87,6 +161,7 @@ pipeline.py
 feature/persona-consistency-check
 feature/dialogue-strategy-selector
 feature/llm-aliyun-client
+feature/characterbench-layer1-mapping
 fix/llm-request-timeout
 docs/update-readme
 ```
@@ -322,6 +397,8 @@ persona
 dialogue
 llm
 pipeline
+schema
+characterbench
 ```
 
 示例：
@@ -331,5 +408,7 @@ feat(persona): add consistency checker
 feat(dialogue): add strategy selector
 feat(llm): add aliyun model client
 fix(pipeline): handle empty dialogue context
+feat(characterbench): add deterministic Layer1 mapping
+chore(characterbench): add Layer1 audit manifest
 docs: update development workflow
 ```

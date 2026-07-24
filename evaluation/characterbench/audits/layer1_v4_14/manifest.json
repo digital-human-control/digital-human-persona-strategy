@@ -1,0 +1,13 @@
+{
+  "artifact_version": "layer1_v4.14",
+  "github_issue": 9,
+  "input_file": "data/characterbench/processed/all_processed_records.json",
+  "input_sha256": "e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f",
+  "mapping_version": "4.14",
+  "persona_schema_version": "0.1",
+  "total_candidates": 1899,
+  "auto_mapped": 34,
+  "needs_review": 1865,
+  "reviewer_type": "ai_assisted_code_review",
+  "audit_record_count": 34
+}

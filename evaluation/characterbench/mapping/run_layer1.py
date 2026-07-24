@@ -1,0 +1,274 @@
+"""
+evaluation.characterbench.mapping.run_layer1
+
+跑 A3 Layer1：读取A1.5修复后的250条记录 -> 自动映射候选（去重后）-> 导出：
+  - layer1_candidates.json / .csv   全部候选，按review_priority排序，Layer2复核用
+  - layer1_summary.json             统计 + persona同名冲突报告
+  - personas_preview/*.yaml         仅用auto_mapped候选生成的预览（非正式产出，
+                                     同名冲突未解决的persona不生成预览）
+
+用法：
+    python -m evaluation.characterbench.mapping.run_layer1 <all_processed_records.json路径> <输出目录>
+
+Layer1.5扩展点（未实现，见 docs/characterbench/layer1_5_design.md 和
+layer1_5_types.py）：
+    未来Layer1.5会读取这里产出的 layer1_candidates.json（筛选出
+    context_dependent=true 或类似信号的needs_review候选），把结果写到一个
+    新的 layer1_5_proposals.json 文件里——不会修改这个模块产出的任何文件，
+    这个模块本身保持纯规则、确定性、不依赖网络。
+"""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import random
+import shutil
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+from persona_schema.loader import save_persona
+
+from .layer1_mapper import apply_review_priority, map_dataset
+from .promote import PromotionError, promote_auto_mapped
+
+_PRIORITY_ORDER = {f"P{i}": i for i in range(7)}
+_AUDIT_SAMPLE_RATE = 0.10
+_AUDIT_SAMPLING_SEED = 20260723
+
+_OWNED_OUTPUT_FILES = (
+    "layer1_candidates.json",
+    "layer1_candidates.csv",
+    "layer1_summary.json",
+    "promotion_failures.json",
+)
+
+
+def _prepare_output_dir(output_dir: Path) -> None:
+    """重复用同一个output_dir跑，之前不会清理上一次的产物——第二次运行如果
+    没有任何auto候选，summary会正确写0，但上一次残留的personas_preview/*.yaml
+    还在磁盘上，造成"summary说的是这次，目录里混着上次"。只清理这个工具自己
+    管理的文件/目录，不动output_dir里其他人放的东西（比如说明文档）。"""
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    preview_dir = output_dir / "personas_preview"
+    if preview_dir.exists():
+        shutil.rmtree(preview_dir)
+
+    for filename in _OWNED_OUTPUT_FILES:
+        (output_dir / filename).unlink(missing_ok=True)
+
+
+def _char_bigrams(text: str) -> set[str]:
+    text = text or ""
+    return {text[i:i + 2] for i in range(len(text) - 1)} or {text}
+
+
+def _profile_overlap_ratio(a: str, b: str) -> float:
+    ba, bb = _char_bigrams(a), _char_bigrams(b)
+    if not ba or not bb:
+        return 0.0
+    return len(ba & bb) / len(ba | bb)
+
+
+def _detect_persona_name_collisions(records: list[dict[str, Any]]) -> dict[str, Any]:
+    by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in records:
+        by_name[r["processing_metadata"]["normalized_character_name"]].append(r)
+
+    duplicate_names = {name: recs for name, recs in by_name.items() if len(recs) > 1}
+    profiles_needing_merge_review = []
+    for name, recs in duplicate_names.items():
+        profiles = [r["character_profile"] if isinstance(r["character_profile"], str)
+                    else json.dumps(r["character_profile"], ensure_ascii=False) for r in recs]
+        min_overlap = min(
+            _profile_overlap_ratio(profiles[i], profiles[j])
+            for i in range(len(profiles)) for j in range(i + 1, len(profiles))
+        )
+        if min_overlap < 0.3:
+            profiles_needing_merge_review.append({
+                "character_name": name,
+                "record_count": len(recs),
+                "record_uids": sorted(r["processing_metadata"]["record_uid"] for r in recs),
+                "min_profile_overlap_ratio": round(min_overlap, 3),
+            })
+
+    # 输入记录顺序不该影响这份报告的行顺序——按character_name排序，
+    # 保证倒序重跑同一批记录也能得到完全一样的报告
+    profiles_needing_merge_review.sort(key=lambda x: x["character_name"])
+
+    return {
+        "duplicate_character_names": len(duplicate_names),
+        "profiles_needing_merge_review_count": len(profiles_needing_merge_review),
+        "profiles_needing_merge_review": profiles_needing_merge_review,
+    }
+
+
+def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
+    records = json.loads(input_path.read_text(encoding="utf-8"))
+    grouped = map_dataset(records)  # 已经去重，candidate_id已经是顺序无关的稳定ID
+
+    _prepare_output_dir(output_dir)
+
+    # ---- persona同名冲突：先判定，再传播成候选级别的pending标记 ----
+    collision_report = _detect_persona_name_collisions(records)
+    pending_names = {item["character_name"] for item in collision_report["profiles_needing_merge_review"]}
+    # persona_id是名字+hash生成的，同名的两条record会产出同一个persona_id，
+    # 所以按名字判定出的pending状态可以直接对应到persona_id粒度
+    pending_persona_ids = {
+        pid for pid, candidates in grouped.items()
+        if candidates and candidates[0].character_name in pending_names
+    }
+    for pid in pending_persona_ids:
+        for c in grouped[pid]:
+            c.persona_resolution_pending = True
+
+    apply_review_priority(grouped)  # 依赖上面的pending标记，所以放在标记之后调用
+
+    all_candidates = [c for candidates in grouped.values() for c in candidates]
+
+    # ---- P5实际抽样：之前P5这个池子本身被误当成"已经抽出的10%"，现在真的按
+    # 10%抽一遍，固定随机种子保证可复现，抽中的标audit_sample_selected=True ----
+    p5_pool = sorted((c for c in all_candidates if c.review_priority == "P5"),
+                      key=lambda c: c.mapping_candidate_id)  # 排序保证抽样跟枚举顺序无关
+    rng = random.Random(_AUDIT_SAMPLING_SEED)
+    sample_size = max(1, math.ceil(len(p5_pool) * _AUDIT_SAMPLE_RATE)) if p5_pool else 0
+    for c in rng.sample(p5_pool, min(sample_size, len(p5_pool))):
+        c.audit_sample_selected = True
+
+    all_candidates.sort(key=lambda c: (
+        _PRIORITY_ORDER.get(c.review_priority, 9), c.persona_id, c.mapping_candidate_id,
+    ))
+
+    candidates_json = [c.to_dict() for c in all_candidates]
+    (output_dir / "layer1_candidates.json").write_text(
+        json.dumps(candidates_json, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    csv_path = output_dir / "layer1_candidates.csv"
+    fieldnames = list(candidates_json[0].keys()) if candidates_json else []
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        # 列表字段统一用JSON编码，不用"|".join()——record_uid/domain/score理论上
+        # 不太可能真的含"|"字符，但既然candidate_id那次已经吃过"拼字符串当分隔符
+        # 不可靠"的教训，这里三个列表字段(source_record_uids/source_domains/
+        # source_annotation_scores)统一处理，不要只修被点名的那一个，留着另外
+        # 两个同样的隐患。JSON能保证CSV这一列能被完整、无歧义地解析回原始列表。
+        _list_fields = ("source_record_uids", "source_domains", "source_annotation_scores",
+                        "source_fact_texts", "segment_indices")
+        for row in candidates_json:
+            row = dict(row)
+            for field_name in _list_fields:
+                row[field_name] = json.dumps(row[field_name], ensure_ascii=False)
+            writer.writerow(row)
+
+    status_counts = Counter(c.mapping_status for c in all_candidates)
+    method_counts = Counter(c.mapping_method for c in all_candidates)
+    type_counts = Counter(c.constraint_type_candidate for c in all_candidates)
+    priority_counts = Counter(c.review_priority for c in all_candidates)
+    confidence_buckets = Counter()
+    for c in all_candidates:
+        if c.mapping_confidence >= 0.8:
+            confidence_buckets["high(>=0.8)"] += 1
+        elif c.mapping_confidence >= 0.5:
+            confidence_buckets["medium(0.5-0.8)"] += 1
+        else:
+            confidence_buckets["low(<0.5)"] += 1
+
+    records_with_any_candidate = {c.source_record_uid for c in all_candidates} | {
+        uid for c in all_candidates for uid in c.source_record_uids
+    }
+    all_record_uids = {r["processing_metadata"]["record_uid"] for r in records}
+    records_without_candidates = all_record_uids - records_with_any_candidate
+    total_occurrences_before_dedup = sum(c.occurrence_count for c in all_candidates)
+
+    # ---- 预览：只用auto_mapped候选；persona_resolution待定的角色整个跳过，
+    #      不生成预览、不计入"已完成"统计，即使它有auto_mapped候选也不算数 ----
+    preview_dir = output_dir / "personas_preview"
+    clean_persona_count = 0
+    partial_persona_count = 0
+    empty_persona_count = 0
+    resolution_pending_persona_count = 0
+    total_duplicate_skipped = 0
+    promotion_failures: list[str] = []
+
+    for persona_id, candidates in grouped.items():
+        if persona_id in pending_persona_ids:
+            resolution_pending_persona_count += 1
+            continue
+        try:
+            preview, report = promote_auto_mapped(persona_id, candidates)
+        except PromotionError as e:
+            promotion_failures.append(str(e))
+            continue
+        total_duplicate_skipped += report["duplicate_skipped_count"]
+        has_needs_review = any(c.mapping_status == "needs_review" for c in candidates)
+        if not preview.identity_facts and not preview.relationships:
+            empty_persona_count += 1
+            continue
+        if has_needs_review:
+            partial_persona_count += 1
+        else:
+            clean_persona_count += 1
+        problems = preview.validate()
+        if problems:
+            promotion_failures.append(f"{persona_id}: validate()未通过 {problems}")
+            continue
+        save_persona(preview, preview_dir)
+
+    promotion_failure_count = len(promotion_failures)
+    promotion_failures_file = None
+    if promotion_failures:
+        promotion_failures_file = "promotion_failures.json"
+        (output_dir / promotion_failures_file).write_text(
+            json.dumps(promotion_failures, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+    summary = {
+        "input_records": len(records),
+        "unique_personas": len(grouped),
+        "total_candidates_after_dedup": len(all_candidates),
+        "total_occurrences_before_dedup": total_occurrences_before_dedup,
+        "duplicates_merged_count": total_occurrences_before_dedup - len(all_candidates),
+        "mapping_status_counts": dict(status_counts),
+        "mapping_method_counts": dict(method_counts),
+        "constraint_type_candidate_counts": dict(type_counts),
+        "confidence_bucket_counts": dict(confidence_buckets),
+        "review_priority_counts": dict(priority_counts),
+        "audit_sampling": {
+            "rate": _AUDIT_SAMPLE_RATE,
+            "seed": _AUDIT_SAMPLING_SEED,
+            "p5_pool_size": len(p5_pool),
+            "sampled_count": sum(1 for c in all_candidates if c.audit_sample_selected),
+        },
+        "auto_mapped_threshold": 0.8,
+        "records_without_any_candidate": sorted(records_without_candidates),
+        "personas_fully_auto_mapped_no_pending_review": clean_persona_count,
+        "personas_partially_auto_mapped_some_pending_review": partial_persona_count,
+        "personas_with_zero_auto_mapped_candidates": empty_persona_count,
+        "personas_resolution_pending_excluded_from_preview": resolution_pending_persona_count,
+        "promotion_duplicate_skipped_count": total_duplicate_skipped,
+        "promotion_failure_count": promotion_failure_count,
+        "promotion_failures_file": promotion_failures_file,
+        "persona_resolution": collision_report,
+    }
+    (output_dir / "layer1_summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    if promotion_failures:
+        raise PromotionError(
+            f"{promotion_failure_count} 个auto_mapped候选构造失败，详情见 {promotion_failures_file}，"
+            f"summary已写入promotion_failure_count，不应该忽略继续跑。"
+        )
+    return summary
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        print(__doc__)
+        raise SystemExit(2)
+    result = run(Path(sys.argv[1]), Path(sys.argv[2]))
+    print(json.dumps(result, ensure_ascii=False, indent=2))

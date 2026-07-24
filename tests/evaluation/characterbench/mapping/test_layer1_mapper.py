@@ -1,0 +1,410 @@
+"""
+Layer1 mapper 测试。v4.3新增部分覆盖：并列实体拆分、former标记位置绑定。
+_classify_segment现在返回list（因为一句话可能拆出多条关系候选），
+之前假设返回单个对象的测试相应改成取[0]或检查整个列表。
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+
+import pytest
+
+from persona_schema import IdentitySubtype, RelationType
+
+from evaluation.characterbench.mapping.layer1_mapper import (
+    _classify_segment,
+    _split_compound_fact,
+    apply_review_priority,
+    map_dataset,
+    map_record_facts,
+)
+from evaluation.characterbench.mapping.relation_keywords import match_relation
+
+
+def _fake_record(raw_domain: str, facts: list[str], character_name: str = "测试角色",
+                  record_uid: str = "uid_test") -> dict:
+    return {
+        "processing_metadata": {
+            "normalized_character_name": character_name,
+            "record_uid": record_uid,
+            "domain_metadata": {"raw_domain": raw_domain},
+            "cleaned_profile_facts": facts,
+            "quality_assessment": {"semantic_support_review_pending": False},
+        },
+        "annotation_score": None,
+    }
+
+
+# ---------- 基础行为 ----------
+
+def test_domain_does_not_override_content_based_classification():
+    record = _fake_record("社会关系", ["他的行为特点是温柔、开朗、幽默"])
+    candidates = map_record_facts(record)
+    assert candidates[0].constraint_type_candidate == "identity_fact"
+    assert candidates[0].subtype_candidate == IdentitySubtype.PERSONALITY.value
+
+
+def test_legitimate_relationship_still_auto_mapped():
+    c = _classify_segment("p1", "测试角色", "uid1", "社会关系", "妈妈是野原美伢")[0]
+    assert c.constraint_type_candidate == "relationship"
+    assert c.relation == RelationType.PARENT.value
+    assert c.subject == "野原美伢"
+    assert c.mapping_status == "auto_mapped"
+
+
+def test_possessive_marker_confirms_ambiguous_keyword():
+    c = _classify_segment("p1", "测试角色", "uid1", "社会关系", "我的老板是张总")[0]
+    assert c.constraint_type_candidate == "relationship"
+    assert c.subject == "张总"
+
+
+# ---------- v4.2：五个真实误判例子 ----------
+
+def test_self_identity_child_word_not_auto_mapped_as_relationship():
+    c = _classify_segment("p1", "测试", "uid1", "身份背景", "你是一个电子女儿,外表可爱乖巧")[0]
+    assert c.mapping_status != "auto_mapped"
+
+
+def test_alias_list_keyword_not_treated_as_relationship():
+    text = "虞书欣,又被称呼为宝贝、欣欣、姐姐或小虞,是一位出生于上海的女演员和歌手"
+    matched = match_relation(text)
+    assert matched is None or matched[3] == []
+    c = _classify_segment("p1", "测试", "uid1", "身份背景", text)[0]
+    assert c.mapping_status != "auto_mapped"
+
+
+def test_keyword_inside_title_brackets_not_treated_as_relationship():
+    text = "是由张子枫饰演的2021年电影《我的姐姐》中的女主角"
+    matched = match_relation(text)
+    assert matched is None or matched[3] == []
+    c = _classify_segment("p1", "测试", "uid1", "身份背景", text)[0]
+    assert c.mapping_status != "auto_mapped"
+
+
+def test_alias_list_spouse_keyword_not_auto_mapped():
+    text = "方一诺也被称为一诺、方老师、老婆或丫头"
+    c = _classify_segment("p1", "测试", "uid1", "身份背景", text)[0]
+    assert c.mapping_status != "auto_mapped"
+
+
+def test_unrelated_clause_not_pulled_in_as_subject():
+    text = "她曾经的梦想是学习临床医学并前往北京,但她的父母将她的志愿更改为护理学"
+    c = _classify_segment("p1", "测试", "uid1", "社会关系", text)[0]
+    assert c.subject != "学习临床医学并前往北京"
+    assert c.mapping_status != "auto_mapped"
+
+
+# ---------- v4.3：并列实体拆分 ----------
+
+def test_multi_entity_relation_is_split_not_truncated():
+    """"父母是仙乐国主和仙乐王后"之前只保留最后一个实体、静默丢掉第一个。
+    现在应该拆成两条候选，两个实体都在，谁都不丢。"""
+    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是仙乐国主和仙乐王后")
+    subjects = {c.subject for c in candidates}
+    assert subjects == {"仙乐国主", "仙乐王后"}
+    assert all(c.relation == RelationType.PARENT.value for c in candidates)
+
+
+def test_self_reference_still_filtered_when_splitting():
+    """"你和王静是闺蜜"里"你"是角色自指，不能被当成第二个实体拆出来——
+    这里应该还是只剩"王静"一个，不是["你","王静"]两个。"""
+    candidates = _classify_segment("p1", "何宇晴", "uid1", "身份背景", "你和王静是闺蜜")
+    subjects = {c.subject for c in candidates}
+    assert subjects == {"王静"}
+
+
+def test_character_own_name_filtered_as_self_reference():
+    """"虞书欣与赵小棠是朋友"——如果角色本人就叫虞书欣，这个名字出现在
+    "与"前面时应该按自指处理，不是当成第二个朋友。"""
+    candidates = _classify_segment("p1", "虞书欣", "uid1", "身份背景", "虞书欣与赵小棠是朋友")
+    subjects = {c.subject for c in candidates}
+    assert subjects == {"赵小棠"}
+
+
+# ---------- v4.3：former标记位置绑定 ----------
+
+def test_unrelated_former_marker_does_not_change_relation_status():
+    """"他曾经在北京工作,妻子是小红"——"曾经"修饰的是"在北京工作"，跟"妻子"
+    这段关系没关系，不该被判成former。"""
+    c = _classify_segment("p1", "测试", "uid1", "社会关系", "他曾经在北京工作,妻子是小红")[0]
+    assert c.status == "current"
+
+
+def test_former_marker_immediately_before_keyword_still_detected():
+    c = _classify_segment("p1", "测试", "uid1", "社会关系", "已故的父亲是老王")[0]
+    assert c.status == "former"
+
+
+# ---------- candidate ID 顺序无关性（含单值字段） ----------
+
+def test_candidate_id_and_representative_fields_independent_of_input_order():
+    record_a = _fake_record("身份背景", ["性格温柔善良"], character_name="重复角色", record_uid="uid_b")
+    record_b = _fake_record("身份背景", ["性格温柔善良"], character_name="重复角色", record_uid="uid_a")
+    record_a["annotation_score"] = 3
+    record_b["annotation_score"] = 1
+
+    grouped_order_1 = map_dataset([record_a, record_b])
+    grouped_order_2 = map_dataset([record_b, record_a])
+
+    c1 = list(grouped_order_1.values())[0][0]
+    c2 = list(grouped_order_2.values())[0][0]
+    assert c1.mapping_candidate_id == c2.mapping_candidate_id
+    assert c1.source_record_uid == c2.source_record_uid == "uid_a"  # 字典序更小的那个
+    assert c1.source_annotation_score == c2.source_annotation_score == 1  # 更严重的分数
+
+
+# ---------- persona冲突隔离 ----------
+
+def test_review_priority_flags_resolution_pending_as_p2():
+    record = _fake_record("身份背景", ["性格温柔"], character_name="冲突角色")
+    grouped = map_dataset([record])
+    pid = list(grouped.keys())[0]
+    for c in grouped[pid]:
+        c.persona_resolution_pending = True
+    apply_review_priority(grouped)
+    assert all(c.review_priority == "P2" for c in grouped[pid])
+
+
+def test_score_1_gets_p0_priority():
+    record = _fake_record("身份背景", ["性格温柔"])
+    record["annotation_score"] = 1
+    grouped = map_dataset([record])
+    apply_review_priority(grouped)
+    pid = list(grouped.keys())[0]
+    assert grouped[pid][0].review_priority == "P0"
+
+
+# ---------- v4.4：连接字符可能是名字一部分，不能无脑当分隔符 ----------
+
+def test_connector_character_inside_person_name_is_not_split():
+    """"和珅"的"和"是姓名一部分，不是连词——之前的并列实体拆分逻辑会把它
+    切成""和"珅"，错误只保留"珅"还给auto_mapped置信度。"""
+    candidates = _classify_segment("p1", "测试", "uid1", "社会关系", "他的朋友是和珅")
+    assert all(c.subject != "珅" for c in candidates)
+    assert all(c.mapping_status != "auto_mapped" for c in candidates)
+
+
+def test_ji_character_inside_person_name_is_not_split():
+    """"及川彻"的"及"是姓名一部分，同样不该被当连词拆开。"""
+    candidates = _classify_segment("p1", "测试", "uid1", "社会关系", "他的队友是及川彻")
+    assert all(c.subject != "川彻" for c in candidates)
+    assert all(c.mapping_status != "auto_mapped" for c in candidates)
+
+
+def test_two_real_entities_joined_by_connector_are_kept_but_not_auto_mapped():
+    """"父母是仙乐国主和仙乐王后"——两侧都是真实实体，两个都要保留（不能只留
+    最后一个），但也不能直接给auto_mapped置信度，因为没办法确定这一定是
+    "两个实体"而不是巧合。"""
+    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是仙乐国主和仙乐王后")
+    subjects = {c.subject for c in candidates}
+    assert subjects == {"仙乐国主", "仙乐王后"}
+    assert all(c.mapping_status != "auto_mapped" for c in candidates)
+
+
+# ---------- v4.5：顿号拆分后，某一段内部仍藏着未处理的连接词 ----------
+
+def test_mixed_dunhao_and_he_separator_not_auto_mapped():
+    """"张三、李四和王五"——顿号先拆成["张三","李四和王五"]，但第二段自己
+    还藏着一个没处理的"和"，之前会被直接当成一个人名"李四和王五"给
+    auto_mapped置信度。混合分隔符的结果整体都不该自动通过。"""
+    candidates = _classify_segment("p1", "测试", "uid1", "社会关系", "他的朋友是张三、李四和王五")
+    assert all(c.mapping_status != "auto_mapped" for c in candidates)
+
+
+def test_mixed_dunhao_and_yu_separator_not_auto_mapped():
+    candidates = _classify_segment("p1", "测试", "uid1", "社会关系", "他的朋友是张三、李四与王五")
+    assert all(c.mapping_status != "auto_mapped" for c in candidates)
+
+
+# ---------- candidate_id 不能因为字段里恰好含分隔符字符而碰撞 ----------
+
+def test_candidate_id_does_not_collide_on_separator_character_inside_fields():
+    """(subject="张|三", value="李四") 和 (subject="张", value="三|李四")
+    这两个不同的逻辑候选，如果ID生成用"|".join()拼字符串，会得到完全相同的
+    结果。改用canonical JSON后不应该再发生。"""
+    from evaluation.characterbench.mapping.layer1_mapper import _stable_candidate_id
+    key1 = ("p1", "relationship", None, "friend", "current", "张|三", "李四")
+    key2 = ("p1", "relationship", None, "friend", "current", "张", "三|李四")
+    assert _stable_candidate_id(key1) != _stable_candidate_id(key2)
+
+
+# ---------- 去重后完整来源分布不应该丢失 ----------
+
+def test_dedup_preserves_full_source_domain_and_score_distribution():
+    record_a = _fake_record("身份背景", ["性格温柔善良"], character_name="重复角色", record_uid="uid_a")
+    record_b = _fake_record("观点", ["性格温柔善良"], character_name="重复角色", record_uid="uid_b")
+    record_a["annotation_score"] = 3
+    record_b["annotation_score"] = 1
+
+    grouped = map_dataset([record_a, record_b])
+    c = list(grouped.values())[0][0]
+    assert c.source_domains == ["观点", "身份背景"]
+    assert c.source_annotation_scores == [1, 3]
+    assert c.source_annotation_score == 1  # 单值代表字段仍然保留，取更严重的
+
+
+# ---------- value_boundary的topic必须参与去重键，不能只看preferred_position ----------
+
+def test_value_boundary_topic_participates_in_candidate_id():
+    """"自由观/自由很重要"和"个人权利/自由很重要"——topic不同，
+    preferred_position恰好相同，这是两个不同的价值边界候选，
+    不该共用同一个candidate_id。"""
+    from evaluation.characterbench.mapping.layer1_mapper import MappingCandidate
+
+    common = dict(mapping_candidate_id="", persona_id="p1", character_name="测试", source_record_uid="uid1",
+                  source_domain="观点", raw_fact_text="...", constraint_type_candidate="value_boundary",
+                  mapping_method="content_keyword_match", mapping_confidence=0.45, mapping_status="needs_review",
+                  mapping_reason="...", preferred_position="自由很重要")
+    c1 = MappingCandidate(**common, topic="自由观")
+    c2 = MappingCandidate(**common, topic="个人权利")
+    assert c1.dedup_key() != c2.dedup_key()
+
+
+# ---------- 拆分后非首段以代词开头，代词可能指代前一分句的其他实体 ----------
+
+def test_pronoun_in_nonfirst_segment_requires_review():
+    """"他有一个妹妹夏紫薇,她的丈夫是福尔康"——"她"指代的是前一分句的
+    "夏紫薇"，不是persona"五阿哥"本人。第二段单独看关键词和实体抽取都
+    没问题(丈夫->spouse, 福尔康)，但不能因此就auto_mapped成
+    "五阿哥的配偶是福尔康"这种错误结论。"""
+    record = _fake_record("社会关系", ["他有一个妹妹夏紫薇,她的丈夫是福尔康"], character_name="五阿哥")
+    candidates = map_record_facts(record)
+    target = next(c for c in candidates if c.subject == "福尔康")
+    assert target.mapping_status == "needs_review"
+    assert target.mapping_confidence < 0.8
+    assert target.context_dependent is True
+    assert target.segment_index == 1
+    assert target.source_fact_text == "他有一个妹妹夏紫薇,她的丈夫是福尔康"
+
+
+def test_standalone_pronoun_relation_can_still_auto_map():
+    """不能把所有"他的/她的"关系一刀切降级——"她的母亲是杨美妍"本身就是
+    独立的一条fact，没有经过拆分（segment_index=0），"她"在这种没有前一
+    分句可指代的情况下，最合理的理解就是persona本人，应该正常auto_mapped。"""
+    record = _fake_record("社会关系", ["她的母亲是杨美妍"], character_name="千颂伊")
+    candidates = map_record_facts(record)
+    target = next(c for c in candidates if c.subject == "杨美妍")
+    assert target.mapping_status == "auto_mapped"
+    assert target.context_dependent is False
+
+
+# ---------- 连接词+代词：裸代词检测捕捉不到的变体 ----------
+
+@pytest.mark.parametrize("connector", ["且", "并且", "而", "然后"])
+def test_connector_plus_pronoun_in_nonfirst_segment_requires_review(connector):
+    """"且她的丈夫是福尔康"这类，代词前面挂了个连接词，之前的裸代词检测
+    （只看segment是不是直接以"他/她"开头）捕捉不到，会被错误auto_mapped。"""
+    record = _fake_record(
+        "社会关系", [f"他有一个妹妹夏紫薇,{connector}她的丈夫是福尔康"], character_name="五阿哥",
+    )
+    candidates = map_record_facts(record)
+    target = next(c for c in candidates if c.subject == "福尔康")
+    assert target.mapping_status != "auto_mapped"
+    assert target.context_dependent is True
+
+
+# ---------- 去重时必须保守聚合上下文风险，不能被"哪个来源UID更小"决定 ----------
+
+def test_dedup_conservatively_merges_context_risk_regardless_of_representative_choice():
+    """同一逻辑候选，一个来源是干净的独立陈述(auto_mapped)，另一个来源是
+    跨分句代词指代(context_dependent, needs_review)——不管哪个来源的
+    record_uid字典序更小、被选成"代表候选"，合并后的结论都必须是更谨慎
+    的那个，不能因为代表候选恰好是干净的那条就把风险悄悄盖住。"""
+    clean_record = _fake_record(
+        "社会关系", ["她的丈夫是福尔康"], character_name="重复角色", record_uid="uid_a_clean",
+    )
+    risky_record = _fake_record(
+        "社会关系", ["他有一个妹妹夏紫薇,她的丈夫是福尔康"], character_name="重复角色", record_uid="uid_z_risky",
+    )
+    grouped = map_dataset([clean_record, risky_record])
+    pid = list(grouped.keys())[0]
+    target = next(c for c in grouped[pid] if c.subject == "福尔康")
+    assert target.mapping_status == "needs_review"
+    assert target.context_dependent is True
+    assert target.mapping_confidence < 0.8
+
+
+# ---------- v4.11：省略主语的风险传播 + 单关系词句子的拆分门控 ----------
+
+def test_ellipsis_after_context_dependent_segment_inherits_risk():
+    """真实丰兰息案例："她的大哥是风写月,父亲是风行涛"——第二段"父亲是
+    风行涛"没有代词，是省略主语承接前一段，但前一段"她的大哥是风写月"
+    已经被判定为代词风险(指代风惜云，不是persona丰兰息)。"父亲是风行涛"
+    很可能承接的还是风惜云，不是丰兰息，不能因为自己没有代词就漏网。"""
+    record = _fake_record(
+        "社会关系",
+        ["在他的生活中,最为重要的人是他的妻子风惜云,也是他的挚爱,她的大哥是风写月,父亲是风行涛"],
+        character_name="丰兰息",
+    )
+    candidates = map_record_facts(record)
+    target = next(c for c in candidates if c.subject == "风行涛")
+    assert target.mapping_status == "needs_review"
+    assert target.context_dependent is True
+
+
+def test_risk_propagation_does_not_affect_clean_family_list():
+    """确认风险传播不会误伤"妈妈是A,爸爸是B,妹妹是C"这类一直干净的家庭
+    关系罗列——risk_active从来没被触发过，裸关系称谓句本身不应该无中生有
+    地被判定为风险。"""
+    record = _fake_record(
+        "身份背景",
+        ["野原新之助的身份背景是我的妈妈是野原美伢,爸爸是野原广志,妹妹是小baby"],
+        character_name="野原新之助",
+    )
+    candidates = map_record_facts(record)
+    named = [c for c in candidates if c.subject not in (None, "（待人工确认）")]
+    assert len(named) == 3
+    assert all(c.mapping_status == "auto_mapped" for c in named)
+    assert all(c.context_dependent is False for c in named)
+
+
+def test_single_relation_keyword_sentence_still_triggers_split_when_needed():
+    """"他认识夏紫薇,她的丈夫是福尔康"——"认识"不在关系词表，整句只有1个
+    关系命中(丈夫)，之前的拆分门槛(至少2个分句命中)导致整句不拆，风险检测
+    根本没机会运行。现在非首分句自己是"代词+能命中关系词"也应该触发拆分。"""
+    record = _fake_record("社会关系", ["他认识夏紫薇,她的丈夫是福尔康"], character_name="五阿哥")
+    candidates = map_record_facts(record)
+    target = next(c for c in candidates if c.subject == "福尔康")
+    assert target.mapping_status != "auto_mapped"
+
+
+# ---------- v4.12：关系候选后紧跟命名续接分句，实体名可能只是昵称 ----------
+
+def test_relation_followed_by_naming_continuation_is_not_auto_mapped():
+    """真实野原新之助案例："妹妹是小baby,名叫小葵"——"妹妹是小baby"单独抽出
+    实体名"小baby"，但紧接着"名叫小葵"表明真正的名字是"小葵"。"小baby"更像
+    昵称/描述，不该直接auto_mapped成正式的关系约束实体名。"""
+    record = _fake_record(
+        "身份背景",
+        ["野原新之助的身份背景是我的妈妈是野原美伢,爸爸是野原广志,妹妹是小baby,名叫小葵"],
+        character_name="野原新之助",
+    )
+    candidates = map_record_facts(record)
+    target = next(c for c in candidates if c.subject == "小baby")
+    assert target.mapping_status == "needs_review"
+    assert target.mapping_confidence < 0.8
+
+
+def test_naming_continuation_does_not_affect_unrelated_identity_facts():
+    """命名续接的降级只影响relationship类型（subject字段才有"名字对不对"
+    这个概念），不应该误伤前一段恰好是identity_fact类型的候选。用"妈妈是X,
+    爸爸是Y"凑够2个关系命中触发拆分，确保identity_fact那一段真的被单独
+    分出来。注意identity_fact的content_keyword_match本身置信度就是0.75
+    （低于auto_mapped的0.8门槛，这是另一条既有规则，不是本次改动的内容），
+    所以这里不能断言mapping_status=="auto_mapped"——要验证的是命名续接
+    没有"额外"把它降得更低、也没有被标记context_dependent，不是它的初始
+    状态本来就低。"""
+    record = _fake_record(
+        "身份背景", ["妈妈是野原美伢,爸爸是野原广志,性格开朗热情,名叫强强"], character_name="测试角色",
+    )
+    candidates = map_record_facts(record)
+    personality = next(c for c in candidates if c.constraint_type_candidate == "identity_fact")
+    assert personality.raw_fact_text == "性格开朗热情"  # 确认确实被单独拆出来了，不是没拆分
+    assert personality.mapping_confidence == 0.75  # 命名续接没有把它额外压到0.6
+    assert personality.context_dependent is False
+
+
+if __name__ == "__main__":
+    import pytest
+    raise SystemExit(pytest.main([__file__, "-v"]))
