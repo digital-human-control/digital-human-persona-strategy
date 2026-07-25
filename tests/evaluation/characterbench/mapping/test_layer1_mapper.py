@@ -13,6 +13,7 @@ import pytest
 from persona_schema import IdentitySubtype, RelationType
 
 from evaluation.characterbench.mapping.layer1_mapper import (
+    MappingCandidate,
     _classify_segment,
     _split_compound_fact,
     apply_mapping_risk,
@@ -227,10 +228,21 @@ def test_mixed_dunhao_and_yu_separator_not_auto_mapped():
 def test_candidate_id_does_not_collide_on_separator_character_inside_fields():
     """(subject="张|三", value="李四") 和 (subject="张", value="三|李四")
     这两个不同的逻辑候选，如果ID生成用"|".join()拼字符串，会得到完全相同的
-    结果。改用canonical JSON后不应该再发生。"""
+    结果。改用canonical JSON后不应该再发生。
+
+    key按dedup_key()的真实结构构造（8个字段，topic槽位在subject和value之间）——
+    之前这里只写了7个字段，虽然照样能证明分隔符不碰撞，但一旦有人照着这个
+    测试理解key的形状就会错位。"""
     from evaluation.characterbench.mapping.layer1_mapper import _stable_candidate_id
-    key1 = ("p1", "relationship", None, "friend", "current", "张|三", "李四")
-    key2 = ("p1", "relationship", None, "friend", "current", "张", "三|李四")
+    # persona_id, constraint_type, subtype, relation, status, subject, topic, value
+    key1 = ("p1", "relationship", None, "friend", "current", "张|三", "", "李四")
+    key2 = ("p1", "relationship", None, "friend", "current", "张", "", "三|李四")
+    assert len(key1) == len(MappingCandidate(
+        persona_id="p1", character_name="x", source_record_uid="u", source_domain="d",
+        raw_fact_text="t", constraint_type_candidate="relationship",
+        mapping_method="m", mapping_confidence=0.5, mapping_status="needs_review",
+        mapping_reason="r",
+    ).dedup_key()), "测试key的字段数必须跟dedup_key()保持一致"
     assert _stable_candidate_id(key1) != _stable_candidate_id(key2)
 
 

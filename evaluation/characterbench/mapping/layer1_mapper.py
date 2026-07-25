@@ -36,6 +36,12 @@ _AUTO_MAPPED_THRESHOLD = 0.8
 # 不重复硬编码0.8——阈值调整时两处必须一起变。
 _MR3_MIN_CONFIDENCE = 0.5
 
+# A3-MC等级表的唯一定义处。run_layer1的排序权重从这里派生，不要在别处
+# 重新列一遍MR0-MR5——等级增删时只应该有一个地方需要改。
+# 顺序即风险从高到低，下标直接用作排序权重。
+_RISK_TIERS = ("MR0", "MR1", "MR2", "MR3", "MR4", "MR5")
+_VALID_RISK_TIERS = frozenset(_RISK_TIERS)
+
 _EMPLOYMENT_MARKERS = ("公司", "任职", "就职", "工作单位", "供职")
 _ASPIRATION_MARKERS = ("想要", "想成为", "希望", "渴望", "梦想", "追求", "立志", "目标是",
                         "认为", "觉得", "坚信", "信奉", "崇尚", "看重", "在乎")
@@ -117,7 +123,11 @@ class MappingCandidate:
     mapping_reason: str
     # A3-MC（#24）：纯映射风险分层，取代旧的review_priority/review_reason。
     # 旧字段把benchmark严重性和数据质量疑点混进了映射风险，已整体移除。
-    mapping_risk_tier: str = "MR4"
+    # tier默认None而不是某个合法等级——定级要看persona同名冲突这类跨persona
+    # 信息，只能由apply_mapping_risk()在map_dataset()之后补齐。给它一个合法
+    # 默认值会让"跳过定级直接序列化"的产物看起来完全正常，实际是伪装的。
+    # 未定级只用tier is None表达，reason/flags保持""和[]，不做三套判空。
+    mapping_risk_tier: Optional[str] = None
     mapping_risk_reason: str = ""
     mapping_risk_flags: list[str] = field(default_factory=list)
     subtype_candidate: Optional[str] = None
@@ -130,7 +140,11 @@ class MappingCandidate:
     occurrence_count: int = 1
     source_record_uids: list[str] = field(default_factory=list)
     persona_resolution_pending: bool = False
-    source_annotation_score: Optional[int] = None  # 代表值（最严重），保留用于兼容
+    # 单值兼容字段：同一逻辑候选全部来源里最低的annotation score。CharacterBench
+    # 里分数越低越严重，所以取最小值＝取最严重的那个来源，不是"代表候选自己的
+    # 分数"——代表候选只按source_record_uid字典序选，跟严重程度无关。
+    # 完整分布在source_annotation_scores，下游要判断分布请读那个字段。
+    source_annotation_score: Optional[int] = None
     source_annotation_scores: list[int] = field(default_factory=list)  # 完整分数分布
     source_domains: list[str] = field(default_factory=list)  # 完整来源domain分布
     source_semantic_support_review_pending: bool = False
@@ -438,7 +452,35 @@ def mapping_risk_tier(c: MappingCandidate) -> tuple[str, str, list[str]]:
             return "MR3", "中置信度规则命中已知类型，确认成本低，优先处理", flags
         return "MR4", "常规待复核候选", flags
 
-    return "MR5", "未命中MR0风险的高置信度自动映射候选", flags
+    if c.mapping_status == "auto_mapped":
+        return "MR5", "未命中MR0风险的高置信度自动映射候选", flags
+
+    # 之前这里是无条件return MR5，等于"不是needs_review就当成风险最低的一档"。
+    # 当前_status()只产出两种状态，所以这条分支线上打不到，但状态枚举一旦扩展
+    # （比如加个"pending"），新状态会被静默定级成MR5并直接进发布流程。宁可炸。
+    raise ValueError(
+        f"unsupported mapping_status: {c.mapping_status!r} "
+        f"(candidate={c.mapping_candidate_id or c.raw_fact_text!r})"
+    )
+
+
+def validate_mapping_risk_assignment(candidates: list["MappingCandidate"]) -> None:
+    """写文件前的合同断言：每条候选都必须有合法的mapping_risk_tier。
+
+    apply_mapping_risk()正常跑完就一定满足，所以这里拦的是"有人挪动了调用
+    顺序/在定级之后又追加了候选"这类回归——那种情况下产物会带着None或非法
+    等级流进下游，而下游（排序、统计、A3-L2筛选）没有任何一处会主动发现。
+    """
+    invalid = [
+        c.mapping_candidate_id or repr(c.raw_fact_text)
+        for c in candidates
+        if c.mapping_risk_tier not in _VALID_RISK_TIERS
+    ]
+    if invalid:
+        raise RuntimeError(
+            f"{len(invalid)} candidates do not have a valid mapping risk tier: "
+            f"{sorted(invalid)[:5]}{' ...' if len(invalid) > 5 else ''}"
+        )
 
 
 def _dedup(candidates: list[MappingCandidate]) -> list[MappingCandidate]:

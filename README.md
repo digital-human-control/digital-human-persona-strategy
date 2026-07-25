@@ -167,6 +167,8 @@ needs_review = 1865
 
 [`evaluation/characterbench/audits/layer1_v4_14/`](evaluation/characterbench/audits/layer1_v4_14/)
 
+4.15 流水线的发布 manifest 单独放在 [`evaluation/characterbench/audits/layer1_v4_15/`](evaluation/characterbench/audits/layer1_v4_15/)，通过 `reused_audit_artifact` 加 SHA-256 引用上面那份审计记录——#24 未改动规则层和 candidate ID，34 条记录无需重新生成。
+
 完整运行方法见：
 
 - [`evaluation/characterbench/README.md`](evaluation/characterbench/README.md)
@@ -188,7 +190,10 @@ MR0-MR5 只描述映射风险，不定义发布审计池。发布审计池始终
 
 ```text
 MR0=92  MR1=247  MR2=994  MR3=472  MR4=60  MR5=34
+MR0 拆分：persona_resolution_pending=35  context_dependent=58  both=1
 ```
+
+MR0 是本轮唯一的发布阻塞项，也是 #24 第二阶段两批人工校准集的划分依据。**该校准集尚未构建，#24 不能因为本轮合并而关闭。**
 
 等级口径与正交性说明见
 [`evaluation/characterbench/mapping/README.md`](evaluation/characterbench/mapping/README.md)。

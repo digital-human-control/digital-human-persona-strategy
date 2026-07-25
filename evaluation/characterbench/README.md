@@ -9,9 +9,12 @@ characterbench/
 ├─ preprocessing/             # A1：数据预处理与审核任务生成
 ├─ mapping/                   # A3-L1 规则映射与 A3-L1.5 数据契约
 ├─ audits/                    # 与输入、规则和映射版本绑定的审计资产
-│  └─ layer1_v4_14/
+│  ├─ layer1_v4_14/           # 34 条 auto_mapped 审计记录 + 该版本 manifest
+│  └─ layer1_v4_15/           # 仅 manifest：4.15 流水线发布，复用 v4.14 审计记录
 └─ artifacts/                 # P snapshot / benchmark 发布说明
 ```
+
+审计记录留在 `layer1_v4_14/` 不动。#24 没有改动规则层、`dedup_key()` 或 candidate ID，34 条记录逐条仍然有效，`layer1_v4_15/manifest.json` 通过 `reused_audit_artifact` 加 SHA-256 指向它，而不是复制一份。`verify_release_csv.py` 的 `_AUDIT_FILE` 仍指向 v4.14 那份，未改动。
 
 ## 离线链路
 

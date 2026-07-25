@@ -1,4 +1,12 @@
-# A3-L1 确定性规则映射（Issue #9，内部版本 4.1–4.14）
+# A3-L1 确定性规则映射（Issue #9 / #24）
+
+```text
+layer1_rule_version        4.1     规则层，自 4.1 起冻结
+mapping_pipeline_version   4.15    流水线，#24 迁移风险字段后升到 4.15
+mapping_risk_schema_version a3_mc_v0.1
+```
+
+三个版本号分开记，是因为 #24 只动了流水线和风险字段，**没有动规则层**——抽取规则、`dedup_key()`、candidate ID 和 `mapping_status` 都未变化，所以 v4.14 的 34 条审计记录不需要重新生成。把它们合成一个"版本 4.15"会让人误以为规则也升级了。
 
 本目录把 A1 生成的 250 条 `all_processed_records.json` 按角色分组，映射成 `persona_schema` 候选约束，供 #24 A3-MC 风险校准和 #10 A3-L2 人工确认使用。
 
@@ -26,6 +34,10 @@ A3-L1 是纯规则、确定性离线阶段。当前规则层已经冻结；复�
 
 MR0 优先于其余所有等级，且与 `mapping_status` 正交——`auto_mapped` 的候选同样可能是 MR0。
 
+MR5 的判定是**显式**的 `mapping_status == "auto_mapped"`，不是"不是 needs_review 就算 MR5"。当前 `_status()` 只产出这两种状态，但状态枚举一旦扩展，兜底写法会把新状态静默定级成风险最低的一档并直接放进发布流程，所以非法状态一律 `raise ValueError`。
+
+同理，`mapping_risk_tier` 的默认值是 `None` 而不是某个合法等级。定级依赖 persona 同名冲突这类跨 persona 信息，只能由 `apply_mapping_risk()` 在 `map_dataset()` 之后补齐；库调用方跳过这一步直接序列化时，产物必须表现为"没有定级"。`run_layer1` 在排序和写文件前调用 `validate_mapping_risk_assignment()` 做 fail-fast，排序权重也直接下标取值、不再 `.get()` 兜底。
+
 ### 发布审计池与分层正交
 
 审计池**不由 MR5 推导**，恒等于全部 `mapping_status == auto_mapped` 的候选（`run_layer1.auto_mapped_audit_pool()`）。`auto_mapped + persona_resolution_pending` 会落进 MR0，但仍必须留在审计池里，否则 `verify_release_csv.py` 的门禁会漏项。`audit_sample_selected` 只表示是否被随机抽中，不参与定级。
@@ -36,6 +48,19 @@ MR0 优先于其余所有等级，且与 `mapping_status` 正交——`auto_mapp
 MR0=92  MR1=247  MR2=994  MR3=472  MR4=60  MR5=34
 审计池=34（等于全部 auto_mapped）
 ```
+
+MR0 由两种风险构成，`layer1_summary.json` 的 `mapping_risk_flag_counts` 给出拆分：
+
+```text
+persona_resolution_pending = 35
+context_dependent          = 58
+both                       = 1
+35 + 58 - 1 = 92 = MR0
+```
+
+前两项各自是总数（都含交集那 1 条），不是互斥计数。#24 第二阶段的两批人工校准集正是按这两个 flag 划分，所以拆分数必须可核对，不能只留一个 MR0 合计。
+
+当前固定输入下，`auto_mapped` 与 MR0 的交集为 **0**——没有任何真实候选同时命中两者。所以"MR0 的 auto_mapped 候选仍须进审计池"这条只有构造数据回归覆盖（见 `tests/.../test_verify_release_csv.py`），不能说成真实数据已验证。
 
 ## 用法
 
