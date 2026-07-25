@@ -100,3 +100,63 @@ def test_is_frozen():
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         o.record_uid = "uid_changed"
+
+
+# ---------- 字段不得污染 A3-L1 主产物 ----------
+
+_EXPECTED_TO_DICT_KEYS = {
+    "persona_id", "character_name", "source_record_uid", "source_domain",
+    "raw_fact_text", "constraint_type_candidate", "mapping_method",
+    "mapping_confidence", "mapping_status", "mapping_reason",
+    "mapping_risk_tier", "mapping_risk_reason", "mapping_risk_flags",
+    "subtype_candidate", "value", "subject", "relation", "status", "topic",
+    "preferred_position", "occurrence_count", "source_record_uids",
+    "persona_resolution_pending", "source_annotation_score",
+    "source_annotation_scores", "source_domains",
+    "source_semantic_support_review_pending", "audit_sample_selected",
+    "source_fact_text", "segment_index", "source_fact_texts",
+    "segment_indices", "context_dependent", "mapping_candidate_id",
+}
+
+
+def test_candidate_has_source_occurrences_field_defaulting_to_empty():
+    c = _candidate()
+
+    assert c.source_occurrences == []
+
+
+def test_to_dict_excludes_source_occurrences():
+    """95.8% 的候选只有一个 occurrence，序列化等于把顶层字段逐字复制一遍，
+    会让 candidates.json 涨 33%；而且它一进 to_dict() 就会连带改 CSV 列、
+    产物 SHA 和 v4.15 manifest 基线。to_dict() 用的是 dict(self.__dict__)，
+    所以必须显式 pop，不能只靠"不去写它"。"""
+    c = _candidate()
+    c.source_occurrences = [SourceOccurrence.from_candidate(_candidate())]
+
+    d = c.to_dict()
+
+    assert "source_occurrences" not in d
+
+
+def test_to_dict_field_set_is_unchanged():
+    """A3-L1 主产物字段集合是对外契约，PR1 不得增删任何一个键。"""
+    c = _candidate()
+
+    assert set(c.to_dict().keys()) == _EXPECTED_TO_DICT_KEYS
+
+
+def test_source_occurrences_does_not_participate_in_equality():
+    """compare=False：来源快照是追溯信息，不是候选身份的一部分。"""
+    a = _candidate()
+    b = _candidate()
+    b.source_occurrences = [SourceOccurrence.from_candidate(_candidate())]
+
+    assert a == b
+
+
+def test_source_occurrences_does_not_participate_in_dedup_key():
+    c = _candidate()
+    key_before = c.dedup_key()
+    c.source_occurrences = [SourceOccurrence.from_candidate(_candidate())]
+
+    assert c.dedup_key() == key_before
