@@ -9,3 +9,6 @@ __pycache__/
 .pytest_tmp/
 /layer1_output/
 /data/
+
+# superpowers 临时 worktree
+.worktrees/
