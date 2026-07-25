@@ -10,6 +10,9 @@
 
 ## Global Constraints
 
+- **Python 解释器一律用项目 uv 环境 `.venv/Scripts/python.exe`**（WSL 下通过 interop 调用的 Windows Python）。绝不使用 `python`、`python3` 或 `uv`；不新建虚拟环境、不安装任何包。下文命令块为了简洁写作 `python`，执行时一律替换为 `.venv/Scripts/python.exe`。
+- **每次 pytest 调用必须带 `--basetemp=.pytest_tmp -p no:cacheprovider`，跑完 `rm -rf .pytest_tmp`。** 不带这两个参数时，OneDrive 中文路径会导致 `[WinError 5] 拒绝访问`——那是环境问题，不是测试失败，不要为此改代码。
+- 工作目录是 worktree `.worktrees/pr2`，不是主仓库路径。命令块里若出现主仓库路径，以本约束为准。
 - 分支必须是 `feature/issue-24-pr2-calibration-core`，父提交必须包含 PR1 头 `0fba966bdd4ea78012c87a80794a8274d6dbc764`。
 - 本 PR 只实现内存内逻辑；不得创建或写入 `batch1.json`、`batch2.json`、`completed_decisions.json`、`calibration_v0.1.json`。
 - 不修改 `evaluation/characterbench/mapping/`、`persona_schema/`、A3-L1 抽取规则、`dedup_key()`、`mapping_candidate_id`、`mapping_status` 或主 JSON/CSV 字段契约。
@@ -735,7 +738,7 @@ __all__ = [
 python -m pytest tests/evaluation/characterbench/calibration/test_schema.py -q
 ```
 
-Expected: `10 passed`。
+Expected: `13 passed`。本文件有 11 个测试函数，其中 `test_record_rejects_unknown_batch` 被 `@pytest.mark.parametrize("batch", ["", "Batch 1", "batch3"])` 展开成 3 项，所以 11 - 1 + 3 = 13。
 
 - [ ] **Step 5: AST 检查无文件写入并提交**
 
