@@ -1,7 +1,23 @@
-"""A3-MC 人工校准的内存内核心。
+"""A3-MC 人工校准的内存内核心。"""
 
-PR2 只提供 schema、validator、确定性抽样和 selection-group 构建。
-文件写入、公开 manifest 与 completed_decisions 回收分别属于 PR3/PR4。
-"""
+from .schema import (
+    AnnotationDecision,
+    CalibrationRecord,
+    CorrectedConstraint,
+    EvidenceAnnotation,
+    HumanAnnotation,
+    OwnerAnnotation,
+    RuleOutput,
+    source_occurrence_to_dict,
+)
 
-__all__: list[str] = []
+__all__ = [
+    "AnnotationDecision",
+    "CalibrationRecord",
+    "CorrectedConstraint",
+    "EvidenceAnnotation",
+    "HumanAnnotation",
+    "OwnerAnnotation",
+    "RuleOutput",
+    "source_occurrence_to_dict",
+]
