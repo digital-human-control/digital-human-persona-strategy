@@ -530,6 +530,70 @@ value_boundary   topic + preferred_position
 
 第 6 节的模板里这三个字段展开写出子字段，只是为了说明结构；builder 生成 `pending` 记录时它们的值就是 `null`。
 
+**builder 实际写出的 `pending` 记录长这样**，实现时照此固定，不留解释空间：
+
+```json
+"annotation": {
+  "decision": "pending",
+  "matches_rule_output": null,
+  "owner": null,
+  "corrected_constraint": null,
+  "evidence": null,
+  "reviewer": null,
+  "review_timestamp": null,
+  "note": null
+}
+```
+
+审核后 `human_confirmed`（规则给了 `parent`，人工判定实为 `sibling`）：
+
+```json
+"annotation": {
+  "decision": "human_confirmed",
+  "matches_rule_output": false,
+  "owner": {"role": "persona", "entity_name": "风惜云"},
+  "corrected_constraint": {
+    "constraint_type": "relationship",
+    "subtype": null,
+    "relation": "sibling",
+    "status": "current",
+    "subject": "风写月",
+    "value": null,
+    "topic": null,
+    "preferred_position": null
+  },
+  "evidence": {
+    "record_uid": "3cf5c04087ca",
+    "segment_index": 1,
+    "evidence_span": "大哥是风写月"
+  },
+  "reviewer": "jiale",
+  "review_timestamp": "2026-08-01T10:30:00+08:00",
+  "note": null
+}
+```
+
+审核后 `rejected`（owner 实为文本中的另一个实体）：
+
+```json
+"annotation": {
+  "decision": "rejected",
+  "matches_rule_output": null,
+  "owner": {"role": "other", "entity_name": "风行涛"},
+  "corrected_constraint": null,
+  "evidence": {
+    "record_uid": "3cf5c04087ca",
+    "segment_index": 1,
+    "evidence_span": "父亲是风行涛"
+  },
+  "reviewer": "jiale",
+  "review_timestamp": "2026-08-01T10:31:00+08:00",
+  "note": "该分句主语承接前句的其他实体，不是当前 persona"
+}
+```
+
+注意 `corrected_constraint` 在 `human_confirmed` 下是**完整对象**、在 `rejected` 下是 `null`——不存在 `{}` 这种中间状态。`{}` 既不是「空」也不是「已填」，会让 validator 多一条分支，是本节要消除的歧义本身。`unsupported` 的形状与 `rejected` 相同，仅 `owner.role` 通常为 `persona`。
+
 **`human_confirmed` 时 `owner.role` 必须是 `persona`。** 如果 owner 是别的实体，这条约束就不属于当前 persona，按定义应该是 `rejected` 而不是 `human_confirmed`。
 
 `rejected` 的 `owner.role` 两种取值都合法：
