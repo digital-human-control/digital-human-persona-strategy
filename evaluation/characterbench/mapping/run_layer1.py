@@ -133,7 +133,15 @@ def _detect_persona_name_collisions(records: list[dict[str, Any]]) -> dict[str, 
 
 @dataclass
 class MappingRunContext:
-    """一次映射链运行的完整结果。run()和校准builder共用。"""
+    """一次映射链运行的完整结果。run()和校准builder共用。
+
+    grouped_candidates和all_candidates里存的是同一批MappingCandidate对象，
+    不是拷贝：run()拿到context之后会继续原地修改它们——按审计抽样结果
+    原地标记audit_sample_selected，并对all_candidates原地排序。这是有意
+    为之（风险聚合等原地修改必须同时反映到分组视图和扁平视图），但也意味着
+    一个context只应该喂给一个消费方；喂给run()之后，它就不再代表刚从
+    prepare_risk_calibrated_candidates()拿到时的状态，不要再复用给第二个
+    消费方。"""
 
     grouped_candidates: dict[str, list[MappingCandidate]]
     all_candidates: list[MappingCandidate]
@@ -150,6 +158,13 @@ def prepare_risk_calibrated_candidates(records: list[dict[str, Any]]) -> Mapping
     而这种不一致不会被任何现有检查发现——两边各自都"自洽"。
 
     只重构编排，不改抽取规则和候选ID。
+
+    这条共享链刻意不包含审计抽样和发布排序：audit_sample_selected的赋值
+    （auto_mapped_audit_pool + 固定种子抽样）和all_candidates按
+    mapping_risk_tier/persona_id/mapping_candidate_id的最终排序都只在
+    run()里发生，不在这里。直接调用本函数拿到的候选，
+    audit_sample_selected恒为False——未来如果有校准builder直接读这个
+    标记来筛审计样本，会静默拿到空集。
     """
     grouped = map_dataset(records)  # 已经去重，candidate_id已经是顺序无关的稳定ID
 

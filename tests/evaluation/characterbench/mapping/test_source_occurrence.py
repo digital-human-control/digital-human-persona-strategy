@@ -66,10 +66,22 @@ def test_from_candidate_copies_all_eleven_fields():
 
 def test_annotation_score_none_is_preserved_not_defaulted():
     """没有 annotation score 的来源必须保持 None，不能被填成 0——
-    CharacterBench 里分数越低越严重，0 会被下游读成"最严重"。"""
-    o = SourceOccurrence.from_candidate(_candidate(source_annotation_score=None))
+    CharacterBench 里分数越低越严重，0 会被下游读成"最严重"。
+
+    顺带断言 semantic_support_review_pending 确实读的是候选的
+    source_semantic_support_review_pending，不是被串线读成了
+    context_dependent——这里特意让两个布尔字段取不同值
+    （source_semantic_support_review_pending=True，context_dependent
+    保持_candidate()默认的False）：全仓库唯一设置过
+    semantic_support_review_pending 的另一个测试
+    （test_from_candidate_copies_all_eleven_fields）把两个布尔字段都设成
+    True，串线读到 context_dependent 也一样得到True，测试照样绿。这里
+    两者不同值，串线就会让断言失败。"""
+    c = _candidate(source_annotation_score=None, source_semantic_support_review_pending=True)
+    o = SourceOccurrence.from_candidate(c)
 
     assert o.annotation_score is None
+    assert o.semantic_support_review_pending == c.source_semantic_support_review_pending
 
 
 def test_sort_key_is_record_uid_then_segment_then_text():
@@ -104,7 +116,7 @@ def test_is_frozen():
 
 # ---------- 字段不得污染 A3-L1 主产物 ----------
 
-_EXPECTED_TO_DICT_KEYS = {
+_EXPECTED_TO_DICT_KEY_ORDER = [
     "persona_id", "character_name", "source_record_uid", "source_domain",
     "raw_fact_text", "constraint_type_candidate", "mapping_method",
     "mapping_confidence", "mapping_status", "mapping_reason",
@@ -116,7 +128,7 @@ _EXPECTED_TO_DICT_KEYS = {
     "source_semantic_support_review_pending", "audit_sample_selected",
     "source_fact_text", "segment_index", "source_fact_texts",
     "segment_indices", "context_dependent", "mapping_candidate_id",
-}
+]
 
 
 def test_candidate_has_source_occurrences_field_defaulting_to_empty():
@@ -139,10 +151,15 @@ def test_to_dict_excludes_source_occurrences():
 
 
 def test_to_dict_field_set_is_unchanged():
-    """A3-L1 主产物字段集合是对外契约，PR1 不得增删任何一个键。"""
+    """A3-L1 主产物字段不仅集合要保持不变，声明顺序也要保持不变——
+    to_dict() 用 dict(self.__dict__)，键序跟 dataclass 字段声明顺序一致；
+    run_layer1.py 里 CSV 的列名又是从 candidates_json[0].keys() 派生的。
+    只断言集合相等挡不住"把 MappingCandidate 里的字段重新分组排列"这类
+    改动——字段集合不变，但 JSON 键序和 CSV 列序会变，冻结产物的 SHA 会
+    静默失效。所以这里按序比较 list，不是比较 set。"""
     c = _candidate()
 
-    assert set(c.to_dict().keys()) == _EXPECTED_TO_DICT_KEYS
+    assert list(c.to_dict().keys()) == _EXPECTED_TO_DICT_KEY_ORDER
 
 
 def test_source_occurrences_does_not_participate_in_equality():

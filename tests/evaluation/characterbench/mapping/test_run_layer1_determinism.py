@@ -229,11 +229,6 @@ def test_nonempty_mapping_risk_flags_round_trip_as_json(tmp_path):
     assert "persona_resolution_pending" in seen
 
 
-if __name__ == "__main__":
-    import pytest
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 # ---------- 共享映射链 ----------
 
 from evaluation.characterbench.mapping.run_layer1 import (
@@ -261,18 +256,23 @@ def test_prepare_propagates_persona_resolution_pending():
 
 def test_run_and_prepare_produce_identical_mr_sets(tmp_path):
     """#19：run_layer1 和 calibration builder 必须走同一条链。两边各写一份的话，
-    persona 冲突阈值或传播方式一调整，MR0 集合就会悄悄分叉，而没有任何现有
-    检查会发现。"""
+    persona 冲突阈值或传播方式一调整，MR 集合就会悄悄分叉，而没有任何现有
+    检查会发现——只比较Counter总数挡不住"两条候选互换等级"这类改动
+    （一条MR1→MR2、另一条MR2→MR1，每档计数都不变，集合却已经不同）。
+    所以这里逐候选比对mapping_candidate_id -> mapping_risk_tier，一份来自
+    ctx.all_candidates，另一份来自run()实际写盘的layer1_candidates.json。"""
     records = _both_risk_flags_dataset()
     input_path = tmp_path / "in.json"
     input_path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+    output_dir = tmp_path / "out"
 
-    summary = run(input_path, tmp_path / "out")
+    summary = run(input_path, output_dir)
     ctx = prepare_risk_calibrated_candidates(records)
 
-    from collections import Counter
-    ctx_tiers = Counter(c.mapping_risk_tier for c in ctx.all_candidates)
-    assert dict(ctx_tiers) == summary["mapping_risk_tier_counts"]
+    ctx_tier_by_id = {c.mapping_candidate_id: c.mapping_risk_tier for c in ctx.all_candidates}
+    written_candidates = json.loads((output_dir / "layer1_candidates.json").read_text(encoding="utf-8"))
+    written_tier_by_id = {c["mapping_candidate_id"]: c["mapping_risk_tier"] for c in written_candidates}
+    assert ctx_tier_by_id == written_tier_by_id
 
     ctx_flags = {
         "persona_resolution_pending": sum(1 for c in ctx.all_candidates if c.persona_resolution_pending),
@@ -290,3 +290,8 @@ def test_prepare_is_order_independent():
     assert sorted(c.mapping_candidate_id for c in forward.all_candidates) == \
            sorted(c.mapping_candidate_id for c in backward.all_candidates)
     assert forward.pending_persona_ids == backward.pending_persona_ids
+
+
+if __name__ == "__main__":
+    import pytest
+    raise SystemExit(pytest.main([__file__, "-v"]))
