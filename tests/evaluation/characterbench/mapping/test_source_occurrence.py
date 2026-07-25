@@ -89,7 +89,7 @@ def test_sort_key_is_record_uid_then_segment_then_text():
         _candidate(source_record_uid="uid_z", segment_index=3, raw_fact_text="文本")
     )
 
-    assert o.sort_key() == ("uid_z", 3, "文本")
+    assert o.sort_key()[:3] == ("uid_z", 3, "文本")
 
 
 def test_sorting_is_independent_of_construction_order():
@@ -101,9 +101,9 @@ def test_sorting_is_independent_of_construction_order():
     backward = sorted([c, b, a], key=lambda o: o.sort_key())
 
     assert forward == backward
-    assert [o.sort_key() for o in forward] == [("uid_a", 0, "妈妈是李红"),
-                                                ("uid_a", 1, "妈妈是李红"),
-                                                ("uid_b", 0, "妈妈是李红")]
+    assert [o.sort_key()[:3] for o in forward] == [("uid_a", 0, "妈妈是李红"),
+                                                    ("uid_a", 1, "妈妈是李红"),
+                                                    ("uid_b", 0, "妈妈是李红")]
 
 
 def test_is_frozen():
@@ -278,3 +278,125 @@ def test_single_source_candidate_gets_one_occurrence():
 
     assert len(rep.source_occurrences) == 1
     assert rep.source_occurrences[0].record_uid == "uid_001"
+
+
+# ---------- 全序排序键与稳定来源身份 ----------
+
+
+def _occ(**overrides) -> SourceOccurrence:
+    return SourceOccurrence.from_candidate(_candidate(**overrides))
+
+
+def test_canonical_payload_covers_all_eleven_fields():
+    """字段增删时这个测试必须一起改——canonical_payload 漏字段会让两条
+    实际不同的 occurrence 拿到相同排序键，静默退回非全序状态。"""
+    import dataclasses
+
+    o = _occ()
+    declared = {f.name for f in dataclasses.fields(SourceOccurrence)}
+
+    assert set(o.canonical_payload().keys()) == declared
+    assert len(declared) == 11
+
+
+def test_sort_key_distinguishes_occurrences_differing_only_in_source_fact_text():
+    """这是原三元组键的碰撞场景：record_uid / segment_index / raw_fact_text
+    全部相同，只有拆分前的原文不同。"""
+    a = _occ(source_fact_text="妈妈是李红,名叫小葵", segment_index=0,
+             raw_fact_text="妈妈是李红")
+    b = _occ(source_fact_text="妈妈是李红,爸爸是王强", segment_index=0,
+             raw_fact_text="妈妈是李红")
+
+    assert a.sort_key() != b.sort_key()
+
+
+def test_sort_key_distinguishes_occurrences_differing_only_in_mapping_fields():
+    """来源事实完全一致，只有映射判断不同——排序仍须全序。"""
+    a = _occ(mapping_method="content_keyword_match", mapping_status="auto_mapped",
+             mapping_confidence=0.9)
+    b = _occ(mapping_method="fallback_default", mapping_status="needs_review",
+             mapping_confidence=0.3)
+
+    assert a.sort_key() != b.sort_key()
+
+
+def test_sort_is_stable_under_input_reversal_for_colliding_prefix():
+    a = _occ(source_fact_text="原文甲", raw_fact_text="共同片段")
+    b = _occ(source_fact_text="原文乙", raw_fact_text="共同片段")
+
+    forward = sorted([a, b], key=lambda o: o.sort_key())
+    backward = sorted([b, a], key=lambda o: o.sort_key())
+
+    assert [o.sort_key() for o in forward] == [o.sort_key() for o in backward]
+
+
+def test_segment_index_sorts_numerically_not_lexicographically():
+    """真实数据 segment_index 最大到 21。如果排序键把 segment_index 变成
+    字符串（例如整个键退化成 canonical JSON 字符串），"10" 会排在 "9"
+    前面，顺序被打乱。"""
+    occs = [_occ(segment_index=i) for i in (0, 2, 9, 10, 11, 21)]
+
+    ordered = [o.segment_index for o in sorted(reversed(occs), key=lambda o: o.sort_key())]
+
+    assert ordered == [0, 2, 9, 10, 11, 21]
+
+
+def test_occurrence_id_is_prefixed_full_sha256():
+    o = _occ()
+
+    oid = o.occurrence_id()
+
+    assert oid.startswith("occ:")
+    assert len(oid) == len("occ:") + 64
+    assert all(ch in "0123456789abcdef" for ch in oid[4:])
+
+
+def test_occurrence_id_ignores_mapping_judgement_fields():
+    """evidence 指向的是"哪一条来源文本"，不是"当时用了什么映射方法"。
+    规则版本变化不该让已经完成的人工标注失效。"""
+    base = _occ(mapping_method="content_keyword_match", mapping_status="auto_mapped",
+                mapping_confidence=0.9, context_dependent=False,
+                source_annotation_score=1, source_semantic_support_review_pending=False)
+    changed = _occ(mapping_method="fallback_default", mapping_status="needs_review",
+                   mapping_confidence=0.3, context_dependent=True,
+                   source_annotation_score=4, source_semantic_support_review_pending=True)
+
+    assert base.occurrence_id() == changed.occurrence_id()
+
+
+def test_occurrence_id_differs_on_each_source_identity_field():
+    base = _occ()
+
+    variants = [
+        _occ(source_record_uid="uid_other"),
+        _occ(source_domain="社会关系"),
+        _occ(source_fact_text="完全不同的原文"),
+        _occ(segment_index=7),
+        _occ(raw_fact_text="不同的片段文本"),
+    ]
+
+    for v in variants:
+        assert v.occurrence_id() != base.occurrence_id()
+
+
+def test_occurrence_ids_are_unique_within_a_deduped_candidate():
+    """PR2 的 evidence validator 会断言候选内 occurrence_id 唯一，
+    重复时必须 fail-fast，不允许退化成"取第一条匹配"。"""
+    clean, risky = _pair_sharing_one_dedup_key()
+
+    rep = _dedup([clean, risky])[0]
+    ids = [o.occurrence_id() for o in rep.source_occurrences]
+
+    assert len(ids) == len(set(ids)) == 2
+
+
+def test_sort_keys_are_unique_within_a_deduped_candidate():
+    """全序的作用域是单个候选的 occurrence 列表——sort_key() 只在 _dedup()
+    里排序同一组的成员。跨候选可以共享排序键（同一段原文支撑多个不同约束时
+    11 个字段全部相同），那是数据的正常性质，不是缺陷。"""
+    clean, risky = _pair_sharing_one_dedup_key()
+
+    rep = _dedup([clean, risky])[0]
+    keys = [o.sort_key() for o in rep.source_occurrences]
+
+    assert len(keys) == len(set(keys)) == 2

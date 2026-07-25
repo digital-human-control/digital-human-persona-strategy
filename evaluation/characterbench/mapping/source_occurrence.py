@@ -17,11 +17,22 @@ context_dependent状态。人工判断owner时这个对应关系是必需的。
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:  # 只为类型标注，运行时不导入，避免与layer1_mapper循环
     from .layer1_mapper import MappingCandidate
+
+
+# occurrence_id 的身份载荷：只含"这是哪一条来源文本"，不含任何映射判断。
+# mapping_method / mapping_confidence / mapping_status / context_dependent /
+# annotation_score / semantic_support_review_pending 一律排除——evidence 回指的是
+# 来源事实本身，规则版本变化不该让已经完成的人工标注失效。
+_SOURCE_IDENTITY_FIELDS = (
+    "record_uid", "source_domain", "source_fact_text", "segment_index", "raw_fact_text",
+)
 
 
 @dataclass(frozen=True)
@@ -65,7 +76,54 @@ class SourceOccurrence:
             context_dependent=c.context_dependent,
         )
 
-    def sort_key(self) -> tuple[str, int, str]:
-        """确定性排序键。同一批来源无论以什么顺序进来，排完必须一样，
-        否则校准批次文件会随输入顺序变化。"""
-        return (self.record_uid, self.segment_index, self.raw_fact_text)
+    def canonical_payload(self) -> dict[str, object]:
+        """全部11个字段的规范化载荷。
+
+        字段增删时这里必须同步——漏一个字段，两条实际不同的occurrence就会
+        拿到相同的排序键，全序保证悄悄退化。测试
+        test_canonical_payload_covers_all_eleven_fields 钉住这件事。
+        """
+        return {
+            "record_uid": self.record_uid,
+            "source_domain": self.source_domain,
+            "annotation_score": self.annotation_score,
+            "semantic_support_review_pending": self.semantic_support_review_pending,
+            "source_fact_text": self.source_fact_text,
+            "segment_index": self.segment_index,
+            "raw_fact_text": self.raw_fact_text,
+            "mapping_method": self.mapping_method,
+            "mapping_confidence": self.mapping_confidence,
+            "mapping_status": self.mapping_status,
+            "context_dependent": self.context_dependent,
+        }
+
+    def canonical_json(self) -> str:
+        return json.dumps(self.canonical_payload(), ensure_ascii=False,
+                          sort_keys=True, separators=(",", ":"))
+
+    def sort_key(self) -> tuple[str, int, str, str]:
+        """确定性全序键。
+
+        前三项保持人类可读的自然顺序：同一record内按片段位置读下来，标注人
+        打开校准批次文件时看到的就是原文顺序。末项是全部11个字段的canonical
+        JSON，只作决胜位——任一字段不同，排序键就不同。
+
+        刻意不直接拿canonical JSON单独当键：JSON里segment_index是数字字面量，
+        整串做字符串比较时 "10" < "9"，而真实数据segment_index最大到21，
+        顺序会被打乱。
+        """
+        return (self.record_uid, self.segment_index, self.raw_fact_text,
+                self.canonical_json())
+
+    def occurrence_id(self) -> str:
+        """派生的来源身份ID，PR2的evidence用它唯一回指某一条occurrence。
+
+        不是第12个来源字段，而是从来源事实派生的属性，所以不进
+        canonical_payload()，也不参与dedup_key、mapping_candidate_id或风险定级。
+        用完整sha256不截短——这个ID会被写进人工标注结果长期保存，截短带来的
+        碰撞风险没有任何收益可以抵消。
+        """
+        payload = {name: getattr(self, name) for name in _SOURCE_IDENTITY_FIELDS}
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                               separators=(",", ":"))
+        return "occ:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
