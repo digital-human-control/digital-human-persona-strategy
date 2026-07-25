@@ -40,7 +40,44 @@ def make_candidate():
         annotation_score: int | None = 3,
         semantic_support_review_pending: bool = False,
         source_occurrences: list[SourceOccurrence] | None = None,
+        # Review fix 1：source_occurrences被覆盖为多来源时，下面六个扁平
+        # 字段必须跟着从occurrence列表派生，否则调用方拿到的候选会在
+        # 扁平字段和source_occurrences之间自相矛盾——下游测试断言会失败，
+        # 看起来像Task 4/5自己的缺陷，实际是这个fixture没同步。这里每个
+        # 字段仍然可以被显式传参覆盖，显式传参优先于派生值。
+        occurrence_count: int | None = None,
+        source_record_uids: list[str] | None = None,
+        source_domains: list[str] | None = None,
+        source_annotation_scores: list[int] | None = None,
+        source_fact_texts: list[str] | None = None,
+        segment_indices: list[int] | None = None,
     ) -> MappingCandidate:
+        occurrences = (
+            list(source_occurrences) if source_occurrences is not None else None
+        )
+        if occurrences:
+            # 派生投影和_dedup()保持一致：record_uid/domain/segment_index/
+            # annotation_score各自去重排序，fact_text去重排序且跳过空串。
+            derived_occurrence_count = len(occurrences)
+            derived_source_record_uids = sorted({o.record_uid for o in occurrences})
+            derived_source_domains = sorted({o.source_domain for o in occurrences})
+            derived_source_fact_texts = sorted(
+                {o.source_fact_text for o in occurrences if o.source_fact_text}
+            )
+            derived_segment_indices = sorted({o.segment_index for o in occurrences})
+            derived_source_annotation_scores = sorted(
+                {o.annotation_score for o in occurrences if o.annotation_score is not None}
+            )
+        else:
+            derived_occurrence_count = 1
+            derived_source_record_uids = [source_record_uid]
+            derived_source_domains = [source_domain]
+            derived_source_fact_texts = [source_fact_text]
+            derived_segment_indices = [segment_index]
+            derived_source_annotation_scores = (
+                [] if annotation_score is None else [annotation_score]
+            )
+
         candidate = MappingCandidate(
             persona_id=persona_id,
             character_name=character_name,
@@ -62,23 +99,41 @@ def make_candidate():
             status=status,
             topic=topic,
             preferred_position=preferred_position,
-            occurrence_count=1,
-            source_record_uids=[source_record_uid],
+            occurrence_count=(
+                occurrence_count if occurrence_count is not None else derived_occurrence_count
+            ),
+            source_record_uids=(
+                list(source_record_uids)
+                if source_record_uids is not None
+                else derived_source_record_uids
+            ),
             persona_resolution_pending=persona_resolution_pending,
             source_annotation_score=annotation_score,
-            source_annotation_scores=[] if annotation_score is None else [annotation_score],
-            source_domains=[source_domain],
+            source_annotation_scores=(
+                list(source_annotation_scores)
+                if source_annotation_scores is not None
+                else derived_source_annotation_scores
+            ),
+            source_domains=(
+                list(source_domains) if source_domains is not None else derived_source_domains
+            ),
             source_semantic_support_review_pending=semantic_support_review_pending,
             source_fact_text=source_fact_text,
             segment_index=segment_index,
-            source_fact_texts=[source_fact_text],
-            segment_indices=[segment_index],
+            source_fact_texts=(
+                list(source_fact_texts)
+                if source_fact_texts is not None
+                else derived_source_fact_texts
+            ),
+            segment_indices=(
+                list(segment_indices) if segment_indices is not None else derived_segment_indices
+            ),
             context_dependent=context_dependent,
             mapping_candidate_id=candidate_id,
         )
         candidate.source_occurrences = (
-            list(source_occurrences)
-            if source_occurrences is not None
+            occurrences
+            if occurrences is not None
             else [SourceOccurrence.from_candidate(candidate)]
         )
         return candidate
