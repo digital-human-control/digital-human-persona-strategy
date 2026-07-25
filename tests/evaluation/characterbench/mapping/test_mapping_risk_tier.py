@@ -11,12 +11,15 @@ MR0 是发布阻塞级风险：persona 归属或跨分句关系 owner 未解决�
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from evaluation.characterbench.mapping.layer1_mapper import (
     MappingCandidate,
     apply_mapping_risk,
     mapping_risk_tier,
+    validate_mapping_risk_assignment,
 )
 from evaluation.characterbench.mapping.run_layer1 import auto_mapped_audit_pool
 
@@ -226,3 +229,43 @@ def test_serialized_candidate_exposes_risk_fields_not_review_priority():
     assert d["mapping_risk_flags"] == ["persona_resolution_pending"]
     assert "review_priority" not in d
     assert "review_reason" not in d
+
+
+# ---------- 合同层：非法状态与未定级不得被静默兜底 ----------
+
+
+def test_invalid_mapping_status_cannot_fall_into_mr5():
+    """MR5 的定义是"mapping_status == auto_mapped 且未命中 MR0"。
+    在此之前的实现用"不是 needs_review 就返回 MR5"兜底，任何非法状态
+    都会被静默定级成风险最低的一档。当前流水线只产出两种状态，所以这是
+    合同层漏洞而不是线上缺陷，但它必须在扩展状态枚举之前封住。"""
+    with pytest.raises(ValueError, match="unsupported mapping_status"):
+        mapping_risk_tier(_candidate(mapping_status="pending"))
+
+
+def test_ungraded_candidate_has_no_tier_instead_of_looking_like_mr4():
+    """定级依赖 persona 同名冲突这类跨 persona 信息，只能在 map_dataset()
+    之后由 apply_mapping_risk() 补齐。库调用方如果跳过这一步直接序列化，
+    产物必须表现为"没有定级"，不能顶着一个看起来合法的 MR4。"""
+    c = _candidate()
+
+    assert c.mapping_risk_tier is None
+    assert c.to_dict()["mapping_risk_tier"] is None
+
+
+def test_validate_mapping_risk_assignment_rejects_ungraded_candidates():
+    graded = _candidate(source_record_uid="uid_graded")
+    apply_mapping_risk({"p": [graded]})
+    ungraded = _candidate(source_record_uid="uid_ungraded")
+    ungraded.mapping_candidate_id = "cand:persona_test_abc123:ungraded"
+
+    with pytest.raises(RuntimeError, match="valid mapping risk tier"):
+        validate_mapping_risk_assignment([graded, ungraded])
+
+
+def test_validate_mapping_risk_assignment_passes_after_apply():
+    grouped = {"p": [_candidate(), _candidate(mapping_status="auto_mapped",
+                                              mapping_confidence=0.9)]}
+    apply_mapping_risk(grouped)
+
+    validate_mapping_risk_assignment(grouped["p"])  # 不抛异常即通过

@@ -39,7 +39,7 @@ _AUDIT_FILE = (
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input_path", type=Path, help="A1.5 处理后的 JSON 数据文件")
+    parser.add_argument("input_path", type=Path, help="A1 预处理产出的 JSON 数据文件")
     parser.add_argument(
         "--audit-file",
         type=Path,

@@ -104,6 +104,47 @@ def test_stale_audit_record_is_a_warning_not_a_blocking_problem(tmp_path, monkey
     assert any("cand:persona_stale:zzz" in w for w in warnings)  # 但要被提示
 
 
+# ---------- MR0 与发布门禁正交（#24） ----------
+
+_MR0_AUTO_CANDIDATE = {
+    "mapping_candidate_id": "cand:persona_x:mr0auto",
+    "mapping_status": "auto_mapped",
+    "mapping_risk_tier": "MR0",
+    "mapping_risk_flags": ["persona_resolution_pending"],
+    "persona_resolution_pending": True,
+}
+
+
+def test_mr0_auto_mapped_still_requires_audit(tmp_path, monkeypatch):
+    """auto_mapped + persona_resolution_pending 会被定级成 MR0，但门禁的口径
+    是 mapping_status，不是 MR 等级——它依然必须有审计记录。如果哪天有人把
+    审计范围改成"按 MR5 推导"，这条会红。
+
+    注意这是构造数据：当前固定输入的 1899 条真实候选里，auto_mapped 与 MR0
+    的交集为 0，真实数据跑不到这个组合。"""
+    monkeypatch.setattr(vrc, "_AUDIT_FILE", tmp_path / "audit.json")
+    _write_audit(vrc._AUDIT_FILE, [])
+    output_dir = tmp_path / "out"
+    _write_candidates(output_dir, [_MR0_AUTO_CANDIDATE])
+
+    problems, warnings = vrc._verify_auto_mapped_against_audit(output_dir)
+    assert any("cand:persona_x:mr0auto" in p for p in problems)
+
+
+def test_mr0_auto_mapped_passes_with_approved_audit(tmp_path, monkeypatch):
+    """反向确认：MR0 本身不是门禁失败的理由，有 approved 审计记录就应该放行，
+    否则这条门禁会变成"MR0 一律拦死"，跟等级与审计池正交的口径相反。"""
+    monkeypatch.setattr(vrc, "_AUDIT_FILE", tmp_path / "audit.json")
+    record = dict(_GOOD_RECORD, mapping_candidate_id="cand:persona_x:mr0auto")
+    _write_audit(vrc._AUDIT_FILE, [record])
+    output_dir = tmp_path / "out"
+    _write_candidates(output_dir, [_MR0_AUTO_CANDIDATE])
+
+    problems, warnings = vrc._verify_auto_mapped_against_audit(output_dir)
+    assert problems == []
+    assert warnings == []
+
+
 def test_cli_accepts_explicit_audit_file(tmp_path):
     audit_file = tmp_path / "custom-audit.json"
 

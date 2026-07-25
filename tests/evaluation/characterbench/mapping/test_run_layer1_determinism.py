@@ -63,6 +63,42 @@ def test_forward_and_reversed_input_produce_identical_output_files(tmp_path):
         "同一批记录换个输入顺序，summary.json（含persona_resolution里的record_uids顺序）应该完全一致"
 
 
+# ---------- summary 的风险统计 ----------
+
+def _both_risk_flags_dataset() -> list[dict]:
+    """专门构造三种情况都非空的数据，_build_dataset()不行——它那两条"重名角色"
+    的简介bigram重合度0.375，高于0.3的判定线，实际不会触发同名冲突。
+    uid_102这条同时满足两个flag：所属persona有同名冲突，且第二分句以"他的"
+    承接，是跨分句指代。"""
+    return [
+        _fake_full_record("同名角色", "uid_101", ["背景甲"], profile_text="甲甲甲甲甲甲甲甲"),
+        _fake_full_record("同名角色", "uid_102", ["妈妈是李红,他的爸爸是王强"],
+                          profile_text="乙乙乙乙乙乙乙乙"),
+        _fake_full_record("孙八", "uid_103", ["妻子是钱七,她的哥哥是周九"]),
+    ]
+
+
+def test_summary_risk_flag_counts_reconcile_with_mr0_total(tmp_path):
+    """MR0 只是个合计数，看不出是同名冲突还是跨分句指代造成的，而两批人工
+    校准集正是按这两个 flag 分的。这里钉住容斥关系：
+    persona_resolution_pending + context_dependent - both == MR0。
+    前两项各自是总数（含交集），不是互斥计数——如果哪天有人改成互斥口径，
+    这条会红。三项都断言非零，避免全 0 时容斥关系恒成立、测试变成空转。"""
+    records = _both_risk_flags_dataset()
+    input_path = tmp_path / "in.json"
+    input_path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+
+    summary = run(input_path, tmp_path / "out")
+
+    flags = summary["mapping_risk_flag_counts"]
+    mr0 = summary["mapping_risk_tier_counts"].get("MR0", 0)
+    assert set(flags) == {"persona_resolution_pending", "context_dependent", "both"}
+    assert flags["persona_resolution_pending"] + flags["context_dependent"] - flags["both"] == mr0
+    assert flags["persona_resolution_pending"] > 0
+    assert flags["context_dependent"] > 0
+    assert flags["both"] > 0
+
+
 # ---------- 重复使用同一output_dir，不应残留上一次的产物 ----------
 
 def test_rerun_same_output_dir_removes_stale_preview(tmp_path):
