@@ -232,3 +232,61 @@ def test_nonempty_mapping_risk_flags_round_trip_as_json(tmp_path):
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ---------- 共享映射链 ----------
+
+from evaluation.characterbench.mapping.run_layer1 import (
+    MappingRunContext, prepare_risk_calibrated_candidates,
+)
+
+
+def test_prepare_returns_fully_graded_candidates():
+    """校准 builder 拿到的候选必须已经定级完成，不需要自己再补一遍。"""
+    ctx = prepare_risk_calibrated_candidates(_both_risk_flags_dataset())
+
+    assert isinstance(ctx, MappingRunContext)
+    assert ctx.all_candidates
+    assert all(c.mapping_risk_tier is not None for c in ctx.all_candidates)
+    assert all(c.source_occurrences for c in ctx.all_candidates)
+
+
+def test_prepare_propagates_persona_resolution_pending():
+    ctx = prepare_risk_calibrated_candidates(_both_risk_flags_dataset())
+
+    assert ctx.pending_persona_ids
+    for pid in ctx.pending_persona_ids:
+        assert all(c.persona_resolution_pending for c in ctx.grouped_candidates[pid])
+
+
+def test_run_and_prepare_produce_identical_mr_sets(tmp_path):
+    """#19：run_layer1 和 calibration builder 必须走同一条链。两边各写一份的话，
+    persona 冲突阈值或传播方式一调整，MR0 集合就会悄悄分叉，而没有任何现有
+    检查会发现。"""
+    records = _both_risk_flags_dataset()
+    input_path = tmp_path / "in.json"
+    input_path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+
+    summary = run(input_path, tmp_path / "out")
+    ctx = prepare_risk_calibrated_candidates(records)
+
+    from collections import Counter
+    ctx_tiers = Counter(c.mapping_risk_tier for c in ctx.all_candidates)
+    assert dict(ctx_tiers) == summary["mapping_risk_tier_counts"]
+
+    ctx_flags = {
+        "persona_resolution_pending": sum(1 for c in ctx.all_candidates if c.persona_resolution_pending),
+        "context_dependent": sum(1 for c in ctx.all_candidates if c.context_dependent),
+        "both": sum(1 for c in ctx.all_candidates
+                    if c.persona_resolution_pending and c.context_dependent),
+    }
+    assert ctx_flags == summary["mapping_risk_flag_counts"]
+
+
+def test_prepare_is_order_independent():
+    forward = prepare_risk_calibrated_candidates(_both_risk_flags_dataset())
+    backward = prepare_risk_calibrated_candidates(list(reversed(_both_risk_flags_dataset())))
+
+    assert sorted(c.mapping_candidate_id for c in forward.all_candidates) == \
+           sorted(c.mapping_candidate_id for c in backward.all_candidates)
+    assert forward.pending_persona_ids == backward.pending_persona_ids

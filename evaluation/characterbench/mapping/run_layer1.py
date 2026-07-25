@@ -31,6 +31,7 @@ import random
 import shutil
 import sys
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -130,11 +131,27 @@ def _detect_persona_name_collisions(records: list[dict[str, Any]]) -> dict[str, 
     }
 
 
-def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
-    records = json.loads(input_path.read_text(encoding="utf-8"))
-    grouped = map_dataset(records)  # 已经去重，candidate_id已经是顺序无关的稳定ID
+@dataclass
+class MappingRunContext:
+    """一次映射链运行的完整结果。run()和校准builder共用。"""
 
-    _prepare_output_dir(output_dir)
+    grouped_candidates: dict[str, list[MappingCandidate]]
+    all_candidates: list[MappingCandidate]
+    collision_report: dict[str, Any]
+    pending_persona_ids: set[str]
+
+
+def prepare_risk_calibrated_candidates(records: list[dict[str, Any]]) -> MappingRunContext:
+    """映射 -> persona同名冲突标记 -> 风险定级。
+
+    抽出来是因为run()和A3-MC校准builder都要走这条链。两边各写一份的话，
+    persona冲突阈值或传播方式一调整，很容易出现
+        run_layer1的MR0集合 != calibration builder的MR0集合
+    而这种不一致不会被任何现有检查发现——两边各自都"自洽"。
+
+    只重构编排，不改抽取规则和候选ID。
+    """
+    grouped = map_dataset(records)  # 已经去重，candidate_id已经是顺序无关的稳定ID
 
     # ---- persona同名冲突：先判定，再传播成候选级别的pending标记 ----
     collision_report = _detect_persona_name_collisions(records)
@@ -152,8 +169,26 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
     apply_mapping_risk(grouped)  # 依赖上面的pending标记，所以放在标记之后调用
 
     all_candidates = [c for candidates in grouped.values() for c in candidates]
-    # 排序和写文件之前先确认全部定级完成，别让未定级的候选混进产物
+    # 定级必须在这里就完成，下游（写文件、抽样、校准集）都不再补
     validate_mapping_risk_assignment(all_candidates)
+
+    return MappingRunContext(
+        grouped_candidates=grouped,
+        all_candidates=all_candidates,
+        collision_report=collision_report,
+        pending_persona_ids=pending_persona_ids,
+    )
+
+
+def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
+    records = json.loads(input_path.read_text(encoding="utf-8"))
+    ctx = prepare_risk_calibrated_candidates(records)
+    grouped = ctx.grouped_candidates
+    all_candidates = ctx.all_candidates
+    collision_report = ctx.collision_report
+    pending_persona_ids = ctx.pending_persona_ids
+
+    _prepare_output_dir(output_dir)
 
     # ---- 审计抽样：池子口径是mapping_status==auto_mapped，跟mapping_risk_tier
     # 正交。不能用MR5推导——auto_mapped且persona_resolution_pending的候选会落
