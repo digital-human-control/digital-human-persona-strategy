@@ -160,3 +160,104 @@ def test_source_occurrences_does_not_participate_in_dedup_key():
     c.source_occurrences = [SourceOccurrence.from_candidate(_candidate())]
 
     assert c.dedup_key() == key_before
+
+
+# ---------- _dedup() 必须在保守聚合之前捕获 ----------
+
+from evaluation.characterbench.mapping.layer1_mapper import _dedup
+
+
+def _pair_sharing_one_dedup_key():
+    """两条会被判成同一逻辑候选的来源：一条干净的 auto_mapped，
+    一条跨分句指代的 needs_review。保守聚合会把代表候选降级。"""
+    clean = _candidate(
+        source_record_uid="uid_a", source_domain="身份背景",
+        source_fact_text="妈妈是李红", segment_index=0, raw_fact_text="妈妈是李红",
+        mapping_confidence=0.9, mapping_status="auto_mapped",
+        context_dependent=False, relation="parent", subject="李红",
+    )
+    risky = _candidate(
+        source_record_uid="uid_b", source_domain="社会关系",
+        source_fact_text="张三很好,他的妈妈是李红", segment_index=1,
+        raw_fact_text="他的妈妈是李红",
+        mapping_confidence=0.6, mapping_status="needs_review",
+        context_dependent=True, relation="parent", subject="李红",
+    )
+    return clean, risky
+
+
+def test_occurrences_capture_pre_aggregation_state():
+    """核心回归：保守聚合会把代表候选降级成 needs_review / context_dependent，
+    但两条 occurrence 必须各自保留自己原本的状态。如果在聚合之后才快照，
+    两条都会变成聚合后的值，"是哪个来源导致降级"就再也查不出来了。"""
+    clean, risky = _pair_sharing_one_dedup_key()
+
+    result = _dedup([clean, risky])
+
+    assert len(result) == 1
+    rep = result[0]
+    assert rep.mapping_status == "needs_review"      # 代表候选已被降级
+    assert rep.context_dependent is True
+
+    by_uid = {o.record_uid: o for o in rep.source_occurrences}
+    assert by_uid["uid_a"].mapping_status == "auto_mapped"     # 来源保持原状
+    assert by_uid["uid_a"].context_dependent is False
+    assert by_uid["uid_a"].mapping_confidence == 0.9
+    assert by_uid["uid_b"].mapping_status == "needs_review"
+    assert by_uid["uid_b"].context_dependent is True
+
+
+def test_degrading_source_is_locatable():
+    """标注人要能直接指出是哪个来源拖低了结论。"""
+    clean, risky = _pair_sharing_one_dedup_key()
+
+    rep = _dedup([clean, risky])[0]
+    culprits = [o.record_uid for o in rep.source_occurrences if o.context_dependent]
+
+    assert culprits == ["uid_b"]
+
+
+def test_occurrences_are_sorted_independent_of_input_order():
+    clean, risky = _pair_sharing_one_dedup_key()
+    forward = _dedup([clean, risky])[0]
+    clean2, risky2 = _pair_sharing_one_dedup_key()
+    backward = _dedup([risky2, clean2])[0]
+
+    assert [o.sort_key() for o in forward.source_occurrences] == \
+           [o.sort_key() for o in backward.source_occurrences]
+    assert [o.record_uid for o in forward.source_occurrences] == ["uid_a", "uid_b"]
+
+
+def test_occurrence_count_matches_occurrences_length():
+    clean, risky = _pair_sharing_one_dedup_key()
+
+    rep = _dedup([clean, risky])[0]
+
+    assert rep.occurrence_count == len(rep.source_occurrences) == 2
+
+
+def test_five_flat_lists_are_projections_of_occurrences():
+    """五个扁平列表必须能由 source_occurrences 完全推导。固定输入下实测
+    1899 条零不一致，这里把它固化成通用不变量。"""
+    clean, risky = _pair_sharing_one_dedup_key()
+    clean.source_annotation_score = 4
+    risky.source_annotation_score = 2
+
+    rep = _dedup([clean, risky])[0]
+    occ = rep.source_occurrences
+
+    assert sorted({o.record_uid for o in occ}) == rep.source_record_uids
+    assert sorted({o.source_domain for o in occ}) == rep.source_domains
+    assert sorted({o.segment_index for o in occ}) == rep.segment_indices
+    assert sorted({o.source_fact_text for o in occ if o.source_fact_text}) == rep.source_fact_texts
+    assert sorted({o.annotation_score for o in occ
+                   if o.annotation_score is not None}) == rep.source_annotation_scores
+
+
+def test_single_source_candidate_gets_one_occurrence():
+    c = _candidate()
+
+    rep = _dedup([c])[0]
+
+    assert len(rep.source_occurrences) == 1
+    assert rep.source_occurrences[0].record_uid == "uid_001"

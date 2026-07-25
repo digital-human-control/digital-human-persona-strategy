@@ -543,7 +543,17 @@ def _dedup(candidates: list[MappingCandidate]) -> list[MappingCandidate]:
 
     result = []
     for key, group in groups.items():
+        # 必须在任何聚合之前快照。下面的保守聚合会把代表候选的
+        # mapping_confidence/mapping_status/context_dependent改成整组最差的值，
+        # 聚合之后再快照就会把合并结论错误地写回单来源记录，
+        # "是哪个来源导致降级"也就查不出来了。
+        occurrences = sorted(
+            (SourceOccurrence.from_candidate(c) for c in group),
+            key=lambda o: o.sort_key(),
+        )
+
         representative = min(group, key=lambda c: c.source_record_uid)
+        representative.source_occurrences = occurrences
         representative.occurrence_count = len(group)
         representative.source_record_uids = sorted({c.source_record_uid for c in group})
         representative.source_domains = sorted({c.source_domain for c in group})
