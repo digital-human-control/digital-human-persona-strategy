@@ -2051,11 +2051,18 @@ python -m compileall -q .
 python - <<'PY'
 import ast
 from pathlib import Path
+# 同时拦 x.open() 这类 Attribute 调用和裸 open() 这类 Name 调用。
+# 只查 Attribute 会让 open("batch1.json", "w") 整个溜过去——而
+# build_calibration_set.py 正是唯一可能写批次文件的模块，这道门禁必须能拦住它。
+_BANNED = {"write_text", "write_bytes", "write", "open"}
 for path in sorted(Path("evaluation/characterbench/calibration").glob("*.py")):
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            assert node.func.attr not in {"write_text", "write_bytes", "write", "open"}, path
+        if not isinstance(node, ast.Call):
+            continue
+        name = (node.func.attr if isinstance(node.func, ast.Attribute)
+                else node.func.id if isinstance(node.func, ast.Name) else None)
+        assert name not in _BANNED, f"{path}: {name}"
 print("PR2 file-output boundary verified")
 PY
 git diff --name-only 0fba966bdd4ea78012c87a80794a8274d6dbc764 -- \
