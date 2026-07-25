@@ -132,11 +132,22 @@ def test_rejected_and_unsupported_require_review_fields(make_candidate, decision
     assert any("review_timestamp 必填" in p for p in problems)
 
 
-def test_rejected_forbids_corrected_constraint_and_matches(make_candidate):
+@pytest.mark.parametrize("decision", [AnnotationDecision.REJECTED, AnnotationDecision.UNSUPPORTED])
+def test_rejected_and_unsupported_fully_valid_record_is_valid(make_candidate, decision):
+    # rejected/unsupported是最常被人工使用的状态之一（"这条事实不属于这个
+    # persona"），必须有一个正例证明合法字段组合真的能通过校验，而不是只
+    # 验证了各种非法组合会被拒绝。
+    record = pending_record(make_candidate)
+    annotation = completed_annotation(record, decision, owner_role="other")
+    assert validate_calibration_record(replace(record, annotation=annotation)) == []
+
+
+@pytest.mark.parametrize("decision", [AnnotationDecision.REJECTED, AnnotationDecision.UNSUPPORTED])
+def test_rejected_and_unsupported_forbid_corrected_constraint_and_matches(make_candidate, decision):
     record = pending_record(make_candidate)
     corrected = CorrectedConstraint("identity_fact", "personality", None, None, None, "性格开朗", None, None)
     annotation = completed_annotation(
-        record, AnnotationDecision.REJECTED, corrected=corrected, matches=False
+        record, decision, corrected=corrected, matches=False
     )
     problems = validate_calibration_record(replace(record, annotation=annotation))
     assert any("corrected_constraint 必须为 null" in p for p in problems)
@@ -199,6 +210,37 @@ def test_evidence_span_is_nonempty_exact_substring(make_candidate, span, fragmen
     ],
 )
 def test_corrected_constraint_rejects_invalid_shape(make_candidate, corrected, fragment):
+    record = pending_record(make_candidate)
+    annotation = completed_annotation(
+        record, AnnotationDecision.HUMAN_CONFIRMED, corrected=corrected, matches=False
+    )
+    assert any(fragment in p for p in validate_calibration_record(replace(record, annotation=annotation)))
+
+
+@pytest.mark.parametrize(
+    ("corrected", "fragment"),
+    [
+        (
+            # identity_fact本身合法（subtype/value都对），但多填了一个
+            # 别的类型才有的字段relation。
+            CorrectedConstraint("identity_fact", "personality", "sibling", None, None, "性格开朗", None, None),
+            "identity_fact 不得填写其他类型字段",
+        ),
+        (
+            # relationship本身合法（relation/status/subject都对），但多填了
+            # 一个别的类型才有的字段subtype。
+            CorrectedConstraint("relationship", "personality", "sibling", "current", "某人", None, None, None),
+            "relationship 不得填写其他类型字段",
+        ),
+        (
+            # value_boundary本身合法（topic/preferred_position都对），但多
+            # 填了一个别的类型才有的字段subtype。
+            CorrectedConstraint("value_boundary", "personality", None, None, None, None, "承诺", "重视承诺"),
+            "value_boundary 不得填写其他类型字段",
+        ),
+    ],
+)
+def test_corrected_constraint_rejects_cross_type_field(make_candidate, corrected, fragment):
     record = pending_record(make_candidate)
     annotation = completed_annotation(
         record, AnnotationDecision.HUMAN_CONFIRMED, corrected=corrected, matches=False

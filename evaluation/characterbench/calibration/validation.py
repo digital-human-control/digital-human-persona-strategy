@@ -66,10 +66,19 @@ def _validate_corrected_constraint(corrected: CorrectedConstraint) -> list[str]:
 def _validate_evidence(record: CalibrationRecord, evidence: EvidenceAnnotation) -> list[str]:
     occurrence_by_id = {o.occurrence_id(): o for o in record.source_occurrences}
     if len(occurrence_by_id) != len(record.source_occurrences):
+        # 冗余防御：validate_calibration_record 已经在最前面做过同样的去重
+        # 断言并提前 return，走公开入口时永远到不了这一行。保留它是为了
+        # 任何绕过公开入口、直接调用 _validate_evidence 的代码，遇到重复
+        # occurrence_id 时也不会退化成"取第一条匹配"——删掉这里不会改变
+        # 当前对外行为，但会让这个内部函数脱离外层保护时不再安全。
         return ["当前候选存在重复 occurrence_id，无法唯一定位 evidence；禁止取第一条"]
     occurrence = occurrence_by_id.get(evidence.occurrence_id)
     if occurrence is None:
         return ["evidence.occurrence_id 不属于当前候选"]
+    # 必须先判"非空"再判"是子串"：空字符串是任何字符串的子串，
+    # `"" in text` 恒为 True。如果子串检查排在前面（或非空检查被删掉），
+    # 空 evidence_span 会静默通过子串校验，看起来验证过了、实际什么都
+    # 没验证。layer1_5_types.py 对同一个坑有相同注释，这里保持一致。
     if not evidence.evidence_span.strip():
         return ["evidence.evidence_span 不能为空"]
     if evidence.evidence_span not in occurrence.source_fact_text:
@@ -91,6 +100,11 @@ def _required_review_fields(annotation: HumanAnnotation) -> list[str]:
 
 
 def validate_calibration_record(record: CalibrationRecord) -> list[str]:
+    # 去重断言必须排在任何按 occurrence_id 查找之前：如果先查找、查到就用，
+    # 遇到重复 id 时会悄悄退化成"取第一条匹配"，这个选择依赖 occurrences
+    # 列表的输入顺序，而顺序从来不是稳定语义——一个被错误绑定的 evidence
+    # 会污染下游所有基于它的比较。所以这里必须先让重复 id 直接失败，
+    # 而不是留一个隐式的、看似合理的兜底。
     ids = [o.occurrence_id() for o in record.source_occurrences]
     if len(ids) != len(set(ids)):
         return ["当前候选存在重复 occurrence_id，无法唯一定位 evidence；禁止取第一条"]
@@ -110,6 +124,10 @@ def validate_calibration_record(record: CalibrationRecord) -> list[str]:
 
     if annotation.decision is AnnotationDecision.HUMAN_CONFIRMED:
         if annotation.owner is not None and annotation.owner.role != "persona":
+            # human_confirmed 要求 owner.role == persona：owner 是别的实体，
+            # 说明这条 constraint 根本不属于当前 persona，那种情况定义上就该
+            # 是 rejected。放行成 confirmed 会把别的角色的事实混进这个
+            # persona 的 constraint 集合。
             problems.append("human_confirmed 时 owner.role 必须是 persona")
         if annotation.corrected_constraint is None:
             problems.append("human_confirmed 时 corrected_constraint 必填")
