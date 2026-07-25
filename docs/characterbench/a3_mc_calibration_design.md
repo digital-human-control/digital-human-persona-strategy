@@ -25,15 +25,26 @@
 4. `completed_decisions.json` 通过 schema 与集合完整性校验；
 5. 公开 manifest 的 candidate ID、计数和 decision 统计与私有结果一致。
 
-条件 3-5 完成后，公开 manifest 追加两个不含内容的字段：
+公开 manifest 从 builder 生成时就带这两个字段，随标注进度更新。
+
+builder 初始状态：
 
 ```json
 {
-  "annotation_complete": true,
+  "annotation_complete": false,
   "decision_counts": {
-    "human_confirmed": 0, "rejected": 0, "unsupported": 0, "pending": 0
+    "human_confirmed": 0, "rejected": 0, "unsupported": 0, "pending": 149
   }
 }
+```
+
+人工审核完成状态：`pending` 归零，其余三项由 `completed_decisions.json` 统计得出，三者之和等于 `total_count`。
+
+两条不变量：
+
+```python
+assert sum(decision_counts.values()) == total_count
+assert annotation_complete == (decision_counts["pending"] == 0)
 ```
 
 decision 统计不暴露 CharacterBench 原文。
@@ -465,12 +476,12 @@ builder 生成的是空模板（全部 `pending`），标注结果回写到 `com
 
 保留四个枚举名，但重新定义——原定义无法表达一种常见情况：**规则输出错误，但人工能给出一个正确且 schema 支持的映射**。例如规则给 `relationship / parent`，人工判断实际是 `relationship / sibling`。按原定义只能标 `rejected`，结果只知道机器错了，不知道正确答案是什么，这条记录对后续评估毫无价值。
 
-| decision | 含义 | `corrected_constraint` |
-| --- | --- | --- |
-| `human_confirmed` | 人工确认存在一个可进入 P 候选流程的正确约束 | **必填** |
-| `rejected` | 当前事实不支持目标 persona 的有效约束 | 必须为空 |
-| `unsupported` | 原文含有效信息，但当前 persona schema 无法表达 | 必须为空 |
-| `pending` | 尚未审核 | 全部人工字段为空 |
+| decision | 含义 |
+| --- | --- |
+| `human_confirmed` | 人工确认存在一个可进入 P 候选流程的正确约束 |
+| `rejected` | 当前事实不支持目标 persona 的有效约束 |
+| `unsupported` | 原文含有效信息，但当前 persona schema 无法表达 |
+| `pending` | 尚未审核 |
 
 `matches_rule_output` 表示人工结论是否与 `rule_output` 完全一致：
 
@@ -481,21 +492,70 @@ owner 实际属于别人，
 当前 persona 不应产生约束  →  rejected
 ```
 
-`matches_rule_output` 只在 `human_confirmed` 时有意义，其余三种必须为 `null`。
+### 6.2 owner 与 corrected_constraint 的语义对齐
 
-### 6.2 owner 与 evidence 的语义对齐
-
-`owner` 和 `evidence` 不能是无类型单值。原设计里 `owner` 是一个裸字符串、`evidence` 无法说明来自哪个 occurrence——对两个来源的候选这两个字段都有歧义。
-
-**`owner.role` 沿用 A3-L1.5 的 `persona | other` 语义**（见 `layer1_5_types.EntityRef.role`）。A3-L1.5 已经用 `role` + `owner_entity_id` + `target_entity_id` 表达关系归属；人工校准必须保持相同语义，否则两边结果无法比对，Batch 1 作为 `#23` 人工评估集的价值就没了。
+`owner` 不能是无类型单值。**`owner.role` 沿用 A3-L1.5 的 `persona | other` 语义**（见 `layer1_5_types.EntityRef.role`）。A3-L1.5 已经用 `role` + `owner_entity_id` + `target_entity_id` 表达关系归属；人工校准必须保持相同语义，否则两边结果无法比对，Batch 1 作为 `#23` 人工评估集的价值就没了。
 
 - `role = "persona"`：该约束属于当前 persona 本人；
-- `role = "other"`：owner 是文本中的另一个实体，当前 persona 不应产生此约束（通常配 `decision = "rejected"`）；
+- `role = "other"`：owner 是文本中的另一个实体；
 - `entity_name`：owner 的名字，供人工阅读，不做 entity_id 解析——A3-MC 阶段没有实体消解流程。
 
-**`evidence` 三元组定位到具体 occurrence**：`(record_uid, segment_index)` 指向 `source_occurrences` 中的某一条，`evidence_span` 是该条 `source_fact_text` 的**非空精确子串**。这与 `layer1_5_types.validate_llm_output()` 对 `evidence_span` 的校验规则完全一致，因此同一个谓词可以同时校验人工标注和模型输出。
+`corrected_constraint` 的 `relation` / `status` 取值必须落在 `layer1_5_types.ALLOWED_RELATION_TYPES` / `ALLOWED_RELATION_STATUS` 内，且要能表达三类结果：
 
-`corrected_constraint` 的 `relation` / `status` 取值必须落在 `layer1_5_types.ALLOWED_RELATION_TYPES` / `ALLOWED_RELATION_STATUS` 内，且要能表达 `identity_fact` / `relationship` / `value_boundary` 三类结果——`value_boundary` 用 `topic` + `preferred_position`，`relationship` 用 `relation` + `status` + `subject`，`identity_fact` 用 `subtype` + `value`。
+```text
+identity_fact    subtype + value
+relationship     relation + status + subject
+value_boundary   topic + preferred_position
+```
+
+### 6.3 字段状态矩阵
+
+每种 decision 下所有人工字段的状态全部冻结，不留解释空间：
+
+| decision | `owner` | `evidence` | `corrected_constraint` | `matches_rule_output` | `reviewer` / `review_timestamp` |
+| --- | --- | --- | --- | --- | --- |
+| `pending` | `null` | `null` | `null` | `null` | `null` |
+| `human_confirmed` | 必填，`role` 必须为 `persona` | 必填 | 必填并通过 schema 校验 | `true` / `false` | 必填 |
+| `rejected` | 必填 | 必填 | `null` | `null` | 必填 |
+| `unsupported` | 必填 | 必填 | `null` | `null` | 必填 |
+
+**「空」一律指整个字段为 `null`，不是「保留一个所有子字段均为 `null` 的对象」。**
+
+```json
+"corrected_constraint": null          // 正确
+"corrected_constraint": {"constraint_type": null, "…": null}   // 错误
+```
+
+后者会产生「对象存在，所以可能已经填过」的误判，校验和统计都要多一层判断。`owner` 与 `evidence` 同理。
+
+第 6 节的模板里这三个字段展开写出子字段，只是为了说明结构；builder 生成 `pending` 记录时它们的值就是 `null`。
+
+**`human_confirmed` 时 `owner.role` 必须是 `persona`。** 如果 owner 是别的实体，这条约束就不属于当前 persona，按定义应该是 `rejected` 而不是 `human_confirmed`。
+
+`rejected` 的 `owner.role` 两种取值都合法：
+
+- `role = "other"`：owner 属于文本中的其他实体（跨分句指代的典型情况）；
+- `role = "persona"`：原文确实指向当前 persona，但无法形成有效约束。
+
+`unsupported` 通常是 `role = "persona"`——信息确实属于当前角色，只是现有 schema 无法表达。
+
+### 6.4 evidence 的校验规则
+
+`evidence` 三元组必须能唯一定位到一条 `source_occurrence`：
+
+```python
+assert evidence.record_uid
+assert evidence.segment_index is not None
+matched = [o for o in source_occurrences
+           if o.record_uid == evidence.record_uid
+           and o.segment_index == evidence.segment_index]
+assert len(matched) == 1                                  # 唯一定位
+assert evidence.evidence_span.strip()                     # 非空
+assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
+```
+
+后两条与 `layer1_5_types.validate_llm_output()` 对 `evidence_span` 的检查完全一致——空字符串是任何字符串的子串，所以必须单独拒空，否则 `"" in text` 会悄悄放过。同一个谓词因此可以同时校验人工标注和模型输出，两边结果可直接比对。
+
 
 ## 7. 公开 manifest
 
@@ -514,44 +574,7 @@ owner 实际属于别人，
   "all_mr0_count": 92,
   "total_count": 149,
 
-  "selection_groups": {
-    "batch1_context_dependent": {
-      "diversity_key": null,
-      "target_rule": "all",
-      "population_count": 58,
-      "selected_count": 58,
-      "candidate_ids": ["cand:..."]
-    },
-    "batch2_persona_resolution_pending": {
-      "diversity_key": null,
-      "target_rule": "all_remaining_mr0",
-      "population_count": 34,
-      "selected_count": 34,
-      "candidate_ids": ["cand:..."]
-    },
-    "batch2_mr1": {
-      "diversity_key": "relation",
-      "target_rule": "one_per_group",
-      "population_count": 247,
-      "semantic_group_count": 17,
-      "selected_count": 17,
-      "selected_unique_persona_count": 17,
-      "second_round_used": false,
-      "candidate_ids": ["cand:..."]
-    },
-    "batch2_mr2": { "diversity_key": "source_domain", "target_rule": "one_per_group", "…": "…" },
-    "batch2_mr3": {
-      "diversity_key": "subtype_candidate",
-      "target_rule": "two_per_group",
-      "population_count": 472,
-      "semantic_group_count": 5,
-      "selected_count": 10,
-      "second_round_used": true,
-      "candidate_ids": ["cand:..."]
-    },
-    "batch2_mr4": { "diversity_key": "source_domain", "target_rule": "one_per_group_then_fill_to(10)", "…": "…" },
-    "auto_control": { "diversity_key": "relation", "target_rule": "one_per_group", "…": "…" }
-  },
+  "selection_groups": { /* 见下方统一结构，七组字段完全一致 */ },
 
   "occurrence_count_distribution": {"1": 1820, "2": 79},
   "max_occurrence_count": 2,
@@ -562,6 +585,67 @@ owner 实际属于别人，
 ```
 
 按 selection group 而不是按 batch 保存 ID，是因为只存 `batch1_candidate_ids` / `batch2_candidate_ids` 时，无法从公开 manifest 判断 Batch 2 里某个 ID 属于 persona resolution core 还是 MR1-MR4 还是 auto control。按组保存后，公开 manifest 自身就能验证：选择规则、每层 ID、组覆盖、persona 多样性、是否进入第二轮、数量是否与私有批次一致。
+
+### 7.1 selection group 的统一结构
+
+**七组的字段集合完全一致，不适用的字段显式写 `null`，不得省略。** 省略字段会让消费方无法区分「不适用」和「忘了写」。
+
+| 字段 | 含义 |
+| --- | --- |
+| `diversity_key` | 多样性键的**字段名**；全量组为 `null` |
+| `target_rule` | `all` / `all_remaining_mr0` / `one_per_group` / `two_per_group` / `one_per_group_then_fill_to(N)` |
+| `population_count` | 该层候选总数（抽样前） |
+| `semantic_group_count` | 语义组数；全量组为 `null` |
+| `selected_count` | 实际选中条数 |
+| `selected_unique_persona_count` | 选中候选覆盖的不同 persona 数 |
+| `second_round_used` | 是否进入第二轮补齐 |
+| `candidate_ids` | 该组的 candidate ID 列表 |
+
+当前固定输入下的实测值（`selected_unique_persona_count` 与 `second_round_used` 中标注「运行时」的项由 builder 实际运行填写，**不预设**）：
+
+| group | diversity_key | target_rule | population | groups | selected | unique_persona | 2nd round |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `batch1_context_dependent` | `null` | `all` | 58 | `null` | 58 | **29** | false |
+| `batch2_persona_resolution_pending` | `null` | `all_remaining_mr0` | 34 | `null` | 34 | **3** | false |
+| `batch2_mr1` | `relation` | `one_per_group` | 247 | 17 | 17 | 运行时 | false |
+| `batch2_mr2` | `source_domain` | `one_per_group` | 994 | 10 | 10 | 运行时 | false |
+| `batch2_mr3` | `subtype_candidate` | `two_per_group` | 472 | 5 | 10 | 运行时 | true |
+| `batch2_mr4` | `source_domain` | `one_per_group_then_fill_to(10)` | 60 | 7 | 10 | 运行时 | true |
+| `auto_control` | `relation` | `one_per_group` | 34 | 10 | 10 | 运行时 | false |
+
+完整写法，以 MR4 为例：
+
+```json
+"batch2_mr4": {
+  "diversity_key": "source_domain",
+  "target_rule": "one_per_group_then_fill_to(10)",
+  "population_count": 60,
+  "semantic_group_count": 7,
+  "selected_count": 10,
+  "selected_unique_persona_count": 10,
+  "second_round_used": true,
+  "candidate_ids": ["cand:..."]
+}
+```
+
+全量组以 batch1 为例：
+
+```json
+"batch1_context_dependent": {
+  "diversity_key": null,
+  "target_rule": "all",
+  "population_count": 58,
+  "semantic_group_count": null,
+  "selected_count": 58,
+  "selected_unique_persona_count": 29,
+  "second_round_used": false,
+  "candidate_ids": ["cand:..."]
+}
+```
+
+`auto_control` 的 `population_count` 是**排除 MR0 core 之后**的池子大小（见 3.3），当前实测为 34——因为当前 `auto_mapped ∩ MR0 = 0`，与完整审计池同值。
+
+**`batch2_persona_resolution_pending` 的 34 条只来自 3 个 persona。** 这不是抽样问题——`persona_resolution_pending` 源于角色同名冲突，少数角色会带来大量候选。标注这一组时实际是在裁决 **3 组同名冲突**，一旦某组判定为「应合并」或「应拆分」，该 persona 下的全部候选会同时定性。README 应提示标注人按 persona 分组处理，而不是逐条独立判断。
 
 **公开 manifest 可以记录 candidate ID，但不得加入**：evidence span、原文摘要、人物关系内容、任何可还原原文的拼接字段。`diversity_key` 记录的是**字段名**（如 `"relation"`），不是取值——取值分布如 `身份背景 / 社会关系` 属于 CharacterBench 的 domain 词表，不进公开 manifest。
 
@@ -625,6 +709,9 @@ assert counts == {
 | 20 | manifest 各 selection group 的 ID、计数与私有 batch 完全一致 |
 | 21 | `used_persona_ids` 每层重置——同一 persona 可以在不同层各被抽中一次 |
 | 22 | `evidence_span` 校验与 `layer1_5_types.validate_llm_output()` 同规则（非空、精确子串） |
+| 23 | 七个 selection group 的字段集合完全一致，不适用项为 `null` 而非缺失 |
+| 24 | `sum(decision_counts.values()) == total_count`，且 `annotation_complete == (pending == 0)` |
+| 25 | `evidence` 的 `(record_uid, segment_index)` 在 `source_occurrences` 中唯一命中 |
 
 第 4 条把已实测的「1899 条零不一致」固化为通用单元测试：
 
