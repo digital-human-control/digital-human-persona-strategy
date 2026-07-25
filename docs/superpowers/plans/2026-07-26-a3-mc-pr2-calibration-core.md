@@ -4,7 +4,7 @@
 
 **Goal:** 实现 A3-MC 人工校准的内存内核心：标注数据合同、四态校验、确定性分层抽样、七个 selection group 与两批 pending 校准记录构建；本 PR 不写任何批次文件或公开 manifest。
 
-**Architecture:** `schema.py` 只定义不可变数据结构和从 `MappingCandidate` 构造 pending 记录的纯转换；`validation.py` 负责人工标注的跨字段与 evidence 校验；`sampling.py` 提供不带业务层知识的确定性语义组轮转；`builder.py` 调用 PR1 的 `prepare_risk_calibrated_candidates()`，把 MR0 全覆盖组、MR1-MR4 分层组和 auto control 组合为内存对象。文件序列化、聚合哈希、公开 manifest 和固定 250 条输入回归全部留给 PR3。
+**Architecture:** `schema.py` 只定义不可变数据结构和从 `MappingCandidate` 构造 pending 记录的纯转换；`validation.py` 负责人工标注的跨字段与 evidence 校验；`sampling.py` 提供不带业务层知识的确定性语义组轮转；`build_calibration_set.py` 调用 PR1 的 `prepare_risk_calibrated_candidates()`，把 MR0 全覆盖组、MR1-MR4 分层组和 auto control 组合为内存对象。文件写入、聚合哈希、公开 manifest 和固定 250 条输入回归全部留给 PR3。
 
 **Tech Stack:** Python 3.13、标准库 `dataclasses` / `enum` / `itertools`、pytest；复用 `persona_schema`、`evaluation.characterbench.mapping.layer1_5_types`、PR1 的 `SourceOccurrence` / `MappingCandidate` / `MappingRunContext` / `prepare_risk_calibrated_candidates()` / `auto_mapped_audit_pool()`。
 
@@ -36,11 +36,11 @@
 
 ```text
 evaluation/characterbench/calibration/
-├── __init__.py        # 对外导出稳定的 calibration-core 接口
-├── schema.py          # 不可变数据合同、pending 记录构造、纯 to_dict()
-├── validation.py      # 四态矩阵、corrected constraint、owner、evidence 校验
-├── sampling.py        # 通用确定性语义组轮转
-└── builder.py         # 七组 selection group 与 Batch 1/2 的内存构建
+├── __init__.py                  # 对外导出稳定的 calibration-core 接口
+├── schema.py                    # 不可变数据合同、pending 记录构造、纯 to_dict()
+├── validation.py                # 四态矩阵、corrected constraint、owner、evidence 校验
+├── sampling.py                  # 通用确定性语义组轮转
+└── build_calibration_set.py     # 七组 selection group 与 Batch 1/2 的内存构建
 
 tests/evaluation/characterbench/calibration/
 ├── conftest.py
@@ -48,7 +48,7 @@ tests/evaluation/characterbench/calibration/
 ├── test_schema.py
 ├── test_validation.py
 ├── test_sampling.py
-└── test_builder.py
+└── test_build_calibration_set.py
 ```
 
 ---
@@ -303,9 +303,9 @@ git commit -m "test(characterbench): freeze PR1 contracts for calibration core"
 **Interfaces:**
 - Produces: `AnnotationDecision`、`OwnerAnnotation`、`EvidenceAnnotation`、`CorrectedConstraint`、`RuleOutput`、`HumanAnnotation`、`CalibrationRecord`、`source_occurrence_to_dict()`。
 
-- [ ] **Step 1: 写红灯测试**
+- [ ] **Step 1: 写 schema 红灯测试**
 
-Create `tests/evaluation/characterbench/calibration/test_schema.py` with these complete cases:
+Create `tests/evaluation/characterbench/calibration/test_schema.py`:
 
 ```python
 from dataclasses import FrozenInstanceError
@@ -460,7 +460,7 @@ def test_rule_output_copies_candidate(make_candidate):
 python -m pytest tests/evaluation/characterbench/calibration/test_schema.py -q
 ```
 
-Expected: `ModuleNotFoundError` for `calibration.schema`.
+Expected: `ModuleNotFoundError` for `calibration.schema`。
 
 - [ ] **Step 3: 实现 `schema.py`**
 
@@ -701,9 +701,35 @@ class CalibrationRecord:
         }
 ```
 
-- [ ] **Step 4: 导出接口并运行测试**
+- [ ] **Step 4: 精确更新 `__init__.py` 并运行测试**
 
-Update `calibration/__init__.py` to import and expose all eight schema names plus `source_occurrence_to_dict`.
+Replace `evaluation/characterbench/calibration/__init__.py` with:
+
+```python
+"""A3-MC 人工校准的内存内核心。"""
+
+from .schema import (
+    AnnotationDecision,
+    CalibrationRecord,
+    CorrectedConstraint,
+    EvidenceAnnotation,
+    HumanAnnotation,
+    OwnerAnnotation,
+    RuleOutput,
+    source_occurrence_to_dict,
+)
+
+__all__ = [
+    "AnnotationDecision",
+    "CalibrationRecord",
+    "CorrectedConstraint",
+    "EvidenceAnnotation",
+    "HumanAnnotation",
+    "OwnerAnnotation",
+    "RuleOutput",
+    "source_occurrence_to_dict",
+]
+```
 
 ```bash
 python -m pytest tests/evaluation/characterbench/calibration/test_schema.py -q
@@ -724,7 +750,9 @@ for node in ast.walk(tree):
         assert node.func.attr not in {"write_text", "write_bytes", "open"}
 print("schema.py contains no file-write calls")
 PY
-git add evaluation/characterbench/calibration tests/evaluation/characterbench/calibration/test_schema.py
+git add evaluation/characterbench/calibration/__init__.py \
+  evaluation/characterbench/calibration/schema.py \
+  tests/evaluation/characterbench/calibration/test_schema.py
 git commit -m "feat(characterbench): add A3-MC calibration schema"
 ```
 
@@ -738,45 +766,170 @@ git commit -m "feat(characterbench): add A3-MC calibration schema"
 - Create: `tests/evaluation/characterbench/calibration/test_validation.py`
 
 **Interfaces:**
+- Consumes: Task 2 的全部 schema 类型；`IdentitySubtype`；`ALLOWED_RELATION_TYPES` / `ALLOWED_RELATION_STATUS`。
 - Produces: `CalibrationValidationError`、`validate_calibration_record(record) -> list[str]`、`require_valid_calibration_record(record) -> None`。
 
-- [ ] **Step 1: 写红灯测试**
+- [ ] **Step 1: 写完整 validator 红灯测试**
 
-`test_validation.py` 必须覆盖以下可执行断言；使用 `dataclasses.replace()` 构造完成态：
+Create `tests/evaluation/characterbench/calibration/test_validation.py`:
 
 ```python
-def test_pending_record_is_valid(make_candidate):
-    record = CalibrationRecord.pending_from_candidate(
-        make_candidate(), batch="batch1", sampling_reason="测试"
+from dataclasses import replace
+
+import pytest
+
+from evaluation.characterbench.calibration.schema import (
+    AnnotationDecision,
+    CalibrationRecord,
+    CorrectedConstraint,
+    EvidenceAnnotation,
+    HumanAnnotation,
+    OwnerAnnotation,
+)
+from evaluation.characterbench.calibration.validation import (
+    CalibrationValidationError,
+    require_valid_calibration_record,
+    validate_calibration_record,
+)
+
+
+def pending_record(make_candidate, **candidate_kwargs):
+    return CalibrationRecord.pending_from_candidate(
+        make_candidate(**candidate_kwargs), batch="batch1", sampling_reason="测试"
     )
-    assert validate_calibration_record(record) == []
+
+
+def completed_annotation(record, decision, owner_role="persona", corrected=None, matches=None):
+    occurrence = record.source_occurrences[0]
+    return HumanAnnotation(
+        decision,
+        matches,
+        OwnerAnnotation(owner_role, record.character_name),
+        corrected,
+        EvidenceAnnotation(occurrence.occurrence_id(), occurrence.raw_fact_text),
+        "reviewer_a",
+        "2026-08-01T10:30:00+08:00",
+        None,
+    )
+
+
+def test_pending_record_is_valid(make_candidate):
+    assert validate_calibration_record(pending_record(make_candidate)) == []
 
 
 def test_pending_rejects_any_non_null_human_field(make_candidate):
-    record = CalibrationRecord.pending_from_candidate(
-        make_candidate(), batch="batch1", sampling_reason="测试"
-    )
+    record = pending_record(make_candidate)
     invalid = replace(record, annotation=replace(record.annotation, note="不应填写"))
-    assert any("全部为 null" in p for p in validate_calibration_record(invalid))
+    assert any("全部人工字段必须为 null" in p for p in validate_calibration_record(invalid))
+
+
+@pytest.mark.parametrize(
+    ("candidate_kwargs", "corrected"),
+    [
+        (
+            {},
+            CorrectedConstraint("identity_fact", "personality", None, None, None, "性格开朗", None, None),
+        ),
+        (
+            {
+                "constraint_type_candidate": "relationship",
+                "subtype_candidate": None,
+                "relation": "sibling",
+                "status": "current",
+                "subject": "风写月",
+                "value": None,
+                "raw_fact_text": "大哥是风写月",
+                "source_fact_text": "大哥是风写月",
+            },
+            CorrectedConstraint("relationship", None, "sibling", "current", "风写月", None, None, None),
+        ),
+        (
+            {
+                "constraint_type_candidate": "value_boundary",
+                "subtype_candidate": None,
+                "value": None,
+                "topic": "承诺",
+                "preferred_position": "重视承诺",
+                "raw_fact_text": "他重视承诺",
+                "source_fact_text": "他重视承诺",
+            },
+            CorrectedConstraint("value_boundary", None, None, None, None, None, "承诺", "重视承诺"),
+        ),
+    ],
+)
+def test_human_confirmed_accepts_three_constraint_types(make_candidate, candidate_kwargs, corrected):
+    record = pending_record(make_candidate, **candidate_kwargs)
+    annotation = completed_annotation(
+        record, AnnotationDecision.HUMAN_CONFIRMED, corrected=corrected, matches=True
+    )
+    assert validate_calibration_record(replace(record, annotation=annotation)) == []
+
+
+def test_human_confirmed_requires_persona_owner(make_candidate):
+    record = pending_record(make_candidate)
+    corrected = CorrectedConstraint("identity_fact", "personality", None, None, None, "性格开朗", None, None)
+    annotation = completed_annotation(
+        record,
+        AnnotationDecision.HUMAN_CONFIRMED,
+        owner_role="other",
+        corrected=corrected,
+        matches=True,
+    )
+    assert any("owner.role 必须是 persona" in p for p in validate_calibration_record(replace(record, annotation=annotation)))
+
+
+def test_matches_rule_output_must_equal_semantic_comparison(make_candidate):
+    record = pending_record(
+        make_candidate,
+        constraint_type_candidate="relationship",
+        subtype_candidate=None,
+        relation="parent",
+        status="current",
+        subject="李红",
+        value=None,
+        raw_fact_text="妈妈是李红",
+        source_fact_text="妈妈是李红",
+    )
+    corrected = CorrectedConstraint("relationship", None, "sibling", "current", "李红", None, None, None)
+    annotation = completed_annotation(
+        record, AnnotationDecision.HUMAN_CONFIRMED, corrected=corrected, matches=True
+    )
+    assert any("matches_rule_output" in p for p in validate_calibration_record(replace(record, annotation=annotation)))
+
+
+@pytest.mark.parametrize("decision", [AnnotationDecision.REJECTED, AnnotationDecision.UNSUPPORTED])
+def test_rejected_and_unsupported_require_review_fields(make_candidate, decision):
+    record = pending_record(make_candidate)
+    annotation = HumanAnnotation(decision, None, None, None, None, None, None, None)
+    problems = validate_calibration_record(replace(record, annotation=annotation))
+    assert any("owner 必填" in p for p in problems)
+    assert any("evidence 必填" in p for p in problems)
+    assert any("reviewer 必填" in p for p in problems)
+    assert any("review_timestamp 必填" in p for p in problems)
+
+
+def test_rejected_forbids_corrected_constraint_and_matches(make_candidate):
+    record = pending_record(make_candidate)
+    corrected = CorrectedConstraint("identity_fact", "personality", None, None, None, "性格开朗", None, None)
+    annotation = completed_annotation(
+        record, AnnotationDecision.REJECTED, corrected=corrected, matches=False
+    )
+    problems = validate_calibration_record(replace(record, annotation=annotation))
+    assert any("corrected_constraint 必须为 null" in p for p in problems)
+    assert any("matches_rule_output 必须为 null" in p for p in problems)
 
 
 def test_duplicate_occurrence_id_fails_without_first_match_fallback(make_candidate):
     occurrence = make_candidate().source_occurrences[0]
-    record = CalibrationRecord.pending_from_candidate(
-        make_candidate(source_occurrences=[occurrence, occurrence]),
-        batch="batch1",
-        sampling_reason="测试",
-    )
+    record = pending_record(make_candidate, source_occurrences=[occurrence, occurrence])
     problems = validate_calibration_record(record)
-    assert len(problems) == 1
-    assert "重复 occurrence_id" in problems[0]
-    assert "禁止取第一条" in problems[0]
+    assert problems == [
+        "当前候选存在重复 occurrence_id，无法唯一定位 evidence；禁止取第一条"
+    ]
 
 
 def test_evidence_must_belong_to_current_candidate(make_candidate):
-    record = CalibrationRecord.pending_from_candidate(
-        make_candidate(), batch="batch1", sampling_reason="测试"
-    )
+    record = pending_record(make_candidate)
     foreign = make_candidate(
         source_record_uid="uid_foreign",
         source_fact_text="外部原文",
@@ -792,17 +945,12 @@ def test_evidence_must_belong_to_current_candidate(make_candidate):
         "2026-08-01T10:30:00+08:00",
         None,
     )
-    assert any(
-        "不属于当前候选" in p
-        for p in validate_calibration_record(replace(record, annotation=annotation))
-    )
+    assert any("不属于当前候选" in p for p in validate_calibration_record(replace(record, annotation=annotation)))
 
 
-@pytest.mark.parametrize("span", ["", "不存在的证据"])
-def test_evidence_span_is_nonempty_exact_substring(make_candidate, span):
-    record = CalibrationRecord.pending_from_candidate(
-        make_candidate(), batch="batch1", sampling_reason="测试"
-    )
+@pytest.mark.parametrize(("span", "fragment"), [("", "不能为空"), ("不存在的证据", "精确子串")])
+def test_evidence_span_is_nonempty_exact_substring(make_candidate, span, fragment):
+    record = pending_record(make_candidate)
     occurrence = record.source_occurrences[0]
     annotation = HumanAnnotation(
         AnnotationDecision.REJECTED,
@@ -814,19 +962,31 @@ def test_evidence_span_is_nonempty_exact_substring(make_candidate, span):
         "2026-08-01T10:30:00+08:00",
         None,
     )
-    problems = validate_calibration_record(replace(record, annotation=annotation))
-    assert any("不能为空" in p or "精确子串" in p for p in problems)
-```
+    assert any(fragment in p for p in validate_calibration_record(replace(record, annotation=annotation)))
 
-还必须增加：
 
-```text
-- human_confirmed 分别接受 identity_fact / relationship / value_boundary 三种完整 corrected constraint；
-- human_confirmed 拒绝 owner.role=other；
-- matches_rule_output 必须等于 rule_output 与 corrected constraint 八个语义字段的真实比较结果；
-- rejected / unsupported 必填 owner/evidence/reviewer/review_timestamp，且 corrected_constraint/matches_rule_output 必须为 None；
-- identity subtype、relationship relation/status、value-boundary topic/position 的非法值或空值均被拒绝；
-- require_valid_calibration_record() 把全部问题合并后抛出 CalibrationValidationError。
+@pytest.mark.parametrize(
+    ("corrected", "fragment"),
+    [
+        (CorrectedConstraint("identity_fact", "bad", None, None, None, "值", None, None), "subtype"),
+        (CorrectedConstraint("relationship", None, "bad", "current", "某人", None, None, None), "relation"),
+        (CorrectedConstraint("relationship", None, "friend", "bad", "某人", None, None, None), "status"),
+        (CorrectedConstraint("value_boundary", None, None, None, None, None, "", "立场"), "topic"),
+    ],
+)
+def test_corrected_constraint_rejects_invalid_shape(make_candidate, corrected, fragment):
+    record = pending_record(make_candidate)
+    annotation = completed_annotation(
+        record, AnnotationDecision.HUMAN_CONFIRMED, corrected=corrected, matches=False
+    )
+    assert any(fragment in p for p in validate_calibration_record(replace(record, annotation=annotation)))
+
+
+def test_require_valid_raises_joined_problems(make_candidate):
+    record = pending_record(make_candidate)
+    invalid = replace(record, annotation=replace(record.annotation, note="不应填写"))
+    with pytest.raises(CalibrationValidationError, match="pending"):
+        require_valid_calibration_record(invalid)
 ```
 
 - [ ] **Step 2: 运行红灯**
@@ -981,9 +1141,27 @@ def require_valid_calibration_record(record: CalibrationRecord) -> None:
         raise CalibrationValidationError("\n".join(problems))
 ```
 
-- [ ] **Step 4: 导出接口并运行 validator 测试**
+- [ ] **Step 4: 精确更新 `__init__.py`**
 
-Update `calibration/__init__.py` to export the three validator names.
+Add:
+
+```python
+from .validation import (
+    CalibrationValidationError,
+    require_valid_calibration_record,
+    validate_calibration_record,
+)
+```
+
+Add to `__all__`:
+
+```python
+"CalibrationValidationError",
+"require_valid_calibration_record",
+"validate_calibration_record",
+```
+
+- [ ] **Step 5: 运行测试并提交**
 
 ```bash
 python -m pytest tests/evaluation/characterbench/calibration/test_validation.py -q
@@ -991,16 +1169,13 @@ python -m pytest \
   tests/evaluation/characterbench/mapping/test_layer1_5_types.py::test_empty_evidence_span_is_rejected_not_vacuously_true \
   tests/evaluation/characterbench/mapping/test_layer1_5_types.py::test_fabricated_evidence_span_is_rejected \
   -q
+git add evaluation/characterbench/calibration/__init__.py \
+  evaluation/characterbench/calibration/validation.py \
+  tests/evaluation/characterbench/calibration/test_validation.py
+git commit -m "feat(characterbench): validate A3-MC human annotations"
 ```
 
 Expected: all selected tests pass。
-
-- [ ] **Step 5: 提交**
-
-```bash
-git add evaluation/characterbench/calibration tests/evaluation/characterbench/calibration/test_validation.py
-git commit -m "feat(characterbench): validate A3-MC human annotations"
-```
 
 ---
 
@@ -1014,40 +1189,61 @@ git commit -m "feat(characterbench): validate A3-MC human annotations"
 **Interfaces:**
 - Produces: `SamplingResult`、`one_per_group()`、`two_per_group()`、`one_per_group_then_fill_to()`。
 
-- [ ] **Step 1: 写红灯测试**
+- [ ] **Step 1: 写完整 sampling 红灯测试**
 
-`test_sampling.py` 必须包含这些完整行为：
+Create `tests/evaluation/characterbench/calibration/test_sampling.py`:
 
 ```python
+import pytest
+
+from evaluation.characterbench.calibration.sampling import (
+    one_per_group,
+    one_per_group_then_fill_to,
+    two_per_group,
+)
+
+
+def ids(result):
+    return [candidate.mapping_candidate_id for candidate in result.selected]
+
+
 def test_one_per_group_covers_every_group(make_candidate):
-    candidates = [
+    result = one_per_group([
         make_candidate(candidate_id="cand:a:2", relation="parent"),
         make_candidate(candidate_id="cand:a:1", relation="parent"),
         make_candidate(candidate_id="cand:b:1", relation="sibling"),
-    ]
-    result = one_per_group(candidates, group_key=lambda c: c.relation)
-    assert [c.mapping_candidate_id for c in result.selected] == ["cand:a:1", "cand:b:1"]
+    ], group_key=lambda c: c.relation)
+    assert ids(result) == ["cand:a:1", "cand:b:1"]
     assert result.semantic_group_count == 2
     assert result.second_round_used is False
 
 
 def test_first_round_prefers_unused_persona(make_candidate):
-    candidates = [
+    result = one_per_group([
         make_candidate(candidate_id="cand:01", persona_id="persona_shared", relation="parent"),
         make_candidate(candidate_id="cand:02", persona_id="persona_shared", relation="sibling"),
         make_candidate(candidate_id="cand:03", persona_id="persona_unique", relation="sibling"),
-    ]
-    result = one_per_group(candidates, group_key=lambda c: c.relation)
-    assert [c.mapping_candidate_id for c in result.selected] == ["cand:01", "cand:03"]
+    ], group_key=lambda c: c.relation)
+    assert ids(result) == ["cand:01", "cand:03"]
 
 
 def test_group_coverage_wins_over_persona_uniqueness(make_candidate):
-    candidates = [
+    result = one_per_group([
         make_candidate(candidate_id="cand:01", persona_id="persona_same", relation="parent"),
         make_candidate(candidate_id="cand:02", persona_id="persona_same", relation="sibling"),
-    ]
-    result = one_per_group(candidates, group_key=lambda c: c.relation)
-    assert [c.mapping_candidate_id for c in result.selected] == ["cand:01", "cand:02"]
+    ], group_key=lambda c: c.relation)
+    assert ids(result) == ["cand:01", "cand:02"]
+
+
+def test_two_per_group_selects_two_each(make_candidate):
+    result = two_per_group([
+        make_candidate(candidate_id="cand:p1", relation="parent"),
+        make_candidate(candidate_id="cand:p2", relation="parent"),
+        make_candidate(candidate_id="cand:s1", relation="sibling"),
+        make_candidate(candidate_id="cand:s2", relation="sibling"),
+    ], group_key=lambda c: c.relation)
+    assert ids(result) == ["cand:p1", "cand:s1", "cand:p2", "cand:s2"]
+    assert result.second_round_used is True
 
 
 def test_second_round_uses_remaining_count_then_group_key(make_candidate):
@@ -1059,9 +1255,7 @@ def test_second_round_uses_remaining_count_then_group_key(make_candidate):
     result = one_per_group_then_fill_to(
         candidates, group_key=lambda c: c.relation, target_total=5
     )
-    assert [c.mapping_candidate_id for c in result.selected] == [
-        "cand:a1", "cand:b1", "cand:c1", "cand:a2", "cand:c2"
-    ]
+    assert ids(result) == ["cand:a1", "cand:b1", "cand:c1", "cand:a2", "cand:c2"]
 
 
 def test_input_reversal_is_identical(make_candidate):
@@ -1071,14 +1265,63 @@ def test_input_reversal_is_identical(make_candidate):
         make_candidate(candidate_id="cand:b2", relation="b"),
         make_candidate(candidate_id="cand:b1", relation="b"),
     ]
-    forward = two_per_group(candidates, group_key=lambda c: c.relation)
-    backward = two_per_group(list(reversed(candidates)), group_key=lambda c: c.relation)
-    assert [c.mapping_candidate_id for c in forward.selected] == [
-        c.mapping_candidate_id for c in backward.selected
-    ]
-```
+    assert ids(two_per_group(candidates, group_key=lambda c: c.relation)) == ids(
+        two_per_group(list(reversed(candidates)), group_key=lambda c: c.relation)
+    )
 
-还必须测试：每次调用重置 `used_persona_ids`；重复 candidate ID 报错；空/非字符串 group key 报错；`two_per_group` 遇到不足两条的组报错；`fill_to` 预算小于组数或大于池子报错。
+
+def test_used_persona_ids_reset_between_calls(make_candidate):
+    candidates = [
+        make_candidate(candidate_id="cand:a", persona_id="persona_same", relation="a"),
+        make_candidate(candidate_id="cand:b", persona_id="persona_same", relation="b"),
+    ]
+    assert ids(one_per_group(candidates, group_key=lambda c: c.relation)) == ids(
+        one_per_group(candidates, group_key=lambda c: c.relation)
+    )
+
+
+def test_empty_one_and_two_per_group_are_valid_empty_results():
+    assert one_per_group([], group_key=lambda c: c.relation).selected == ()
+    assert two_per_group([], group_key=lambda c: c.relation).selected == ()
+
+
+def test_explicit_positive_budget_rejects_empty_pool():
+    with pytest.raises(ValueError, match="显式目标"):
+        one_per_group_then_fill_to([], group_key=lambda c: c.relation, target_total=10)
+
+
+def test_duplicate_candidate_ids_are_rejected(make_candidate):
+    with pytest.raises(ValueError, match="重复 mapping_candidate_id"):
+        one_per_group([
+            make_candidate(candidate_id="cand:dup", relation="a"),
+            make_candidate(candidate_id="cand:dup", relation="b"),
+        ], group_key=lambda c: c.relation)
+
+
+def test_empty_group_key_is_rejected(make_candidate):
+    with pytest.raises(ValueError, match="非空字符串"):
+        one_per_group([make_candidate(relation=None)], group_key=lambda c: c.relation)
+
+
+def test_two_per_group_requires_two_candidates_in_every_group(make_candidate):
+    with pytest.raises(ValueError, match="至少需要 2 条"):
+        two_per_group([
+            make_candidate(candidate_id="cand:a1", relation="a"),
+            make_candidate(candidate_id="cand:b1", relation="b"),
+            make_candidate(candidate_id="cand:b2", relation="b"),
+        ], group_key=lambda c: c.relation)
+
+
+def test_fill_budget_bounds_are_rejected(make_candidate):
+    candidates = [
+        make_candidate(candidate_id="cand:a", relation="a"),
+        make_candidate(candidate_id="cand:b", relation="b"),
+    ]
+    with pytest.raises(ValueError, match="不能小于语义组数"):
+        one_per_group_then_fill_to(candidates, group_key=lambda c: c.relation, target_total=1)
+    with pytest.raises(ValueError, match="不能大于候选池"):
+        one_per_group_then_fill_to(candidates, group_key=lambda c: c.relation, target_total=3)
+```
 
 - [ ] **Step 2: 运行红灯**
 
@@ -1089,6 +1332,8 @@ python -m pytest tests/evaluation/characterbench/calibration/test_sampling.py -q
 Expected: `ModuleNotFoundError` for `calibration.sampling`。
 
 - [ ] **Step 3: 实现 `sampling.py`**
+
+Create `evaluation/characterbench/calibration/sampling.py`:
 
 ```python
 from __future__ import annotations
@@ -1179,7 +1424,9 @@ def _sample(
 ) -> SamplingResult:
     grouped = _group_candidates(candidates, group_key=group_key)
     if not grouped:
-        return SamplingResult((), 0, False)
+        if target_total == 0:
+            return SamplingResult((), 0, False)
+        raise ValueError("空候选池无法满足显式目标条数")
     if target_total < len(grouped):
         raise ValueError("target_total 不能小于语义组数")
     pool_size = sum(len(group) for group in grouped.values())
@@ -1234,20 +1481,40 @@ def one_per_group_then_fill_to(
     )
 ```
 
-- [ ] **Step 4: 运行测试并做变异验证**
+- [ ] **Step 4: 做红绿变异验证**
 
 ```bash
 python -m pytest tests/evaluation/characterbench/calibration/test_sampling.py -q
 ```
 
-临时把第二轮排序改成纯 group key，单独运行 `test_second_round_uses_remaining_count_then_group_key`，必须红；还原后必须绿。
+临时把 `_fill_to_target()` 的排序改成 `key=lambda key: key`，单独运行 `test_second_round_uses_remaining_count_then_group_key`，必须失败；还原后必须通过。
 
-- [ ] **Step 5: 导出接口并提交**
+- [ ] **Step 5: 精确更新 `__init__.py` 并提交**
 
-Update `calibration/__init__.py` to export `SamplingResult` and the three public functions.
+Add:
+
+```python
+from .sampling import (
+    SamplingResult,
+    one_per_group,
+    one_per_group_then_fill_to,
+    two_per_group,
+)
+```
+
+Add to `__all__`:
+
+```python
+"SamplingResult",
+"one_per_group",
+"one_per_group_then_fill_to",
+"two_per_group",
+```
 
 ```bash
-git add evaluation/characterbench/calibration tests/evaluation/characterbench/calibration/test_sampling.py
+git add evaluation/characterbench/calibration/__init__.py \
+  evaluation/characterbench/calibration/sampling.py \
+  tests/evaluation/characterbench/calibration/test_sampling.py
 git commit -m "feat(characterbench): add deterministic calibration sampling"
 ```
 
@@ -1256,83 +1523,286 @@ git commit -m "feat(characterbench): add deterministic calibration sampling"
 ### Task 5: 实现七个 selection group 与 Batch 1/2 内存构建
 
 **Files:**
-- Create: `evaluation/characterbench/calibration/builder.py`
+- Create: `evaluation/characterbench/calibration/build_calibration_set.py`
 - Modify: `evaluation/characterbench/calibration/__init__.py`
-- Create: `tests/evaluation/characterbench/calibration/test_builder.py`
+- Create: `tests/evaluation/characterbench/calibration/test_build_calibration_set.py`
 
 **Interfaces:**
+- Consumes: `prepare_risk_calibrated_candidates()`、`auto_mapped_audit_pool()`、Task 2 schema、Task 4 sampling。
 - Produces: `SelectionGroup`、`CalibrationCoreBuild`、`build_calibration_core(records)`、`assert_calibration_core_invariants(build)`。
 
-- [ ] **Step 1: 构造 synthetic context 并写红灯测试**
+- [ ] **Step 1: 写 synthetic context 和完整红灯测试**
 
-`test_builder.py` 使用 `MappingRunContext` 和 `monkeypatch`，不得依赖私有 `data/` 文件。synthetic context 必须至少包含：
-
-```text
-MR0 context_dependent 两条，其中一条 mapping_status=auto_mapped
-MR0 persona_resolution_pending 一条
-MR1 两种 relation
-MR2 两种 source_domain
-MR3 两种 subtype，每种至少两条
-MR4 两种 source_domain，合计十条且组大小不同
-MR5 auto_mapped 两种 relation
-```
-
-必须实现并通过以下断言：
+Create `tests/evaluation/characterbench/calibration/test_build_calibration_set.py`:
 
 ```python
-def test_build_creates_exactly_seven_groups_in_fixed_order(...):
+from dataclasses import replace
+
+import pytest
+
+from evaluation.characterbench.calibration.build_calibration_set import (
+    SELECTION_GROUP_ORDER,
+    CalibrationCoreBuild,
+    assert_calibration_core_invariants,
+    build_calibration_core,
+)
+from evaluation.characterbench.mapping.run_layer1 import MappingRunContext
+
+
+def synthetic_context(make_candidate, reverse=False):
+    candidates = [
+        make_candidate(
+            candidate_id="cand:mr0:context",
+            persona_id="persona_context",
+            mapping_risk_tier="MR0",
+            mapping_risk_flags=["context_dependent"],
+            context_dependent=True,
+            constraint_type_candidate="relationship",
+            subtype_candidate=None,
+            relation="parent",
+            status="current",
+            subject="甲",
+            value=None,
+        ),
+        make_candidate(
+            candidate_id="cand:mr0:persona",
+            persona_id="persona_collision",
+            mapping_risk_tier="MR0",
+            mapping_risk_flags=["persona_resolution_pending"],
+            persona_resolution_pending=True,
+        ),
+        make_candidate(
+            candidate_id="cand:mr1:parent",
+            persona_id="persona_mr1_a",
+            mapping_risk_tier="MR1",
+            constraint_type_candidate="relationship",
+            subtype_candidate=None,
+            relation="parent",
+            status="current",
+            subject="甲",
+            value=None,
+        ),
+        make_candidate(
+            candidate_id="cand:mr1:sibling",
+            persona_id="persona_mr1_b",
+            mapping_risk_tier="MR1",
+            constraint_type_candidate="relationship",
+            subtype_candidate=None,
+            relation="sibling",
+            status="current",
+            subject="乙",
+            value=None,
+        ),
+        make_candidate(candidate_id="cand:mr2:a", source_domain="domain_a", mapping_risk_tier="MR2", constraint_type_candidate="unknown", subtype_candidate=None, value=None),
+        make_candidate(candidate_id="cand:mr2:b", source_domain="domain_b", mapping_risk_tier="MR2", constraint_type_candidate="unknown", subtype_candidate=None, value=None),
+        make_candidate(candidate_id="cand:mr3:bg1", mapping_risk_tier="MR3", subtype_candidate="background"),
+        make_candidate(candidate_id="cand:mr3:bg2", mapping_risk_tier="MR3", subtype_candidate="background"),
+        make_candidate(candidate_id="cand:mr3:int1", mapping_risk_tier="MR3", subtype_candidate="interest"),
+        make_candidate(candidate_id="cand:mr3:int2", mapping_risk_tier="MR3", subtype_candidate="interest"),
+    ]
+    for index in range(1, 7):
+        candidates.append(make_candidate(
+            candidate_id=f"cand:mr4:a{index}",
+            persona_id=f"persona_mr4_a_{index}",
+            source_domain="domain_a",
+            mapping_risk_tier="MR4",
+            constraint_type_candidate="value_boundary",
+            subtype_candidate=None,
+            value=None,
+            topic="topic",
+            preferred_position="position",
+        ))
+    for index in range(1, 5):
+        candidates.append(make_candidate(
+            candidate_id=f"cand:mr4:b{index}",
+            persona_id=f"persona_mr4_b_{index}",
+            source_domain="domain_b",
+            mapping_risk_tier="MR4",
+            constraint_type_candidate="value_boundary",
+            subtype_candidate=None,
+            value=None,
+            topic="topic",
+            preferred_position="position",
+        ))
+    candidates.extend([
+        make_candidate(
+            candidate_id="cand:auto:parent",
+            persona_id="persona_auto_a",
+            mapping_risk_tier="MR5",
+            mapping_status="auto_mapped",
+            mapping_confidence=0.9,
+            constraint_type_candidate="relationship",
+            subtype_candidate=None,
+            relation="parent",
+            status="current",
+            subject="甲",
+            value=None,
+        ),
+        make_candidate(
+            candidate_id="cand:auto:sibling",
+            persona_id="persona_auto_b",
+            mapping_risk_tier="MR5",
+            mapping_status="auto_mapped",
+            mapping_confidence=0.9,
+            constraint_type_candidate="relationship",
+            subtype_candidate=None,
+            relation="sibling",
+            status="current",
+            subject="乙",
+            value=None,
+        ),
+        make_candidate(
+            candidate_id="cand:auto:mr0",
+            persona_id="persona_auto_mr0",
+            mapping_risk_tier="MR0",
+            mapping_status="auto_mapped",
+            mapping_confidence=0.9,
+            mapping_risk_flags=["context_dependent"],
+            context_dependent=True,
+            constraint_type_candidate="relationship",
+            subtype_candidate=None,
+            relation="friend",
+            status="current",
+            subject="丙",
+            value=None,
+        ),
+    ])
+    if reverse:
+        candidates.reverse()
+    grouped = {}
+    for candidate in candidates:
+        grouped.setdefault(candidate.persona_id, []).append(candidate)
+    return MappingRunContext(grouped, candidates, {}, {"persona_collision"})
+
+
+def patch_context(monkeypatch, context):
+    monkeypatch.setattr(
+        "evaluation.characterbench.calibration.build_calibration_set.prepare_risk_calibrated_candidates",
+        lambda records: context,
+    )
+
+
+def test_build_creates_exactly_seven_groups_in_fixed_order(make_candidate, monkeypatch):
+    patch_context(monkeypatch, synthetic_context(make_candidate))
+    build = build_calibration_core([])
+    assert isinstance(build, CalibrationCoreBuild)
     assert tuple(group.name for group in build.selection_groups) == SELECTION_GROUP_ORDER
 
 
-def test_mr0_is_fully_covered_once(...):
-    assert batch1_ids | batch2_core_ids == all_mr0_ids
-    assert not (batch1_ids & batch2_core_ids)
+def test_mr0_is_fully_covered_once(make_candidate, monkeypatch):
+    context = synthetic_context(make_candidate)
+    patch_context(monkeypatch, context)
+    build = build_calibration_core([])
+    all_mr0 = {c.mapping_candidate_id for c in context.all_candidates if c.mapping_risk_tier == "MR0"}
+    batch1 = set(build.group("batch1_context_dependent").candidate_ids)
+    batch2_core = set(build.group("batch2_persona_resolution_pending").candidate_ids)
+    assert batch1 | batch2_core == all_mr0
+    assert not (batch1 & batch2_core)
 
 
-def test_selection_rules_and_mr4_budget(...):
+def test_selection_rules_and_mr4_budget(make_candidate, monkeypatch):
+    patch_context(monkeypatch, synthetic_context(make_candidate))
+    build = build_calibration_core([])
     assert build.group("batch2_mr1").selected_count == 2
     assert build.group("batch2_mr2").selected_count == 2
     assert build.group("batch2_mr3").selected_count == 4
+    assert build.group("batch2_mr3").second_round_used is True
     assert build.group("batch2_mr4").selected_count == 10
+    assert build.group("batch2_mr4").second_round_used is True
     assert build.group("auto_control").selected_count == 2
 
 
-def test_auto_control_excludes_mr0_auto_candidate(...):
+def test_auto_control_excludes_mr0_auto_candidate(make_candidate, monkeypatch):
+    patch_context(monkeypatch, synthetic_context(make_candidate))
+    build = build_calibration_core([])
     assert set(build.group("auto_control").candidate_ids) == {
         "cand:auto:parent", "cand:auto:sibling"
     }
 
 
-def test_groups_are_pairwise_disjoint(...):
+def test_groups_are_pairwise_disjoint(make_candidate, monkeypatch):
+    patch_context(monkeypatch, synthetic_context(make_candidate))
+    build = build_calibration_core([])
     seen = set()
     for group in build.selection_groups:
         assert not (seen & set(group.candidate_ids))
         seen |= set(group.candidate_ids)
 
 
-def test_records_are_pending_and_order_is_deterministic(...):
-    assert all(r.annotation.decision.value == "pending" for r in build.all_records)
-    assert forward_ids == reversed_ids
+def test_records_are_pending_and_order_is_deterministic(make_candidate, monkeypatch):
+    patch_context(monkeypatch, synthetic_context(make_candidate, reverse=False))
+    forward = build_calibration_core([])
+    patch_context(monkeypatch, synthetic_context(make_candidate, reverse=True))
+    backward = build_calibration_core([])
+    assert all(r.annotation.decision.value == "pending" for r in forward.all_records)
+    assert [r.mapping_candidate_id for r in forward.all_records] == [
+        r.mapping_candidate_id for r in backward.all_records
+    ]
 
 
-def test_invariant_checker_rejects_cross_group_duplicate(...):
+def test_invariant_checker_rejects_cross_group_duplicate(make_candidate, monkeypatch):
+    patch_context(monkeypatch, synthetic_context(make_candidate))
+    build = build_calibration_core([])
+    first, second = build.selection_groups[:2]
+    corrupted = replace(
+        build,
+        selection_groups=(
+            first,
+            replace(second, candidates=second.candidates + (first.candidates[0],)),
+            *build.selection_groups[2:],
+        ),
+    )
     with pytest.raises(AssertionError, match="两两不重叠"):
         assert_calibration_core_invariants(corrupted)
 
 
-def test_production_builder_does_not_require_real_fixed_counts(...):
+def test_empty_optional_mr2_layer_produces_empty_group(make_candidate, monkeypatch):
+    context = synthetic_context(make_candidate)
+    context.all_candidates[:] = [c for c in context.all_candidates if c.mapping_risk_tier != "MR2"]
+    context.grouped_candidates.clear()
+    for candidate in context.all_candidates:
+        context.grouped_candidates.setdefault(candidate.persona_id, []).append(candidate)
+    patch_context(monkeypatch, context)
+    group = build_calibration_core([]).group("batch2_mr2")
+    assert (group.population_count, group.semantic_group_count, group.selected_count) == (0, 0, 0)
+
+
+def test_mr4_population_below_explicit_budget_is_error(make_candidate, monkeypatch):
+    context = synthetic_context(make_candidate)
+    mr4_seen = 0
+    kept = []
+    for candidate in context.all_candidates:
+        if candidate.mapping_risk_tier == "MR4":
+            mr4_seen += 1
+            if mr4_seen > 9:
+                continue
+        kept.append(candidate)
+    context.all_candidates[:] = kept
+    context.grouped_candidates.clear()
+    for candidate in kept:
+        context.grouped_candidates.setdefault(candidate.persona_id, []).append(candidate)
+    patch_context(monkeypatch, context)
+    with pytest.raises(ValueError, match="不能大于候选池"):
+        build_calibration_core([])
+
+
+def test_production_builder_does_not_require_real_fixed_counts(make_candidate, monkeypatch):
+    patch_context(monkeypatch, synthetic_context(make_candidate))
+    build = build_calibration_core([])
     assert len(build.all_records) != 149
 ```
 
 - [ ] **Step 2: 运行红灯**
 
 ```bash
-python -m pytest tests/evaluation/characterbench/calibration/test_builder.py -q
+python -m pytest tests/evaluation/characterbench/calibration/test_build_calibration_set.py -q
 ```
 
-Expected: `ModuleNotFoundError` for `calibration.builder`。
+Expected: `ModuleNotFoundError` for `calibration.build_calibration_set`。
 
-- [ ] **Step 3: 实现 `builder.py`**
+- [ ] **Step 3: 实现 `build_calibration_set.py`**
+
+Create `evaluation/characterbench/calibration/build_calibration_set.py`:
 
 ```python
 from __future__ import annotations
@@ -1545,17 +2015,31 @@ def assert_calibration_core_invariants(build: CalibrationCoreBuild) -> None:
         raise AssertionError("校准记录 candidate ID 不得重复")
 ```
 
-- [ ] **Step 4: 运行 builder 测试并验证空的可选层**
+- [ ] **Step 4: 精确更新 `__init__.py`**
 
-```bash
-python -m pytest tests/evaluation/characterbench/calibration/test_builder.py -q
+Add:
+
+```python
+from .build_calibration_set import (
+    SELECTION_GROUP_ORDER,
+    CalibrationCoreBuild,
+    SelectionGroup,
+    assert_calibration_core_invariants,
+    build_calibration_core,
+)
 ```
 
-增加一条测试：MR2 池为空时产生 `population_count=0 / semantic_group_count=0 / selected_count=0` 的空组，不报错。MR4 仍必须满足显式预算 10；MR4 不足时应报错。
+Add to `__all__`:
 
-- [ ] **Step 5: 导出接口、运行全套与边界门禁**
+```python
+"SELECTION_GROUP_ORDER",
+"CalibrationCoreBuild",
+"SelectionGroup",
+"assert_calibration_core_invariants",
+"build_calibration_core",
+```
 
-Update `calibration/__init__.py` to export five builder names.
+- [ ] **Step 5: 运行全套与边界门禁**
 
 ```bash
 python -m pytest tests/evaluation/characterbench/calibration/ -q
@@ -1581,7 +2065,9 @@ Expected: pytest 0 failed；compileall exit=0；输出 `PR2 file-output boundary
 - [ ] **Step 6: 提交**
 
 ```bash
-git add evaluation/characterbench/calibration tests/evaluation/characterbench/calibration/test_builder.py
+git add evaluation/characterbench/calibration/__init__.py \
+  evaluation/characterbench/calibration/build_calibration_set.py \
+  tests/evaluation/characterbench/calibration/test_build_calibration_set.py
 git commit -m "feat(characterbench): build in-memory A3-MC calibration groups"
 ```
 
@@ -1619,7 +2105,7 @@ evaluation/characterbench/calibration/__init__.py
 evaluation/characterbench/calibration/schema.py
 evaluation/characterbench/calibration/validation.py
 evaluation/characterbench/calibration/sampling.py
-evaluation/characterbench/calibration/builder.py
+evaluation/characterbench/calibration/build_calibration_set.py
 ```
 
 允许的其他路径只有：
@@ -1640,7 +2126,7 @@ docs/superpowers/plans/2026-07-26-a3-mc-pr2-calibration-core.md
 - [ ] duplicate occurrence ID 只在候选内判错；无全局唯一断言。
 - [ ] 无“第一条匹配”兜底。
 - [ ] `used_persona_ids` 在 `_first_round()` 内创建，每次抽样重置。
-- [ ] MR4 是唯一显式预算。
+- [ ] MR4 是唯一显式预算；空 MR4 池或不足 10 条必须报错。
 - [ ] 内部不变量使用原始 candidate ID。
 - [ ] 生产代码不含固定真实数据计数。
 - [ ] Tasks 2-5 的函数名与签名一致。
