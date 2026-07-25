@@ -121,6 +121,31 @@ def test_matches_rule_output_must_equal_semantic_comparison(make_candidate):
     assert any("matches_rule_output" in p for p in validate_calibration_record(replace(record, annotation=annotation)))
 
 
+def test_human_confirmed_accepts_legitimate_divergence(make_candidate):
+    # 与上面的 test_matches_rule_output_must_equal_semantic_comparison 是一对：
+    # 同一个候选/corrected组合（rule_output是parent，人工订正成sibling），
+    # 复用同一份已经证明"真实存在语义分歧"的fixture。上面那个测试断言
+    # matches=True时被拒绝；这个测试断言matches=False（如实记录分歧）时
+    # 必须放行——这是标注员记录"规则输出错了"这一最有价值场景的合法路径，
+    # 不能被误判成非法。
+    record = pending_record(
+        make_candidate,
+        constraint_type_candidate="relationship",
+        subtype_candidate=None,
+        relation="parent",
+        status="current",
+        subject="李红",
+        value=None,
+        raw_fact_text="妈妈是李红",
+        source_fact_text="妈妈是李红",
+    )
+    corrected = CorrectedConstraint("relationship", None, "sibling", "current", "李红", None, None, None)
+    annotation = completed_annotation(
+        record, AnnotationDecision.HUMAN_CONFIRMED, corrected=corrected, matches=False
+    )
+    assert validate_calibration_record(replace(record, annotation=annotation)) == []
+
+
 @pytest.mark.parametrize("decision", [AnnotationDecision.REJECTED, AnnotationDecision.UNSUPPORTED])
 def test_rejected_and_unsupported_require_review_fields(make_candidate, decision):
     record = pending_record(make_candidate)
@@ -139,6 +164,10 @@ def test_rejected_and_unsupported_fully_valid_record_is_valid(make_candidate, de
     # 验证了各种非法组合会被拒绝。
     record = pending_record(make_candidate)
     annotation = completed_annotation(record, decision, owner_role="other")
+    # 钉住合法的null组合，防止completed_annotation默认值被悄悄改动后，
+    # 这个测试还在断言[]却已经不是在验证同一件事。
+    assert annotation.corrected_constraint is None
+    assert annotation.matches_rule_output is None
     assert validate_calibration_record(replace(record, annotation=annotation)) == []
 
 
