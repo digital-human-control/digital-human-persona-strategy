@@ -18,9 +18,12 @@ from .sampling import (
 )
 from .schema import CalibrationRecord
 
-# 冻结的组顺序。它不是排版偏好：记录顺序、batch1/batch2 的切分、以及 PR3 要冻的
-# manifest 基线全都从这个元组派生，顺序一变产物就换了一份。新增分层只能追加，
-# 不能插队。
+# 冻结的组名单与顺序，用途是被 assert_calibration_core_invariants() 第一条逐字
+# 比对。注意它本身不派生任何东西：记录顺序来自 build_calibration_core() 里
+# groups 那个字面量元组，batch1/batch2 的切分来自 groups[0] 与 groups[1:]。
+# 所以"新增分层只往这里追加一个组名"不会多出一个组，只会让第一条不变量当场
+# 报错——两处必须一起改，而这正是把名单冻在这里的意义：顺序一变，标注人拿到的
+# 批次文件和 PR3 要冻的基线就换了一份，冻结名单负责让这件事必须是显式的。
 SELECTION_GROUP_ORDER = (
     "batch1_context_dependent",
     "batch2_persona_resolution_pending",
@@ -33,7 +36,10 @@ SELECTION_GROUP_ORDER = (
 
 # 抽样理由按组名集中定义，而不是在建记录处就地写字符串：它会被逐条写进每条
 # 校准记录，标注人只看单条记录时要能自己判断"这条为什么在这批里"。集中定义
-# 保证同组记录的理由必然一致，也保证七条理由互不相同。
+# 只保证同组记录的理由必然一致——dict 保证的是键互不相同，七条理由**文本**
+# 互不相同没有任何语法层面的保证，那件事只能由测试钉。理由文本本身也是合同的
+# 一部分（PR3 会把它冻进 manifest 基线），所以测试里另抄了一份字面量对照，
+# 从这里 import 过去比只能证明接线没断，证明不了内容没写错。
 _SAMPLING_REASONS = {
     "batch1_context_dependent": "context_dependent 全覆盖",
     "batch2_persona_resolution_pending": "persona_resolution_pending 剩余全覆盖",
@@ -87,6 +93,11 @@ class CalibrationCoreBuild:
         matches = [g for g in self.selection_groups if g.name == name]
         # 不用 next() 取第一个匹配：重名组是构建缺陷，静默返回第一个会让后续
         # 断言在一份"看起来正常"的分组上通过，而另一个同名组从此不受任何检查。
+        # 走 build_calibration_core() 的公开路径永远到不了这条 raise——第一条
+        # 不变量已经强制七个组名逐字等于 SELECTION_GROUP_ORDER，必然互不相同。
+        # 保留它是因为 group() 是 PR3 消费方的公开入口，那边会拿手工拼出来的
+        # CalibrationCoreBuild 来查组，没有任何不变量先跑过。既然公开路径不可达，
+        # 钉它就只能直接构造重名 build，见 test_group_lookup_rejects_duplicate_group_names。
         if len(matches) != 1:
             raise KeyError(f"selection group 不唯一或不存在: {name}")
         return matches[0]
@@ -118,6 +129,26 @@ def _sampled_group(
         name, batch, diversity_key, target_rule, len(population),
         result.semantic_group_count, result.selected, result.second_round_used,
     )
+
+
+def _auto_control_pool(
+    candidates: list[MappingCandidate], excluded_ids: set[str]
+) -> list[MappingCandidate]:
+    # auto pool 必须由上游的审计池 helper 推导，不能按风险等级反推：上游
+    # docstring 写明审计池刻意与风险等级正交——auto_mapped 且归属未解决的候选
+    # 会落进 MR0，但它依然是 auto_mapped，依然必须有审计记录。
+    # 排除 MR0 是因为那部分已经被两个全覆盖组拿走了：auto_control 是"规则判对了
+    # 吗"的对照组，重复收录既浪费人工工时，又直接违反七组两两不相交。
+    # 这段推导单独抽成模块级 helper，而不是留在 builder 里：按当前上游口径
+    # "审计池 - MR0"与"最低风险等级集合"在任何自洽输入上都恒等，改按等级筛在
+    # builder 层面完全测不出来。唯一能把两种写法分开的输入是一条"auto_mapped、
+    # 既不在最低等级也不在 MR0"的候选，而它一旦放进 builder 的合成夹具，就会
+    # 同时落进自己的等级组和 auto_control，撞上七组两两不相交。抽出来直接单测
+    # 才有地方喂这条候选，见 test_auto_control_pool_keeps_auto_mapped_off_tier_candidates。
+    return [
+        c for c in auto_mapped_audit_pool(candidates)
+        if c.mapping_candidate_id not in excluded_ids
+    ]
 
 
 def _records_for_group(group: SelectionGroup) -> tuple[CalibrationRecord, ...]:
@@ -158,15 +189,10 @@ def build_calibration_core(records: list[dict[str, Any]]) -> CalibrationCoreBuil
     mr2_pool = [c for c in candidates if c.mapping_risk_tier == "MR2"]
     mr3_pool = [c for c in candidates if c.mapping_risk_tier == "MR3"]
     mr4_pool = [c for c in candidates if c.mapping_risk_tier == "MR4"]
-    # auto pool 必须由上游的审计池 helper 推导，不能按风险等级反推：上游
-    # docstring 写明审计池刻意与风险等级正交——auto_mapped 且归属未解决的候选
-    # 会落进 MR0，但它依然是 auto_mapped，依然必须有审计记录。
-    # 排除 MR0 是因为那部分已经被上面两个全覆盖组拿走了：auto_control 是"规则
-    # 判对了吗"的对照组，重复收录既浪费人工工时，又直接违反七组两两不相交。
-    auto_pool = [
-        c for c in auto_mapped_audit_pool(candidates)
-        if c.mapping_candidate_id not in all_mr0_ids
-    ]
+    # 推导规则与"为什么必须走 helper 而不是按风险等级反推"写在 _auto_control_pool()
+    # 里。这里传的必须是完整的 candidates，不是上面任何一个已经按等级筛过的池子：
+    # 审计池与风险等级正交，喂预筛过的列表会让审计范围静默缩水。
+    auto_pool = _auto_control_pool(candidates, all_mr0_ids)
 
     groups = (
         _full_group("batch1_context_dependent", "batch1", "all", batch1_pool),
@@ -245,13 +271,23 @@ def assert_calibration_core_invariants(build: CalibrationCoreBuild) -> None:
             raise AssertionError(
                 f"全部 selection group 必须两两不重叠: {first.name}/{second.name}/{sorted(overlap)}"
             )
-    # 用完整审计池重算一遍再比对，而不是信任 builder 算好的池子：这一条要抓的
-    # 恰恰是"auto pool 不是从审计池推导出来的"，拿 builder 自己的中间结果当
-    # 基准等于让被测代码给自己作证。
+    # 用完整审计池重算一遍再比对，而不是信任 builder 算好的池子：拿 builder
+    # 自己的中间结果当基准等于让被测代码给自己作证。
+    # 下面两条分工不同，缺一不可。子集式只能拒绝"选进了池子外的候选"这一种形态
+    # （超集），选少了它看不见，auto_control 整组为空时更是恒真——空集是任何集合
+    # 的子集。而"auto pool 推导错了"实际产出的几乎全是子集：漏筛一类候选、把
+    # 预筛过的列表喂给审计 helper，结果都是少而不是多。
+    # 所以再钉一条候选池基数：population_count 记的是抽样前的池子大小，只要喂给
+    # 审计 helper 的不是完整的 ctx.all_candidates，基数就当场对不上；空池的平凡
+    # 通过也被这条一并堵住。
     audit_ids = {c.mapping_candidate_id for c in auto_mapped_audit_pool(candidates)}
-    auto_ids = set(build.group("auto_control").candidate_ids)
-    if not auto_ids <= audit_ids - all_mr0_ids:
+    auto_control = build.group("auto_control")
+    auto_ids = set(auto_control.candidate_ids)
+    expected_pool = audit_ids - all_mr0_ids
+    if not auto_ids <= expected_pool:
         raise AssertionError("auto_control 必须来自完整 audit pool 并排除 MR0")
+    if auto_control.population_count != len(expected_pool):
+        raise AssertionError("auto_control 的候选池必须等于完整 audit pool 减去 MR0")
     # 比的是有序列表而不是集合：标注人按批次文件顺序作业，顺序漂移会让 PR3 的
     # 字节级基线每次重跑都不同，而集合相等看不出顺序。
     record_ids = [r.mapping_candidate_id for r in build.all_records]
