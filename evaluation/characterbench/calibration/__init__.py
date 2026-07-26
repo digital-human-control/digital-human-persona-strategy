@@ -15,6 +15,12 @@ from .validation import (
     require_valid_calibration_record,
     validate_calibration_record,
 )
+from .sampling import (
+    SamplingResult,
+    one_per_group,
+    one_per_group_then_fill_to,
+    two_per_group,
+)
 
 __all__ = [
     "AnnotationDecision",
@@ -28,4 +34,8 @@ __all__ = [
     "CalibrationValidationError",
     "require_valid_calibration_record",
     "validate_calibration_record",
+    "SamplingResult",
+    "one_per_group",
+    "one_per_group_then_fill_to",
+    "two_per_group",
 ]
