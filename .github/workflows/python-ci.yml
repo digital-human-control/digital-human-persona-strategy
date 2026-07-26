@@ -1,0 +1,62 @@
+name: Python CI
+
+# 刻意不按 base 分支过滤。
+#
+# 仓库现有的 pr-path-check 与 auto-reviewer 都写了
+#   on.pull_request.branches: [dev-persona, dev-dialogue, dev-llm]
+# 这对它们各自的用途是合理的，但对测试来说是致命的：#24 采用 stacked PR，
+# PR1 的 base 是上一层 feature 分支、PR2 的 base 又是 PR1 的分支，
+# 于是整条链上除了最底层那个 PR 之外，一个 check 都不触发。
+# 结果是「0 个 check」被误读成「检查通过」，而实际上根本没跑过。
+#
+# 因此这里对全部 pull_request 生效，让每一层 stacked PR 都能在自己的
+# 隔离 diff 上跑一次真实的 Linux Python 测试，而不是靠临时改 base 拼出
+# 一条整栈 diff 来换绿灯。
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一个 PR 连续 push 时取消上一次未完成的运行，避免排队堆积。
+concurrency:
+  group: python-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: compileall + pytest (Ubuntu)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          # 与本地开发环境保持同一个次版本；跨次版本的行为差异
+          # 正是这条 CI 要暴露的东西之一。
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Show environment
+        run: |
+          python --version
+          python -m pytest --version
+
+      - name: Compile all sources
+        run: python -m compileall -q .
+
+      # -ra 把 skip 的原因打进摘要。CI 上必然有一条 skip：A1.5 清洗回归要读
+      # data/ 下的 CharacterBench 原始数据，而那份数据没有再分发许可、不进仓库。
+      # 不加 -ra 的话，「跳过了什么、为什么」在 CI 输出里是看不见的。
+      - name: Run tests
+        run: python -m pytest tests/ persona_schema/ -q -ra
