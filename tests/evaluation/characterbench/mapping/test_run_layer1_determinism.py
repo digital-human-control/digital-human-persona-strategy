@@ -202,20 +202,14 @@ def test_nonempty_mapping_risk_flags_round_trip_as_json(tmp_path):
     修复前真实 CSV 里已经存在解析不回来的单元格。"""
     import csv as csv_module
 
-    # 专门构造能产出非空 flags 的数据集，不复用 _build_dataset()——实测它一条
-    # 非空 flags 都产不出来（重名角色那对的简介重合度还不够触发同名冲突），
-    # 拿它测这条会静默空转。两种 flag 各覆盖一条：
-    #   - 代词开头的分句 -> context_dependent
-    #   - 同名且简介差异足够大 -> persona_resolution_pending
-    records = [
-        _fake_full_record("代词角色", "uid_ctx", ["他的妈妈是李红,她的朋友是王五"]),
-        _fake_full_record("重名甲", "uid_dup1", ["背景A"], profile_text="完全不同的简介甲内容"),
-        _fake_full_record("重名甲", "uid_dup2", ["背景B"], profile_text="另一段毫不相干的文字乙丙丁"),
-    ]
-
+    # 复用 _both_risk_flags_dataset()，不用 _build_dataset()——后者实测一条非空
+    # flags 都产不出来（那两条"重名角色"的简介 bigram 重合度 0.375，高于 0.3 的
+    # 判定线，根本不触发同名冲突），拿它测这条会静默空转。
     output_dir = tmp_path / "output"
     dataset_input = tmp_path / "in.json"
-    dataset_input.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+    dataset_input.write_text(
+        json.dumps(_both_risk_flags_dataset(), ensure_ascii=False), encoding="utf-8"
+    )
     run(dataset_input, output_dir)
 
     with (output_dir / "layer1_candidates.csv").open(encoding="utf-8") as f:
