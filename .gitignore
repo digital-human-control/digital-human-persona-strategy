@@ -2,5 +2,10 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+# pytest 的 --basetemp 目标。项目在 Windows 的 OneDrive 中文路径下运行时，
+# pytest 默认 tmp 目录会触发 [WinError 5]，因此每次调用都带
+# --basetemp=.pytest_tmp，这个目录必然产生却一直是 untracked，
+# 此前只靠逐文件 git add 才没被误提交。
+.pytest_tmp/
 /layer1_output/
 /data/
