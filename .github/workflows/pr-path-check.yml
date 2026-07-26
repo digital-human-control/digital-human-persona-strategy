@@ -68,6 +68,7 @@ jobs:
               'pipeline.py',
               'requirements.txt',
               '.gitignore',
+              '.gitattributes',
               'LICENSE',
             ]);
 
