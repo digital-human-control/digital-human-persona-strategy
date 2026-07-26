@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from evaluation.characterbench.mapping.layer1_mapper import MappingCandidate
+from evaluation.characterbench.mapping.run_layer1 import (
+    MappingRunContext,
+    auto_mapped_audit_pool,
+    prepare_risk_calibrated_candidates,
+)
+from .sampling import (
+    SamplingResult,
+    one_per_group,
+    one_per_group_then_fill_to,
+    two_per_group,
+)
+from .schema import CalibrationRecord
+
+# 冻结的组顺序。它不是排版偏好：记录顺序、batch1/batch2 的切分、以及 PR3 要冻的
+# manifest 基线全都从这个元组派生，顺序一变产物就换了一份。新增分层只能追加，
+# 不能插队。
+SELECTION_GROUP_ORDER = (
+    "batch1_context_dependent",
+    "batch2_persona_resolution_pending",
+    "batch2_mr1",
+    "batch2_mr2",
+    "batch2_mr3",
+    "batch2_mr4",
+    "auto_control",
+)
+
+# 抽样理由按组名集中定义，而不是在建记录处就地写字符串：它会被逐条写进每条
+# 校准记录，标注人只看单条记录时要能自己判断"这条为什么在这批里"。集中定义
+# 保证同组记录的理由必然一致，也保证七条理由互不相同。
+_SAMPLING_REASONS = {
+    "batch1_context_dependent": "context_dependent 全覆盖",
+    "batch2_persona_resolution_pending": "persona_resolution_pending 剩余全覆盖",
+    "batch2_mr1": "MR1 relation one_per_group",
+    "batch2_mr2": "MR2 source_domain one_per_group",
+    "batch2_mr3": "MR3 subtype_candidate two_per_group",
+    "batch2_mr4": "MR4 source_domain one_per_group_then_fill_to(10)",
+    "auto_control": "auto_mapped relation one_per_group",
+}
+
+
+@dataclass(frozen=True)
+class SelectionGroup:
+    # diversity_key 和 semantic_group_count 对全覆盖组是 None 而不是 0 或 ""：
+    # 全覆盖组根本没有"多样性键"这个概念，用 0 表达会和"确实按某个键分了组、
+    # 但一个组都没有"（空 MR2 层）混成同一个值，而这两件事在 manifest 里必须
+    # 分得开。
+    name: str
+    batch: str
+    diversity_key: Optional[str]
+    target_rule: str
+    population_count: int
+    semantic_group_count: Optional[int]
+    candidates: tuple[MappingCandidate, ...]
+    second_round_used: bool
+
+    @property
+    def candidate_ids(self) -> tuple[str, ...]:
+        return tuple(c.mapping_candidate_id for c in self.candidates)
+
+    @property
+    def selected_count(self) -> int:
+        return len(self.candidates)
+
+    @property
+    def selected_unique_persona_count(self) -> int:
+        return len({c.persona_id for c in self.candidates})
+
+
+@dataclass(frozen=True)
+class CalibrationCoreBuild:
+    # 保留 context 而不是只留下选出来的候选：不变量检查要拿"全部候选"当基准
+    # 反过来验证分组（比如"两个 MR0 组必须覆盖全部 MR0"），只看被选中的部分
+    # 永远证明不了"没漏"。
+    context: MappingRunContext
+    selection_groups: tuple[SelectionGroup, ...]
+    batch1_records: tuple[CalibrationRecord, ...]
+    batch2_records: tuple[CalibrationRecord, ...]
+
+    def group(self, name: str) -> SelectionGroup:
+        matches = [g for g in self.selection_groups if g.name == name]
+        # 不用 next() 取第一个匹配：重名组是构建缺陷，静默返回第一个会让后续
+        # 断言在一份"看起来正常"的分组上通过，而另一个同名组从此不受任何检查。
+        if len(matches) != 1:
+            raise KeyError(f"selection group 不唯一或不存在: {name}")
+        return matches[0]
+
+    @property
+    def all_records(self) -> tuple[CalibrationRecord, ...]:
+        return self.batch1_records + self.batch2_records
+
+
+def _full_group(name: str, batch: str, target_rule: str, candidates: list[MappingCandidate]) -> SelectionGroup:
+    # 全覆盖组也要排序：候选来自 context.all_candidates 的枚举顺序，而那个顺序
+    # 取决于输入记录顺序。不排序的话同一批数据换个读取顺序就会产出另一份批次
+    # 文件，PR3 的字节级基线永远对不上。
+    ordered = tuple(sorted(candidates, key=lambda c: c.mapping_candidate_id))
+    return SelectionGroup(name, batch, None, target_rule, len(candidates), None, ordered, False)
+
+
+def _sampled_group(
+    name: str,
+    batch: str,
+    diversity_key: str,
+    target_rule: str,
+    population: list[MappingCandidate],
+    result: SamplingResult,
+) -> SelectionGroup:
+    # population_count 记的是抽样前的池子大小，不是 len(result.selected)：
+    # "从多少条里选了多少条"是校准集覆盖率的分母，抽完就再也算不回来了。
+    return SelectionGroup(
+        name, batch, diversity_key, target_rule, len(population),
+        result.semantic_group_count, result.selected, result.second_round_used,
+    )
+
+
+def _records_for_group(group: SelectionGroup) -> tuple[CalibrationRecord, ...]:
+    # 严格按 group.candidates 的顺序建记录，且 batch/理由都从组上取：记录顺序
+    # 与分组顺序一致是被不变量钉住的合同，在这里另起一套排序会当场违约。
+    return tuple(
+        CalibrationRecord.pending_from_candidate(
+            candidate,
+            batch=group.batch,
+            sampling_reason=_SAMPLING_REASONS[group.name],
+        )
+        for candidate in group.candidates
+    )
+
+
+def build_calibration_core(records: list[dict[str, Any]]) -> CalibrationCoreBuild:
+    # 只调一次共享链，之后全程复用同一批候选对象。再调一次会得到一批全新的
+    # 候选对象，两批混用时所有基于 ID 的断言依然全绿，但记录和分组指向的却是
+    # 两套对象。
+    context = prepare_risk_calibrated_candidates(records)
+    # 复制成本地 list：上游 docstring 写明 grouped_candidates 与 all_candidates
+    # 存的是同一批对象不是拷贝，一个 context 只应喂给一个消费方。builder 对
+    # 调用方的 context 严格只读，下面所有分组都建在新列表上。
+    candidates = list(context.all_candidates)
+    all_mr0_ids = {
+        c.mapping_candidate_id for c in candidates if c.mapping_risk_tier == "MR0"
+    }
+    # 两个 MR0 组按 flag 划分而不是各自独立筛：batch1 拿走全部 context_dependent，
+    # batch2 core 只拿"剩下的 pending"。两个 flag 会同时出现在同一条候选上，
+    # 各自独立筛会让这类候选被排两次人工工时；而少了 `not context_dependent`
+    # 这半个条件，"两组不得重叠"当场违约。
+    batch1_pool = [c for c in candidates if c.context_dependent]
+    batch2_mr0_pool = [
+        c for c in candidates
+        if c.persona_resolution_pending and not c.context_dependent
+    ]
+    mr1_pool = [c for c in candidates if c.mapping_risk_tier == "MR1"]
+    mr2_pool = [c for c in candidates if c.mapping_risk_tier == "MR2"]
+    mr3_pool = [c for c in candidates if c.mapping_risk_tier == "MR3"]
+    mr4_pool = [c for c in candidates if c.mapping_risk_tier == "MR4"]
+    # auto pool 必须由上游的审计池 helper 推导，不能按风险等级反推：上游
+    # docstring 写明审计池刻意与风险等级正交——auto_mapped 且归属未解决的候选
+    # 会落进 MR0，但它依然是 auto_mapped，依然必须有审计记录。
+    # 排除 MR0 是因为那部分已经被上面两个全覆盖组拿走了：auto_control 是"规则
+    # 判对了吗"的对照组，重复收录既浪费人工工时，又直接违反七组两两不相交。
+    auto_pool = [
+        c for c in auto_mapped_audit_pool(candidates)
+        if c.mapping_candidate_id not in all_mr0_ids
+    ]
+
+    groups = (
+        _full_group("batch1_context_dependent", "batch1", "all", batch1_pool),
+        _full_group(
+            "batch2_persona_resolution_pending",
+            "batch2",
+            "all_remaining_mr0",
+            batch2_mr0_pool,
+        ),
+        _sampled_group(
+            "batch2_mr1", "batch2", "relation", "one_per_group", mr1_pool,
+            one_per_group(mr1_pool, group_key=lambda c: c.relation),
+        ),
+        _sampled_group(
+            "batch2_mr2", "batch2", "source_domain", "one_per_group", mr2_pool,
+            one_per_group(mr2_pool, group_key=lambda c: c.source_domain),
+        ),
+        _sampled_group(
+            "batch2_mr3", "batch2", "subtype_candidate", "two_per_group", mr3_pool,
+            two_per_group(mr3_pool, group_key=lambda c: c.subtype_candidate),
+        ),
+        # MR4 是七组里唯一的显式预算。池子不足 10 条时抽样器直接报错而不是有
+        # 多少给多少——这一层的价值就在于"固定 10 条"这个可比的基数，静默缩水
+        # 会让 PR3 的基线看起来正常却少了对照量。
+        _sampled_group(
+            "batch2_mr4", "batch2", "source_domain",
+            "one_per_group_then_fill_to(10)", mr4_pool,
+            one_per_group_then_fill_to(
+                mr4_pool, group_key=lambda c: c.source_domain, target_total=10
+            ),
+        ),
+        _sampled_group(
+            "auto_control", "batch2", "relation", "one_per_group", auto_pool,
+            one_per_group(auto_pool, group_key=lambda c: c.relation),
+        ),
+    )
+    build = CalibrationCoreBuild(
+        context,
+        groups,
+        _records_for_group(groups[0]),
+        tuple(record for group in groups[1:] for record in _records_for_group(group)),
+    )
+    # 构建完立刻自检，而不是把检查留给调用方：分组规则一处写错产出的仍是一份
+    # 结构完好、能正常序列化的校准集，错误只会在人工标注做完之后才暴露出来。
+    assert_calibration_core_invariants(build)
+    return build
+
+
+def assert_calibration_core_invariants(build: CalibrationCoreBuild) -> None:
+    # 这些检查按顺序执行，且刻意各自独立而不是合成一个大表达式：诊断消息要能
+    # 直接指出是哪一条合同被违反，而不是只说"分组不对"。
+    if tuple(g.name for g in build.selection_groups) != SELECTION_GROUP_ORDER:
+        raise AssertionError("selection group 顺序或集合不符合冻结合同")
+    # 基准取自 context 里的全部候选，不是取自被选中的候选：只看选中的部分
+    # 永远证明不了"没漏"。
+    candidates = build.context.all_candidates
+    all_mr0_ids = {c.mapping_candidate_id for c in candidates if c.mapping_risk_tier == "MR0"}
+    context_ids = {c.mapping_candidate_id for c in candidates if c.context_dependent}
+    pending_ids = {c.mapping_candidate_id for c in candidates if c.persona_resolution_pending}
+    batch1_ids = set(build.group("batch1_context_dependent").candidate_ids)
+    batch2_core_ids = set(build.group("batch2_persona_resolution_pending").candidate_ids)
+    if batch1_ids != context_ids:
+        raise AssertionError("batch1 必须等于全部 context_dependent")
+    if batch1_ids | batch2_core_ids != all_mr0_ids:
+        raise AssertionError("两个 MR0 组必须覆盖全部 MR0")
+    if batch1_ids & batch2_core_ids:
+        raise AssertionError("两个 MR0 组不得重叠")
+    # 前三条已经能推出 batch2 core == 全部 MR0 - context_dependent，在当前上游
+    # 口径下这一条看似冗余。它防的是上游口径漂移：哪天定级规则变成"归属未解决
+    # 不再一定落 MR0"，前三条会全部通过，只有这一条会报警。
+    if batch2_core_ids != pending_ids - context_ids:
+        raise AssertionError("Batch 2 core 必须等于 pending - context")
+    for first, second in itertools.combinations(build.selection_groups, 2):
+        overlap = set(first.candidate_ids) & set(second.candidate_ids)
+        if overlap:
+            raise AssertionError(
+                f"全部 selection group 必须两两不重叠: {first.name}/{second.name}/{sorted(overlap)}"
+            )
+    # 用完整审计池重算一遍再比对，而不是信任 builder 算好的池子：这一条要抓的
+    # 恰恰是"auto pool 不是从审计池推导出来的"，拿 builder 自己的中间结果当
+    # 基准等于让被测代码给自己作证。
+    audit_ids = {c.mapping_candidate_id for c in auto_mapped_audit_pool(candidates)}
+    auto_ids = set(build.group("auto_control").candidate_ids)
+    if not auto_ids <= audit_ids - all_mr0_ids:
+        raise AssertionError("auto_control 必须来自完整 audit pool 并排除 MR0")
+    # 比的是有序列表而不是集合：标注人按批次文件顺序作业，顺序漂移会让 PR3 的
+    # 字节级基线每次重跑都不同，而集合相等看不出顺序。
+    record_ids = [r.mapping_candidate_id for r in build.all_records]
+    group_ids = [cid for group in build.selection_groups for cid in group.candidate_ids]
+    if record_ids != group_ids:
+        raise AssertionError("记录顺序必须与 selection group 顺序一致")
+    # 上面的两两不重叠只比较组间交集，组内重复它看不见——而组内重复同样会让
+    # 同一条候选被标注两次，且两次结论可能相互矛盾。
+    if len(record_ids) != len(set(record_ids)):
+        raise AssertionError("校准记录 candidate ID 不得重复")
