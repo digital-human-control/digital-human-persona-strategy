@@ -791,6 +791,14 @@ PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游�
 
 - CharacterBench 候选集对任何拿到原始数据的人都是可枚举的。公开一组 candidate ID，等于公开「这些具体条目被选进了人工校准集」——**成员关系本身就是要保护的信息**，而不只是原文。
 - 换成逐 candidate 哈希没有任何改善：持有完整候选集的人可以对每个 ID 逐一求哈希再做匹配，防护强度为零。
+- **candidate ID 本身就含角色名明文。** `_slugify_persona_id()` 只做去空白和非字词字符替换，中日韩字符在白名单内，角色名逐字保留在 `persona_id` 里，而 `mapping_candidate_id` 是 `cand:{persona_id}:{digest}`：
+
+  ```text
+  cand:persona_EXAMPLE_aaaaaa:0000000000000000
+  cand:persona_SAMPLE_bbbbbb:1111111111111111
+  ```
+
+  因此公开这批 candidate ID **等于公开 CharacterBench 的角色名单**，与 5.2 的许可判断直接冲突。这一条不需要「对方持有原始数据」这个前提，前两条需要——所以它是三条里门槛最低、最先生效的。也不能靠改 ID 方案绕开：那会让 34 条冻结审计记录和整个 v4.15 基线失效，是明确的非目标。
 
 **聚合摘要**则不同：它是对整组 ID 集合的一次哈希，要匹配就必须先猜中完整子集，组合空间上不可行；而持有私有批次的人可以直接重算并比对，完整性验证能力不受影响。
 

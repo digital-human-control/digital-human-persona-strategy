@@ -1,5 +1,4 @@
 import ast
-import copy
 import dataclasses
 import inspect
 from dataclasses import replace
@@ -13,6 +12,8 @@ from evaluation.characterbench.calibration.build_calibration_set import (
     assert_calibration_core_invariants,
     build_calibration_core,
 )
+from evaluation.characterbench.calibration.sampling import SamplingResult
+from evaluation.characterbench.calibration.validation import validate_calibration_record
 from evaluation.characterbench.mapping.run_layer1 import (
     MappingRunContext,
     auto_mapped_audit_pool,
@@ -681,6 +682,45 @@ def test_batch1_and_batch2_record_streams_carry_their_own_batch_label(make_candi
     assert all(record.batch == "batch2" for record in build.batch2_records)
 
 
+def test_every_built_record_passes_the_validator(make_candidate, monkeypatch):
+    # schema → validation → sampling → build 这条链原本断成两半：
+    # validate_calibration_record() 没有任何生产消费方，也从没有测试把 builder
+    # 真正产出的记录喂进去过。校验器验的是"人工标注做完之后这条记录合不合法"，
+    # 而 builder 产出的是这条链的起点——起点就不合法的话，标注人拿到的模板本身
+    # 是坏的，而这件事要到标注做完、PR3 回读时才会暴露。
+    build = legit_build(make_candidate, monkeypatch)
+    # 非空守卫：records 为空时下面的 all() 恒真，什么都没验证。
+    assert build.all_records
+    assert all(validate_calibration_record(record) == [] for record in build.all_records)
+
+
+def test_two_unique_persona_count_implementations_agree(make_candidate, monkeypatch):
+    # selected_unique_persona_count 有两份实现：SamplingResult 从 selected 算，
+    # SelectionGroup 从 candidates 算，来源不同、写法各自独立，而 SamplingResult
+    # 那一份在生产代码里没有任何消费方。两份都要留着（全覆盖组根本没有
+    # SamplingResult），但它们必须始终给出同一个数——PR3 会把这个数冻进 manifest，
+    # 两份实现漂移就意味着同一个字段有两个都"看起来对"的候选值。
+    build = legit_build(make_candidate, monkeypatch)
+    checked = 0
+    for group in build.selection_groups:
+        if group.semantic_group_count is None:
+            # 全覆盖组不经过抽样器，没有对应的 SamplingResult 可比。
+            continue
+        mirror = SamplingResult(
+            group.candidates, group.semantic_group_count, group.second_round_used
+        )
+        assert mirror.selected_unique_persona_count == group.selected_unique_persona_count, group.name
+        checked += 1
+    # 非空守卫，外加一条更强的：至少有一个组的 unique persona 数**小于**选中条数。
+    # 七组里若全都恰好相等，把任何一份实现写成 len(selected) 都和正确实现无法区分。
+    assert checked == 5
+    assert any(
+        group.selected_unique_persona_count < group.selected_count
+        for group in build.selection_groups
+        if group.semantic_group_count is not None
+    )
+
+
 # ---- Addition D：调用链的动态与静态双重钉子 ----------------------------------
 
 
@@ -832,20 +872,7 @@ def test_auto_control_is_within_audit_pool_minus_all_mr0(make_candidate, monkeyp
 # ---- Addition F：builder 对调用方的 context 只读 ------------------------------
 
 
-def _snapshot_fields(candidates):
-    # 必须深拷贝，理由与 test_sampling.py 的同名 helper 一致：getattr() 对
-    # list 字段拿到的是同一个对象引用，浅快照下 before 里的 list 和 after 里的
-    # list 是同一个，就地 append/clear 之后两边一起变，before == after 恒成立。
-    return [
-        {
-            field.name: copy.deepcopy(getattr(candidate, field.name))
-            for field in dataclasses.fields(candidate)
-        }
-        for candidate in candidates
-    ]
-
-
-def test_builder_does_not_mutate_the_caller_context(make_candidate, monkeypatch):
+def test_builder_does_not_mutate_the_caller_context(make_candidate, monkeypatch, snapshot_fields):
     # MappingRunContext 的 docstring 明确写着 grouped_candidates 与 all_candidates
     # 存的是**同一批对象不是拷贝**，run() 会原地标记、原地排序，因此"一个 context
     # 只应该喂给一个消费方"。builder 必须严格只读，否则同一个 context 再喂给
@@ -853,54 +880,21 @@ def test_builder_does_not_mutate_the_caller_context(make_candidate, monkeypatch)
     context = synthetic_context(make_candidate)
     patch_context(monkeypatch, context)
     ids_before = [id(c) for c in context.all_candidates]
-    fields_before = _snapshot_fields(context.all_candidates)
+    fields_before = snapshot_fields(context.all_candidates)
     grouped_before = {pid: len(cs) for pid, cs in context.grouped_candidates.items()}
 
     build_calibration_core([])
 
     # id() 序列而不是集合：重排和增删都要抓，只比集合会放过就地 sort()。
     assert [id(c) for c in context.all_candidates] == ids_before
-    assert _snapshot_fields(context.all_candidates) == fields_before
+    assert snapshot_fields(context.all_candidates) == fields_before
     assert {pid: len(cs) for pid, cs in context.grouped_candidates.items()} == grouped_before
 
 
-# ---- Addition G：无写盘边界（接口级，AST 黑名单之外的第二层） -----------------
-
-_FORBIDDEN_IMPORT_ROOTS = {"pathlib", "os", "shutil", "tempfile"}
-# writelines / makedirs 与 Step 5 AST 黑名单里的 write* 同源：黑名单挡的是
-# "常见写法"，这一层挡的是"换个方法名绕过"，所以同一族的别名要补齐。
-_FORBIDDEN_CALL_NAMES = {
-    "open", "write", "writelines", "write_text", "write_bytes",
-    "touch", "mkdir", "makedirs",
-}
-_FORBIDDEN_PARAM_TOKENS = ("path", "dir", "file", "out")
-
-
-def test_builder_module_declares_no_filesystem_capability():
-    # PR2 不产出任何文件——批次文件、manifest、字节级产物全部属于 PR3。
-    # Step 5 的 AST 黑名单负责抓常见写盘写法，这条接口级检查负责防止换一种写法
-    # 绕过：没有文件系统模块、没有写入调用、公开入口不接收输出路径参数，
-    # 三条同时成立时，"这个模块能写盘"就不再有可用的入口。
-    tree = ast.parse(inspect.getsource(build_module))
-    imported_roots = set()
-    called_names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported_roots.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.module:
-                imported_roots.add(node.module.split(".")[0])
-        elif isinstance(node, ast.Call):
-            func = node.func
-            if isinstance(func, ast.Attribute):
-                called_names.add(func.attr)
-            elif isinstance(func, ast.Name):
-                called_names.add(func.id)
-    assert not (imported_roots & _FORBIDDEN_IMPORT_ROOTS)
-    assert not (called_names & _FORBIDDEN_CALL_NAMES)
-
-    for function in (build_calibration_core, assert_calibration_core_invariants):
-        for parameter_name in inspect.signature(function).parameters:
-            assert not any(
-                token in parameter_name.lower() for token in _FORBIDDEN_PARAM_TOKENS
-            )
+# ---- Addition G：无写盘边界 ---------------------------------------------------
+#
+# 这里原本有一份只查 build_calibration_set 一个模块的接口级门禁，已整体搬到
+# tests/evaluation/characterbench/calibration/test_calibration_boundary.py。
+# 搬走而不是两处并存：门禁只有"没有例外"才有价值，两份同名检查必然各自漂移，
+# 而漏掉的那个模块正好就是能写盘的那个——实测旧版只覆盖五个模块里的一个，
+# 另外四个随便加一行 Path(p).write_text() 全套仍然全绿。

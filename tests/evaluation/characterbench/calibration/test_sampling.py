@@ -1,6 +1,3 @@
-import copy
-import dataclasses
-
 import pytest
 
 from evaluation.characterbench.calibration.sampling import (
@@ -282,35 +279,17 @@ def test_caller_list_is_not_reordered_or_drained(make_candidate, call):
     assert [id(c) for c in candidates] == ids_before
 
 
-def _snapshot_fields(candidates):
-    # 必须深拷贝：getattr()对list字段（mapping_risk_flags/source_record_uids/
-    # source_domains/source_fact_texts/segment_indices/source_annotation_scores/
-    # source_occurrences）拿到的是同一个对象引用，浅快照下before里的list和
-    # after里的list是同一个，就地append/clear之后两边一起变，
-    # `before == after`永远成立——等于把这组测试整体废掉。
-    # 这是本模块最该保护的属性（确定性抽样最容易出的不是排序错误，
-    # 而是入参对象被偷偷改写），其中source_occurrences是PR1的内存内字段，
-    # 必须原样活着传到Task 5的builder，被清空也不会有任何序列化产物暴露出来。
-    return [
-        {
-            f.name: copy.deepcopy(getattr(candidate, f.name))
-            for f in dataclasses.fields(candidate)
-        }
-        for candidate in candidates
-    ]
-
-
 @pytest.mark.parametrize("call", _PUBLIC_CALLS, ids=_PUBLIC_CALL_IDS)
-def test_candidates_are_not_mutated(make_candidate, call):
+def test_candidates_are_not_mutated(make_candidate, call, snapshot_fields):
     # Addition A-2：只证明"入参列表没被重排/掏空"（A-1）还不够——候选对象
     # 本身也可能被就地改写（比如误把_first_round()选出的candidate字段
     # 顺手改掉）。逐字段深快照覆盖三个公开入口，因为它们内部走的是不同路径
     # （one_per_group/two_per_group额外多了一次_group_candidates调用来算
-    # group_count）。深拷贝的理由见_snapshot_fields()。
+    # group_count）。深拷贝的理由见conftest.py的snapshot_fields。
     candidates = _second_round_pool(make_candidate)
-    before = _snapshot_fields(candidates)
+    before = snapshot_fields(candidates)
     call(candidates)
-    after = _snapshot_fields(candidates)
+    after = snapshot_fields(candidates)
     assert before == after
 
 

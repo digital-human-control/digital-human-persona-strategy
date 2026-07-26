@@ -1,11 +1,40 @@
 from __future__ import annotations
 
+import copy
+import dataclasses
 from typing import Any
 
 import pytest
 
 from evaluation.characterbench.mapping.layer1_mapper import MappingCandidate
 from evaluation.characterbench.mapping.source_occurrence import SourceOccurrence
+
+
+@pytest.fixture
+def snapshot_fields():
+    # 放在 conftest 而不是各测试文件各抄一份：这个 helper 原来在 test_sampling.py
+    # 与 test_build_calibration_set.py 里逐字重复，连理由注释都一样。深拷贝这条
+    # 要求当初是按 Critical 级缺陷修回来的，两份拷贝意味着下一次修复只会落到其中
+    # 一份，而另一份会安安静静地退回恒真断言。
+    def factory(candidates):
+        # 必须深拷贝：getattr() 对 list 字段（mapping_risk_flags/
+        # source_record_uids/source_domains/source_fact_texts/segment_indices/
+        # source_annotation_scores/source_occurrences）拿到的是同一个对象引用，
+        # 浅快照下 before 里的 list 和 after 里的 list 是同一个，就地
+        # append/clear 之后两边一起变，`before == after` 永远成立——等于把这组
+        # 测试整体废掉。
+        # 这是这两个模块最该保护的属性（确定性抽样最容易出的不是排序错误，而是
+        # 入参对象被偷偷改写），其中 source_occurrences 是 PR1 的内存内字段，
+        # 必须原样活着传到 builder，被清空也不会有任何序列化产物暴露出来。
+        return [
+            {
+                field.name: copy.deepcopy(getattr(candidate, field.name))
+                for field in dataclasses.fields(candidate)
+            }
+            for candidate in candidates
+        ]
+
+    return factory
 
 
 @pytest.fixture

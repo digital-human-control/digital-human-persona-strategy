@@ -145,6 +145,13 @@ def validate_calibration_record(record: CalibrationRecord) -> list[str]:
         if annotation.matches_rule_output is not None:
             problems.append(f"{annotation.decision.value} 时 matches_rule_output 必须为 null")
     else:
+        # 公开路径到不了这里：AnnotationDecision 只有四个成员，PENDING 在上面
+        # 已经提前 return，HUMAN_CONFIRMED / REJECTED / UNSUPPORTED 由前两个
+        # 分支穷举。保留它的理由和 _validate_evidence 的去重防御、
+        # sampling._fill_to_target 的候选池耗尽守卫一致：枚举是会被加成员的，
+        # 而加了成员却忘了在这里加分支时，删掉这条兜底的版本会把一条**完全
+        # 没被校验过**的记录当成合法记录放行——那正是最不该静默通过的形态。
+        # 不为了覆盖率把它删掉，也不构造一个假枚举成员去够它。
         problems.append(f"未知 decision: {annotation.decision!r}")
     return problems
 

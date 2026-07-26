@@ -442,7 +442,7 @@ def test_owner_and_evidence_local_shape_validation():
 
 def test_corrected_constraint_has_stable_field_order():
     corrected = CorrectedConstraint(
-        "relationship", None, "sibling", "current", "风写月", None, None, None
+        "relationship", None, "sibling", "current", "虚构角色乙", None, None, None
     )
     assert list(corrected.to_dict()) == [
         "constraint_type", "subtype", "relation", "status", "subject",
@@ -839,12 +839,12 @@ def test_pending_rejects_any_non_null_human_field(make_candidate):
                 "subtype_candidate": None,
                 "relation": "sibling",
                 "status": "current",
-                "subject": "风写月",
+                "subject": "虚构角色乙",
                 "value": None,
-                "raw_fact_text": "大哥是风写月",
-                "source_fact_text": "大哥是风写月",
+                "raw_fact_text": "大哥是虚构角色乙",
+                "source_fact_text": "大哥是虚构角色乙",
             },
-            CorrectedConstraint("relationship", None, "sibling", "current", "风写月", None, None, None),
+            CorrectedConstraint("relationship", None, "sibling", "current", "虚构角色乙", None, None, None),
         ),
         (
             {
@@ -2123,7 +2123,10 @@ evaluation/characterbench/calibration/build_calibration_set.py
 ```text
 tests/evaluation/characterbench/calibration/
 docs/superpowers/plans/2026-07-26-a3-mc-pr2-calibration-core.md
+docs/characterbench/a3_mc_calibration_design.md
 ```
+
+设计文档在名单里，是因为改它的两个提交（`8fc297e` / `e7673f6`）是本分支最前面的两个提交，早于本计划存在且已推到 origin——它们正是 PR2 要实现的那些设计决定，由本 PR 一并带上，不重写历史。
 
 不得出现 `data/`、manifest、README、CLI、workflow 或 completed-decisions 代码。
 
