@@ -9,10 +9,23 @@
 # eol=lf 同时约束 index 与工作区：无论谁在什么平台上 checkout，
 # 落到磁盘的都是 LF，提交回去的也是 LF。
 #
+# 总规则必须写成 `* text=auto eol=lf` 而不是只写 `* text=auto`：
+# text=auto 只规范化 index，工作区仍然听 core.autocrlf 的。已实测在
+# core.autocrlf=true 下，只写 text=auto 时 LICENSE / CODEOWNERS /
+# .gitattributes 自己都会以 CRLF 落盘，只有单独列了 eol=lf 的扩展名才是 LF；
+# 加上 eol=lf 之后四者全部为 LF。本仓库正好有 4 个无扩展名的追踪文件
+# （.github/CODEOWNERS、.gitignore、LICENSE、tests/.gitkeep），任何按扩展名
+# 逐条登记的写法都覆盖不到它们，将来新增的 *.sh 之类同理。
+#
 # 落地时仓库内 60 个追踪文件在 index 中的 CRLF 计数为 0，因此本文件
 # 不会触发任何 renormalize 变动，是纯粹的向前约束。
+#
+# 将来若引入必须 CRLF 的 Windows 批处理文件，再显式例外：
+#   *.bat text eol=crlf
+#   *.cmd text eol=crlf
+# 目前仓库里没有这类文件，所以不预先加规则。
 
-* text=auto
+* text=auto eol=lf
 
 *.py    text eol=lf
 *.json  text eol=lf
