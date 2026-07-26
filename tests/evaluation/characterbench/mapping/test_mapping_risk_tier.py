@@ -243,6 +243,32 @@ def test_invalid_mapping_status_cannot_fall_into_mr5():
         mapping_risk_tier(_candidate(mapping_status="pending"))
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"context_dependent": True},
+        {"persona_resolution_pending": True},
+        {"context_dependent": True, "persona_resolution_pending": True},
+    ],
+    ids=["无flag", "context_dependent", "persona_pending", "两个flag"],
+)
+def test_invalid_mapping_status_is_rejected_even_when_mr0_would_hit(overrides):
+    """非法状态与命中 MR0 曾是两条互相遮蔽的路径。
+
+    上面那条测试只覆盖了"非法状态且不带任何 MR0 flag"。而 flags 的计算和
+    `return "MR0"` 原本排在状态校验之前，于是候选只要带上 context_dependent
+    或 persona_resolution_pending，函数在第一段就返回了，末尾的 raise 根本
+    走不到——非法 mapping_status 被静默放行。之后
+    validate_mapping_risk_assignment() 只检查 mapping_risk_tier 是否合法，
+    看到 "MR0" 同样放行，最终产物就能带着非法状态落盘。
+
+    所以这里必须把三种命中 MR0 的组合都钉住：合同是"除两种合法状态外一律
+    报错"，就不能让任何一条正常返回路径排在校验前面。"""
+    with pytest.raises(ValueError, match="unsupported mapping_status"):
+        mapping_risk_tier(_candidate(mapping_status="pending", **overrides))
+
+
 def test_ungraded_candidate_has_no_tier_instead_of_looking_like_mr4():
     """定级依赖 persona 同名冲突这类跨 persona 信息，只能在 map_dataset()
     之后由 apply_mapping_risk() 补齐。库调用方如果跳过这一步直接序列化，

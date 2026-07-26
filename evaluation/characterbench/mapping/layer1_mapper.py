@@ -36,6 +36,12 @@ _AUTO_MAPPED_THRESHOLD = 0.8
 # 不重复硬编码0.8——阈值调整时两处必须一起变。
 _MR3_MIN_CONFIDENCE = 0.5
 
+# mapping_risk_tier()接受的全部mapping_status。_status()当前只产出这两种，
+# 单列出来是为了让"合法状态"有一个唯一定义处：定级函数开头据此fail-fast，
+# 状态枚举将来扩展时，漏改这里会立刻炸在定级入口，而不是让新状态顺着某条
+# 分支静默拿到一个等级。
+_VALID_MAPPING_STATUSES = frozenset({"needs_review", "auto_mapped"})
+
 # A3-MC等级表的唯一定义处。run_layer1的排序权重从这里派生，不要在别处
 # 重新列一遍MR0-MR5——等级增删时只应该有一个地方需要改。
 # 顺序即风险从高到低，下标直接用作排序权重。
@@ -430,6 +436,19 @@ def mapping_risk_tier(c: MappingCandidate) -> tuple[str, str, list[str]]:
     的候选，见run_layer1的auto_mapped_audit_pool()——MR5只是"未命中MR0的
     auto_mapped"，不能用来推导审计范围。
     """
+    # 状态校验必须放在最前面，早于flags计算和MR0返回。
+    # 之前这个检查在函数末尾，于是"非法状态"与"命中MR0"是两条互相遮蔽的路径：
+    # 只要候选带上persona_resolution_pending或context_dependent，函数在第一段
+    # 就return "MR0"了，末尾的raise根本走不到——非法的mapping_status会被静默
+    # 放行，而后面的validate_mapping_risk_assignment()只看mapping_risk_tier
+    # 是否合法，看到"MR0"同样放行，最终产物就能带着非法状态落盘。
+    # 合同是"除这两种状态外一律报错"，那就不能让任何一条正常返回路径排在它前面。
+    if c.mapping_status not in _VALID_MAPPING_STATUSES:
+        raise ValueError(
+            f"unsupported mapping_status: {c.mapping_status!r} "
+            f"(candidate={c.mapping_candidate_id or c.raw_fact_text!r})"
+        )
+
     flags = []
     if c.persona_resolution_pending:
         flags.append("persona_resolution_pending")
@@ -455,11 +474,11 @@ def mapping_risk_tier(c: MappingCandidate) -> tuple[str, str, list[str]]:
     if c.mapping_status == "auto_mapped":
         return "MR5", "未命中MR0风险的高置信度自动映射候选", flags
 
-    # 之前这里是无条件return MR5，等于"不是needs_review就当成风险最低的一档"。
-    # 当前_status()只产出两种状态，所以这条分支线上打不到，但状态枚举一旦扩展
-    # （比如加个"pending"），新状态会被静默定级成MR5并直接进发布流程。宁可炸。
-    raise ValueError(
-        f"unsupported mapping_status: {c.mapping_status!r} "
+    # 走到这里说明状态合法（开头已校验）却没被任何分支接住，属于分支表本身漏了
+    # 情况，而不是输入非法。之前这里是无条件return MR5，等于"不是needs_review
+    # 就当成风险最低的一档"，新状态会被静默定级成MR5并直接进发布流程。宁可炸。
+    raise AssertionError(
+        f"mapping_status {c.mapping_status!r} 合法但未被任何定级分支覆盖 "
         f"(candidate={c.mapping_candidate_id or c.raw_fact_text!r})"
     )
 

@@ -178,7 +178,7 @@ def test_all_csv_list_fields_are_valid_json_on_every_row(tmp_path):
     run(dataset_input, output_dir)
 
     list_fields = ("source_record_uids", "source_domains", "source_annotation_scores",
-                   "source_fact_texts", "segment_indices")
+                   "source_fact_texts", "segment_indices", "mapping_risk_flags")
     with (output_dir / "layer1_candidates.csv").open(encoding="utf-8") as f:
         rows = list(csv_module.DictReader(f))
     assert rows, "测试数据集应该至少产出一条候选"
@@ -186,6 +186,53 @@ def test_all_csv_list_fields_are_valid_json_on_every_row(tmp_path):
         for field_name in list_fields:
             parsed = json.loads(row[field_name])
             assert isinstance(parsed, list), f"{field_name}解析结果应该是list，实际是{type(parsed)}"
+
+
+def test_nonempty_mapping_risk_flags_round_trip_as_json(tmp_path):
+    """mapping_risk_flags 必须用非空值验证，空列表验不出这个缺陷。
+
+    csv.DictWriter 对没经过 json.dumps 的 list 会退回 str(list)：
+        []                      -> "[]"                     恰好是合法 JSON
+        ["context_dependent"]   -> "['context_dependent']"  单引号，不是合法 JSON
+
+    也就是说只要测试数据里全是空 flags，缺陷就完全隐形。上面那条按行遍历的
+    测试也一样——它能过，仅仅因为构造数据集里恰好没有非空 flags 的行。
+
+    真实固定输入里有 92 条 MR0，其中带非空 flags，因此这不是理论问题：
+    修复前真实 CSV 里已经存在解析不回来的单元格。"""
+    import csv as csv_module
+
+    # 专门构造能产出非空 flags 的数据集，不复用 _build_dataset()——实测它一条
+    # 非空 flags 都产不出来（重名角色那对的简介重合度还不够触发同名冲突），
+    # 拿它测这条会静默空转。两种 flag 各覆盖一条：
+    #   - 代词开头的分句 -> context_dependent
+    #   - 同名且简介差异足够大 -> persona_resolution_pending
+    records = [
+        _fake_full_record("代词角色", "uid_ctx", ["他的妈妈是李红,她的朋友是王五"]),
+        _fake_full_record("重名甲", "uid_dup1", ["背景A"], profile_text="完全不同的简介甲内容"),
+        _fake_full_record("重名甲", "uid_dup2", ["背景B"], profile_text="另一段毫不相干的文字乙丙丁"),
+    ]
+
+    output_dir = tmp_path / "output"
+    dataset_input = tmp_path / "in.json"
+    dataset_input.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+    run(dataset_input, output_dir)
+
+    with (output_dir / "layer1_candidates.csv").open(encoding="utf-8") as f:
+        rows = list(csv_module.DictReader(f))
+
+    # json.loads 本身就是这条测试的断言：修复前这里是 "['context_dependent']"，
+    # 单引号会直接抛 JSONDecodeError。
+    nonempty = [json.loads(r["mapping_risk_flags"]) for r in rows
+                if json.loads(r["mapping_risk_flags"])]
+    assert nonempty, "构造数据集必须产出至少一行非空 mapping_risk_flags，否则这条测试是空转"
+    for flags in nonempty:
+        assert isinstance(flags, list)
+        assert all(isinstance(f, str) for f in flags)
+
+    seen = {f for flags in nonempty for f in flags}
+    assert "context_dependent" in seen
+    assert "persona_resolution_pending" in seen
 
 
 if __name__ == "__main__":

@@ -160,6 +160,52 @@ def test_cli_accepts_explicit_audit_file(tmp_path):
     assert args.audit_file == audit_file
 
 
+def _write_csv(output_dir: Path, rows: list[dict]) -> None:
+    import csv
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with (output_dir / "layer1_candidates.csv").open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _csv_row(**overrides) -> dict:
+    base = {name: "[]" for name in vrc._LIST_FIELDS}
+    base.update(overrides)
+    return base
+
+
+def test_release_verifier_checks_mapping_risk_flags(tmp_path):
+    """门禁的 _LIST_FIELDS 必须与 run_layer1 写 CSV 时的名单同步。
+
+    这两处名单原本各写各的，mapping_risk_flags 只加进了 to_dict()，两边都没登记，
+    于是它既没被 JSON 编码，也没被门禁检查——门禁对着一个 str(list) 的单元格
+    报告"通过"。名单不同步时，门禁失效的方式是静默误报通过，而不是报错。
+
+    用 str(["context_dependent"]) 的实际产物做输入：单引号，json.loads 会失败。
+    空列表在这里同样验不出问题（"[]" 恰好合法），所以必须用非空值。"""
+    output_dir = tmp_path / "output"
+    _write_csv(output_dir, [_csv_row(mapping_risk_flags=str(["context_dependent"]))])
+
+    problems = vrc._verify_csv_list_fields(output_dir)
+
+    assert any("mapping_risk_flags" in p for p in problems), (
+        f"门禁应当拦下非 JSON 的 mapping_risk_flags 单元格，实际 problems={problems}"
+    )
+
+
+def test_release_verifier_accepts_json_encoded_mapping_risk_flags(tmp_path):
+    """正例：正确 JSON 编码的非空 flags 必须放行。
+
+    只有上面那条反例的话，把 _verify_csv_list_fields 改成"永远报错"也能过，
+    等于没有真正验证门禁的判别能力。"""
+    output_dir = tmp_path / "output"
+    _write_csv(output_dir, [_csv_row(mapping_risk_flags=json.dumps(["context_dependent"]))])
+
+    assert vrc._verify_csv_list_fields(output_dir) == []
+
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

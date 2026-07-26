@@ -186,8 +186,12 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
         # 不可靠"的教训，这里三个列表字段(source_record_uids/source_domains/
         # source_annotation_scores)统一处理，不要只修被点名的那一个，留着另外
         # 两个同样的隐患。JSON能保证CSV这一列能被完整、无歧义地解析回原始列表。
+        # mapping_risk_flags 是本轮新增的列表字段，必须一起进来：漏了它，
+        # csv.DictWriter 会退回 str(list)，非空时写出 ['context_dependent']
+        # ——单引号不是合法 JSON，这一列就再也解析不回原始列表。
+        # 空列表恰好写成 []（碰巧合法），所以只用空 flags 测是看不出来的。
         _list_fields = ("source_record_uids", "source_domains", "source_annotation_scores",
-                        "source_fact_texts", "segment_indices")
+                        "source_fact_texts", "segment_indices", "mapping_risk_flags")
         for row in candidates_json:
             row = dict(row)
             for field_name in _list_fields:
