@@ -63,6 +63,42 @@ def test_forward_and_reversed_input_produce_identical_output_files(tmp_path):
         "同一批记录换个输入顺序，summary.json（含persona_resolution里的record_uids顺序）应该完全一致"
 
 
+# ---------- summary 的风险统计 ----------
+
+def _both_risk_flags_dataset() -> list[dict]:
+    """专门构造三种情况都非空的数据，_build_dataset()不行——它那两条"重名角色"
+    的简介bigram重合度0.375，高于0.3的判定线，实际不会触发同名冲突。
+    uid_102这条同时满足两个flag：所属persona有同名冲突，且第二分句以"他的"
+    承接，是跨分句指代。"""
+    return [
+        _fake_full_record("同名角色", "uid_101", ["背景甲"], profile_text="甲甲甲甲甲甲甲甲"),
+        _fake_full_record("同名角色", "uid_102", ["妈妈是李红,他的爸爸是王强"],
+                          profile_text="乙乙乙乙乙乙乙乙"),
+        _fake_full_record("孙八", "uid_103", ["妻子是钱七,她的哥哥是周九"]),
+    ]
+
+
+def test_summary_risk_flag_counts_reconcile_with_mr0_total(tmp_path):
+    """MR0 只是个合计数，看不出是同名冲突还是跨分句指代造成的，而两批人工
+    校准集正是按这两个 flag 分的。这里钉住容斥关系：
+    persona_resolution_pending + context_dependent - both == MR0。
+    前两项各自是总数（含交集），不是互斥计数——如果哪天有人改成互斥口径，
+    这条会红。三项都断言非零，避免全 0 时容斥关系恒成立、测试变成空转。"""
+    records = _both_risk_flags_dataset()
+    input_path = tmp_path / "in.json"
+    input_path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+
+    summary = run(input_path, tmp_path / "out")
+
+    flags = summary["mapping_risk_flag_counts"]
+    mr0 = summary["mapping_risk_tier_counts"].get("MR0", 0)
+    assert set(flags) == {"persona_resolution_pending", "context_dependent", "both"}
+    assert flags["persona_resolution_pending"] + flags["context_dependent"] - flags["both"] == mr0
+    assert flags["persona_resolution_pending"] > 0
+    assert flags["context_dependent"] > 0
+    assert flags["both"] > 0
+
+
 # ---------- 重复使用同一output_dir，不应残留上一次的产物 ----------
 
 def test_rerun_same_output_dir_removes_stale_preview(tmp_path):
@@ -142,7 +178,7 @@ def test_all_csv_list_fields_are_valid_json_on_every_row(tmp_path):
     run(dataset_input, output_dir)
 
     list_fields = ("source_record_uids", "source_domains", "source_annotation_scores",
-                   "source_fact_texts", "segment_indices")
+                   "source_fact_texts", "segment_indices", "mapping_risk_flags")
     with (output_dir / "layer1_candidates.csv").open(encoding="utf-8") as f:
         rows = list(csv_module.DictReader(f))
     assert rows, "测试数据集应该至少产出一条候选"
@@ -150,6 +186,47 @@ def test_all_csv_list_fields_are_valid_json_on_every_row(tmp_path):
         for field_name in list_fields:
             parsed = json.loads(row[field_name])
             assert isinstance(parsed, list), f"{field_name}解析结果应该是list，实际是{type(parsed)}"
+
+
+def test_nonempty_mapping_risk_flags_round_trip_as_json(tmp_path):
+    """mapping_risk_flags 必须用非空值验证，空列表验不出这个缺陷。
+
+    csv.DictWriter 对没经过 json.dumps 的 list 会退回 str(list)：
+        []                      -> "[]"                     恰好是合法 JSON
+        ["context_dependent"]   -> "['context_dependent']"  单引号，不是合法 JSON
+
+    也就是说只要测试数据里全是空 flags，缺陷就完全隐形。上面那条按行遍历的
+    测试也一样——它能过，仅仅因为构造数据集里恰好没有非空 flags 的行。
+
+    真实固定输入里有 92 条 MR0，其中带非空 flags，因此这不是理论问题：
+    修复前真实 CSV 里已经存在解析不回来的单元格。"""
+    import csv as csv_module
+
+    # 复用 _both_risk_flags_dataset()，不用 _build_dataset()——后者实测一条非空
+    # flags 都产不出来（那两条"重名角色"的简介 bigram 重合度 0.375，高于 0.3 的
+    # 判定线，根本不触发同名冲突），拿它测这条会静默空转。
+    output_dir = tmp_path / "output"
+    dataset_input = tmp_path / "in.json"
+    dataset_input.write_text(
+        json.dumps(_both_risk_flags_dataset(), ensure_ascii=False), encoding="utf-8"
+    )
+    run(dataset_input, output_dir)
+
+    with (output_dir / "layer1_candidates.csv").open(encoding="utf-8") as f:
+        rows = list(csv_module.DictReader(f))
+
+    # json.loads 本身就是这条测试的断言：修复前这里是 "['context_dependent']"，
+    # 单引号会直接抛 JSONDecodeError。
+    nonempty = [json.loads(r["mapping_risk_flags"]) for r in rows
+                if json.loads(r["mapping_risk_flags"])]
+    assert nonempty, "构造数据集必须产出至少一行非空 mapping_risk_flags，否则这条测试是空转"
+    for flags in nonempty:
+        assert isinstance(flags, list)
+        assert all(isinstance(f, str) for f in flags)
+
+    seen = {f for flags in nonempty for f in flags}
+    assert "context_dependent" in seen
+    assert "persona_resolution_pending" in seen
 
 
 if __name__ == "__main__":

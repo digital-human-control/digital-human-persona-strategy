@@ -26,8 +26,10 @@ from pathlib import Path
 
 from .run_layer1 import run
 
+# 必须与 run_layer1 写 CSV 时的 _list_fields 完全一致。两处名单一旦不同步，
+# 门禁就会对没被 JSON 编码的那一列误报通过——mapping_risk_flags 正是这样漏掉的。
 _LIST_FIELDS = ("source_record_uids", "source_domains", "source_annotation_scores",
-                 "source_fact_texts", "segment_indices")
+                 "source_fact_texts", "segment_indices", "mapping_risk_flags")
 
 _AUDIT_FILE = (
     Path(__file__).resolve().parent.parent
@@ -39,7 +41,7 @@ _AUDIT_FILE = (
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input_path", type=Path, help="A1.5 处理后的 JSON 数据文件")
+    parser.add_argument("input_path", type=Path, help="A1 预处理产出的 JSON 数据文件")
     parser.add_argument(
         "--audit-file",
         type=Path,

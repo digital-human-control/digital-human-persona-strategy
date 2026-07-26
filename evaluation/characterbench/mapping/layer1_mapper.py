@@ -12,8 +12,11 @@ v4.2修正（这轮真实数据抽检发现的问题）：
      生成，去重时保留哪条候选是字典迭代顺序决定的，导致同样的逻辑内容因为
      输入记录顺序不同得到不同ID。改成去重完成后，用dedup_key()本身（不含
      任何来源信息）生成最终ID，跟输入顺序无关。
-  3. 新增review_priority/review_reason，供Layer2直接按优先级筛选，不需要
-     自己重新整理CSV。
+  3. 新增mapping_risk_tier/mapping_risk_reason/mapping_risk_flags（A3-MC，#24），
+     供A3-L2直接按映射风险筛选，不需要自己重新整理CSV。该字段取代了早期的
+     review_priority/review_reason——旧口径把benchmark严重性
+     （annotation_score）和数据质量疑点（semantic_support_review_pending）
+     混进了映射风险，导致"构建P"和"构建benchmark"两条链纠缠在一起。
 """
 from __future__ import annotations
 
@@ -29,6 +32,21 @@ from persona_schema import IdentitySubtype
 from .relation_keywords import match_relation, starts_with_relation_keyword
 
 _AUTO_MAPPED_THRESHOLD = 0.8
+# MR3（中置信度规则命中）的下界。上界直接引用_AUTO_MAPPED_THRESHOLD，
+# 不重复硬编码0.8——阈值调整时两处必须一起变。
+_MR3_MIN_CONFIDENCE = 0.5
+
+# mapping_risk_tier()接受的全部mapping_status。_status()当前只产出这两种，
+# 单列出来是为了让"合法状态"有一个唯一定义处：定级函数开头据此fail-fast，
+# 状态枚举将来扩展时，漏改这里会立刻炸在定级入口，而不是让新状态顺着某条
+# 分支静默拿到一个等级。
+_VALID_MAPPING_STATUSES = frozenset({"needs_review", "auto_mapped"})
+
+# A3-MC等级表的唯一定义处。run_layer1的排序权重从这里派生，不要在别处
+# 重新列一遍MR0-MR5——等级增删时只应该有一个地方需要改。
+# 顺序即风险从高到低，下标直接用作排序权重。
+_RISK_TIERS = ("MR0", "MR1", "MR2", "MR3", "MR4", "MR5")
+_VALID_RISK_TIERS = frozenset(_RISK_TIERS)
 
 _EMPLOYMENT_MARKERS = ("公司", "任职", "就职", "工作单位", "供职")
 _ASPIRATION_MARKERS = ("想要", "想成为", "希望", "渴望", "梦想", "追求", "立志", "目标是",
@@ -109,8 +127,15 @@ class MappingCandidate:
     mapping_confidence: float
     mapping_status: str
     mapping_reason: str
-    review_priority: str = "P6"
-    review_reason: str = ""
+    # A3-MC（#24）：纯映射风险分层，取代旧的review_priority/review_reason。
+    # 旧字段把benchmark严重性和数据质量疑点混进了映射风险，已整体移除。
+    # tier默认None而不是某个合法等级——定级要看persona同名冲突这类跨persona
+    # 信息，只能由apply_mapping_risk()在map_dataset()之后补齐。给它一个合法
+    # 默认值会让"跳过定级直接序列化"的产物看起来完全正常，实际是伪装的。
+    # 未定级只用tier is None表达，reason/flags保持""和[]，不做三套判空。
+    mapping_risk_tier: Optional[str] = None
+    mapping_risk_reason: str = ""
+    mapping_risk_flags: list[str] = field(default_factory=list)
     subtype_candidate: Optional[str] = None
     value: Optional[str] = None
     subject: Optional[str] = None
@@ -121,7 +146,11 @@ class MappingCandidate:
     occurrence_count: int = 1
     source_record_uids: list[str] = field(default_factory=list)
     persona_resolution_pending: bool = False
-    source_annotation_score: Optional[int] = None  # 代表值（最严重），保留用于兼容
+    # 单值兼容字段：同一逻辑候选全部来源里最低的annotation score。CharacterBench
+    # 里分数越低越严重，所以取最小值＝取最严重的那个来源，不是"代表候选自己的
+    # 分数"——代表候选只按source_record_uid字典序选，跟严重程度无关。
+    # 完整分布在source_annotation_scores，下游要判断分布请读那个字段。
+    source_annotation_score: Optional[int] = None
     source_annotation_scores: list[int] = field(default_factory=list)  # 完整分数分布
     source_domains: list[str] = field(default_factory=list)  # 完整来源domain分布
     source_semantic_support_review_pending: bool = False
@@ -141,6 +170,7 @@ class MappingCandidate:
     def to_dict(self) -> dict[str, Any]:
         d = dict(self.__dict__)
         d["source_record_uids"] = list(self.source_record_uids)
+        d["mapping_risk_flags"] = list(self.mapping_risk_flags)
         return d
 
     def dedup_key(self) -> tuple:
@@ -389,20 +419,87 @@ def _stable_candidate_id(dedup_key: tuple) -> str:
     return f"cand:{persona_id}:{digest}"
 
 
-def _review_priority(c: MappingCandidate) -> tuple[str, str]:
+def mapping_risk_tier(c: MappingCandidate) -> tuple[str, str, list[str]]:
+    """纯映射风险定级，返回(mapping_risk_tier, mapping_risk_reason, mapping_risk_flags)。
+
+    只回答"这条候选的映射归属有多不确定"。来源元数据里的
+    source_annotation_score（benchmark严重性，属A5链）和
+    source_semantic_support_review_pending（数据质量疑点，属A2/A6链）
+    一律不参与定级——把它们混进来正是旧review_priority的问题。
+
+    MR0是发布阻塞级：persona归属或跨分句关系owner未解决，可能把别的实体的
+    事实写进当前persona的约束库。MR0优先于其余所有等级判定，且与
+    mapping_status正交——auto_mapped的候选同样可能是MR0（persona_resolution_pending
+    是映射完成后按同名冲突追加的标记，不改变mapping_status）。
+
+    注意：本函数不定义发布审计池。审计池永远是全部mapping_status==auto_mapped
+    的候选，见run_layer1的auto_mapped_audit_pool()——MR5只是"未命中MR0的
+    auto_mapped"，不能用来推导审计范围。
+    """
+    # 状态校验必须放在最前面，早于flags计算和MR0返回。
+    # 之前这个检查在函数末尾，于是"非法状态"与"命中MR0"是两条互相遮蔽的路径：
+    # 只要候选带上persona_resolution_pending或context_dependent，函数在第一段
+    # 就return "MR0"了，末尾的raise根本走不到——非法的mapping_status会被静默
+    # 放行，而后面的validate_mapping_risk_assignment()只看mapping_risk_tier
+    # 是否合法，看到"MR0"同样放行，最终产物就能带着非法状态落盘。
+    # 合同是"除这两种状态外一律报错"，那就不能让任何一条正常返回路径排在它前面。
+    if c.mapping_status not in _VALID_MAPPING_STATUSES:
+        raise ValueError(
+            f"unsupported mapping_status: {c.mapping_status!r} "
+            f"(candidate={c.mapping_candidate_id or c.raw_fact_text!r})"
+        )
+
+    flags = []
     if c.persona_resolution_pending:
-        return "P2", "所属persona存在同名冲突，需先确认合并或拆分"
-    if c.source_annotation_score == 1:
-        return "P0", "来源record的annotation_score=1（明确冲突），优先级最高"
-    if c.source_semantic_support_review_pending:
-        return "P1", "来源record带semantic_support_review_pending（A1.5产出的语义支持待复核清单）"
+        flags.append("persona_resolution_pending")
+    if c.context_dependent:
+        flags.append("context_dependent")
+    if flags:
+        reasons = {
+            "persona_resolution_pending": "所属persona存在同名冲突，需先确认合并或拆分",
+            "context_dependent": "候选来自跨分句代词/省略主语/裸关系称谓承接，真实指代对象未确认",
+        }
+        return "MR0", "；".join(reasons[f] for f in flags), flags
+
+    if c.mapping_status == "needs_review":
+        if c.constraint_type_candidate == "relationship":
+            return "MR1", "关系候选待确认关系主体、目标或关系类型", flags
+        if c.constraint_type_candidate == "unknown":
+            return "MR2", "无可靠类型信号，建议按角色批量复核", flags
+        if (c.mapping_method == "content_keyword_match"
+                and _MR3_MIN_CONFIDENCE <= c.mapping_confidence < _AUTO_MAPPED_THRESHOLD):
+            return "MR3", "中置信度规则命中已知类型，确认成本低，优先处理", flags
+        return "MR4", "常规待复核候选", flags
+
     if c.mapping_status == "auto_mapped":
-        return "P5", "高置信度自动映射抽检池（非已抽样结果，见audit_sample_selected字段）"
-    if c.constraint_type_candidate == "unknown":
-        return "P6", "无可靠类型信号，建议按角色批量复核"
-    if 0.5 <= c.mapping_confidence < 0.8 and c.mapping_method == "content_keyword_match":
-        return "P3", "中置信度规则命中，确认成本低，优先处理"
-    return "P4", "常规待复核候选"
+        return "MR5", "未命中MR0风险的高置信度自动映射候选", flags
+
+    # 走到这里说明状态合法（开头已校验）却没被任何分支接住，属于分支表本身漏了
+    # 情况，而不是输入非法。之前这里是无条件return MR5，等于"不是needs_review
+    # 就当成风险最低的一档"，新状态会被静默定级成MR5并直接进发布流程。宁可炸。
+    raise AssertionError(
+        f"mapping_status {c.mapping_status!r} 合法但未被任何定级分支覆盖 "
+        f"(candidate={c.mapping_candidate_id or c.raw_fact_text!r})"
+    )
+
+
+def validate_mapping_risk_assignment(candidates: list["MappingCandidate"]) -> None:
+    """写文件前的合同断言：每条候选都必须有合法的mapping_risk_tier。
+
+    apply_mapping_risk()正常跑完就一定满足，所以这里拦的是"有人挪动了调用
+    顺序/在定级之后又追加了候选"这类回归——那种情况下产物会带着None或非法
+    等级流进下游，而下游（排序、统计、A3-L2筛选）没有任何一处会主动发现。
+    """
+    invalid = [
+        c.mapping_candidate_id or repr(c.raw_fact_text)
+        for c in candidates
+        if c.mapping_risk_tier not in _VALID_RISK_TIERS
+    ]
+    if invalid:
+        raise RuntimeError(
+            f"{len(invalid)} candidates do not have a valid mapping risk tier: "
+            f"{sorted(invalid)[:5]}{' ...' if len(invalid) > 5 else ''}"
+        )
 
 
 def _dedup(candidates: list[MappingCandidate]) -> list[MappingCandidate]:
@@ -476,10 +573,10 @@ def map_dataset(records: list[dict[str, Any]]) -> dict[str, list[MappingCandidat
     return {pid: _dedup(candidates) for pid, candidates in grouped.items()}
 
 
-def apply_review_priority(grouped: dict[str, list["MappingCandidate"]]) -> None:
-    """就地填充review_priority/review_reason。放在map_dataset()之外调用，
-    因为优先级要看persona_resolution_pending这类跨persona的信息，
-    map_dataset()本身按persona独立处理，不掌握这个全局信息。"""
+def apply_mapping_risk(grouped: dict[str, list["MappingCandidate"]]) -> None:
+    """就地填充mapping_risk_tier/mapping_risk_reason/mapping_risk_flags。
+    放在map_dataset()之外调用，因为定级要看persona_resolution_pending这类
+    跨persona的信息，map_dataset()本身按persona独立处理，不掌握这个全局信息。"""
     for candidates in grouped.values():
         for c in candidates:
-            c.review_priority, c.review_reason = _review_priority(c)
+            c.mapping_risk_tier, c.mapping_risk_reason, c.mapping_risk_flags = mapping_risk_tier(c)

@@ -13,9 +13,10 @@ import pytest
 from persona_schema import IdentitySubtype, RelationType
 
 from evaluation.characterbench.mapping.layer1_mapper import (
+    MappingCandidate,
     _classify_segment,
     _split_compound_fact,
-    apply_review_priority,
+    apply_mapping_risk,
     map_dataset,
     map_record_facts,
 )
@@ -156,23 +157,28 @@ def test_candidate_id_and_representative_fields_independent_of_input_order():
 
 # ---------- persona冲突隔离 ----------
 
-def test_review_priority_flags_resolution_pending_as_p2():
+def test_resolution_pending_is_mr0_mapping_risk():
     record = _fake_record("身份背景", ["性格温柔"], character_name="冲突角色")
     grouped = map_dataset([record])
     pid = list(grouped.keys())[0]
     for c in grouped[pid]:
         c.persona_resolution_pending = True
-    apply_review_priority(grouped)
-    assert all(c.review_priority == "P2" for c in grouped[pid])
+    apply_mapping_risk(grouped)
+    assert all(c.mapping_risk_tier == "MR0" for c in grouped[pid])
 
 
-def test_score_1_gets_p0_priority():
+def test_score_1_does_not_drive_mapping_risk_tier():
+    """A3-MC（#24）：annotation_score 是 benchmark 标签，属 A5 链。
+    旧口径把 score=1 当成最高优先级 P0，会把 benchmark 严重性混进
+    "这条人设事实该不该进 P" 的判断里。"""
     record = _fake_record("身份背景", ["性格温柔"])
     record["annotation_score"] = 1
     grouped = map_dataset([record])
-    apply_review_priority(grouped)
+    apply_mapping_risk(grouped)
     pid = list(grouped.keys())[0]
-    assert grouped[pid][0].review_priority == "P0"
+    c = grouped[pid][0]
+    assert c.mapping_risk_tier != "MR0"
+    assert c.mapping_risk_flags == []
 
 
 # ---------- v4.4：连接字符可能是名字一部分，不能无脑当分隔符 ----------
@@ -222,10 +228,21 @@ def test_mixed_dunhao_and_yu_separator_not_auto_mapped():
 def test_candidate_id_does_not_collide_on_separator_character_inside_fields():
     """(subject="张|三", value="李四") 和 (subject="张", value="三|李四")
     这两个不同的逻辑候选，如果ID生成用"|".join()拼字符串，会得到完全相同的
-    结果。改用canonical JSON后不应该再发生。"""
+    结果。改用canonical JSON后不应该再发生。
+
+    key按dedup_key()的真实结构构造（8个字段，topic槽位在subject和value之间）——
+    之前这里只写了7个字段，虽然照样能证明分隔符不碰撞，但一旦有人照着这个
+    测试理解key的形状就会错位。"""
     from evaluation.characterbench.mapping.layer1_mapper import _stable_candidate_id
-    key1 = ("p1", "relationship", None, "friend", "current", "张|三", "李四")
-    key2 = ("p1", "relationship", None, "friend", "current", "张", "三|李四")
+    # persona_id, constraint_type, subtype, relation, status, subject, topic, value
+    key1 = ("p1", "relationship", None, "friend", "current", "张|三", "", "李四")
+    key2 = ("p1", "relationship", None, "friend", "current", "张", "", "三|李四")
+    assert len(key1) == len(MappingCandidate(
+        persona_id="p1", character_name="x", source_record_uid="u", source_domain="d",
+        raw_fact_text="t", constraint_type_candidate="relationship",
+        mapping_method="m", mapping_confidence=0.5, mapping_status="needs_review",
+        mapping_reason="r",
+    ).dedup_key()), "测试key的字段数必须跟dedup_key()保持一致"
     assert _stable_candidate_id(key1) != _stable_candidate_id(key2)
 
 

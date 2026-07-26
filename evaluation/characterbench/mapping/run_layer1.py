@@ -1,21 +1,26 @@
 """
 evaluation.characterbench.mapping.run_layer1
 
-跑 A3 Layer1：读取A1.5修复后的250条记录 -> 自动映射候选（去重后）-> 导出：
-  - layer1_candidates.json / .csv   全部候选，按review_priority排序，Layer2复核用
-  - layer1_summary.json             统计 + persona同名冲突报告
+跑 A3-L1：读取A1预处理产出的250条记录 -> 自动映射候选（去重后）-> 导出：
+  - layer1_candidates.json / .csv   全部候选，按mapping_risk_tier排序，
+                                     供A3-MC风险校准和A3-L2人工确认使用
+  - layer1_summary.json             统计（含MR分层与风险flag计数）+ persona同名冲突报告
   - personas_preview/*.yaml         仅用auto_mapped候选生成的预览（非正式产出，
                                      同名冲突未解决的persona不生成预览）
 
 用法：
     python -m evaluation.characterbench.mapping.run_layer1 <all_processed_records.json路径> <输出目录>
 
-Layer1.5扩展点（未实现，见 docs/characterbench/layer1_5_design.md 和
+A3-L1.5扩展点（未实现，见 docs/characterbench/layer1_5_design.md 和
 layer1_5_types.py）：
-    未来Layer1.5会读取这里产出的 layer1_candidates.json（筛选出
-    context_dependent=true 或类似信号的needs_review候选），把结果写到一个
-    新的 layer1_5_proposals.json 文件里——不会修改这个模块产出的任何文件，
-    这个模块本身保持纯规则、确定性、不依赖网络。
+    未来A3-L1.5会读取这里产出的 layer1_candidates.json，按mapping_risk_tier
+    筛选（MR0优先，其次MR1），把结果写到一个新的 layer1_5_proposals.json
+    文件里——不会修改这个模块产出的任何文件，这个模块本身保持纯规则、
+    确定性、不依赖网络。
+
+    筛选口径刻意不写成"只挑needs_review"：persona_resolution_pending是映射
+    完成后追加的标记，不改变mapping_status，所以auto_mapped的候选同样可能
+    落进MR0，按状态筛会把这类候选漏掉。
 """
 from __future__ import annotations
 
@@ -31,12 +36,31 @@ from typing import Any
 
 from persona_schema.loader import save_persona
 
-from .layer1_mapper import apply_review_priority, map_dataset
+from .layer1_mapper import (
+    _AUTO_MAPPED_THRESHOLD,
+    _RISK_TIERS,
+    MappingCandidate,
+    apply_mapping_risk,
+    map_dataset,
+    validate_mapping_risk_assignment,
+)
 from .promote import PromotionError, promote_auto_mapped
 
-_PRIORITY_ORDER = {f"P{i}": i for i in range(7)}
+# 等级表本身定义在layer1_mapper，这里只派生排序权重，不重列一遍MR0-MR5
+_RISK_TIER_ORDER = {tier: i for i, tier in enumerate(_RISK_TIERS)}
 _AUDIT_SAMPLE_RATE = 0.10
 _AUDIT_SAMPLING_SEED = 20260723
+
+
+def auto_mapped_audit_pool(candidates: list[MappingCandidate]) -> list[MappingCandidate]:
+    """发布审计池：全部mapping_status==auto_mapped的候选，与mapping_risk_tier正交。
+
+    刻意不按MR等级筛选。auto_mapped且persona_resolution_pending的候选会落进
+    MR0（归属未解决属于发布阻塞级风险），但它依然是auto_mapped，依然必须有
+    审计记录——verify_release_csv的门禁核对的是全部auto_mapped候选，用MR5
+    推导审计范围会让这类候选悄悄漏出门禁。
+    """
+    return [c for c in candidates if c.mapping_status == "auto_mapped"]
 
 _OWNED_OUTPUT_FILES = (
     "layer1_candidates.json",
@@ -125,21 +149,27 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
         for c in grouped[pid]:
             c.persona_resolution_pending = True
 
-    apply_review_priority(grouped)  # 依赖上面的pending标记，所以放在标记之后调用
+    apply_mapping_risk(grouped)  # 依赖上面的pending标记，所以放在标记之后调用
 
     all_candidates = [c for candidates in grouped.values() for c in candidates]
+    # 排序和写文件之前先确认全部定级完成，别让未定级的候选混进产物
+    validate_mapping_risk_assignment(all_candidates)
 
-    # ---- P5实际抽样：之前P5这个池子本身被误当成"已经抽出的10%"，现在真的按
-    # 10%抽一遍，固定随机种子保证可复现，抽中的标audit_sample_selected=True ----
-    p5_pool = sorted((c for c in all_candidates if c.review_priority == "P5"),
-                      key=lambda c: c.mapping_candidate_id)  # 排序保证抽样跟枚举顺序无关
+    # ---- 审计抽样：池子口径是mapping_status==auto_mapped，跟mapping_risk_tier
+    # 正交。不能用MR5推导——auto_mapped且persona_resolution_pending的候选会落
+    # MR0，但它仍然要进审计池，否则verify_release_csv的发布门禁会漏项。
+    # 固定随机种子保证可复现，抽中的标audit_sample_selected=True ----
+    audit_pool = sorted(auto_mapped_audit_pool(all_candidates),
+                        key=lambda c: c.mapping_candidate_id)  # 排序保证抽样跟枚举顺序无关
     rng = random.Random(_AUDIT_SAMPLING_SEED)
-    sample_size = max(1, math.ceil(len(p5_pool) * _AUDIT_SAMPLE_RATE)) if p5_pool else 0
-    for c in rng.sample(p5_pool, min(sample_size, len(p5_pool))):
+    sample_size = max(1, math.ceil(len(audit_pool) * _AUDIT_SAMPLE_RATE)) if audit_pool else 0
+    for c in rng.sample(audit_pool, min(sample_size, len(audit_pool))):
         c.audit_sample_selected = True
 
+    # 直接下标取权重，不用.get()兜底——上面validate已经拒掉了非法等级，
+    # 再留一个静默默认值只会把漏网的错误藏到排序末尾
     all_candidates.sort(key=lambda c: (
-        _PRIORITY_ORDER.get(c.review_priority, 9), c.persona_id, c.mapping_candidate_id,
+        _RISK_TIER_ORDER[c.mapping_risk_tier], c.persona_id, c.mapping_candidate_id,
     ))
 
     candidates_json = [c.to_dict() for c in all_candidates]
@@ -156,8 +186,12 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
         # 不可靠"的教训，这里三个列表字段(source_record_uids/source_domains/
         # source_annotation_scores)统一处理，不要只修被点名的那一个，留着另外
         # 两个同样的隐患。JSON能保证CSV这一列能被完整、无歧义地解析回原始列表。
+        # mapping_risk_flags 是本轮新增的列表字段，必须一起进来：漏了它，
+        # csv.DictWriter 会退回 str(list)，非空时写出 ['context_dependent']
+        # ——单引号不是合法 JSON，这一列就再也解析不回原始列表。
+        # 空列表恰好写成 []（碰巧合法），所以只用空 flags 测是看不出来的。
         _list_fields = ("source_record_uids", "source_domains", "source_annotation_scores",
-                        "source_fact_texts", "segment_indices")
+                        "source_fact_texts", "segment_indices", "mapping_risk_flags")
         for row in candidates_json:
             row = dict(row)
             for field_name in _list_fields:
@@ -167,7 +201,16 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
     status_counts = Counter(c.mapping_status for c in all_candidates)
     method_counts = Counter(c.mapping_method for c in all_candidates)
     type_counts = Counter(c.constraint_type_candidate for c in all_candidates)
-    priority_counts = Counter(c.review_priority for c in all_candidates)
+    risk_tier_counts = Counter(c.mapping_risk_tier for c in all_candidates)
+    # MR0只给出一个合计数，看不出它由哪种风险构成，而两批人工校准集的划分
+    # 恰恰按这两个flag走。前两项是各自的总数（都含交集那部分），不是互斥计数；
+    # 三者满足 persona_resolution_pending + context_dependent - both == MR0。
+    risk_flag_counts = {
+        "persona_resolution_pending": sum(1 for c in all_candidates if c.persona_resolution_pending),
+        "context_dependent": sum(1 for c in all_candidates if c.context_dependent),
+        "both": sum(1 for c in all_candidates
+                    if c.persona_resolution_pending and c.context_dependent),
+    }
     confidence_buckets = Counter()
     for c in all_candidates:
         if c.mapping_confidence >= 0.8:
@@ -236,14 +279,15 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
         "mapping_method_counts": dict(method_counts),
         "constraint_type_candidate_counts": dict(type_counts),
         "confidence_bucket_counts": dict(confidence_buckets),
-        "review_priority_counts": dict(priority_counts),
+        "mapping_risk_tier_counts": dict(risk_tier_counts),
+        "mapping_risk_flag_counts": risk_flag_counts,
         "audit_sampling": {
             "rate": _AUDIT_SAMPLE_RATE,
             "seed": _AUDIT_SAMPLING_SEED,
-            "p5_pool_size": len(p5_pool),
+            "audit_pool_size": len(audit_pool),
             "sampled_count": sum(1 for c in all_candidates if c.audit_sample_selected),
         },
-        "auto_mapped_threshold": 0.8,
+        "auto_mapped_threshold": _AUTO_MAPPED_THRESHOLD,
         "records_without_any_candidate": sorted(records_without_candidates),
         "personas_fully_auto_mapped_no_pending_review": clean_persona_count,
         "personas_partially_auto_mapped_some_pending_review": partial_persona_count,

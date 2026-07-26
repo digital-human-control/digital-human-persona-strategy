@@ -1,0 +1,42 @@
+{
+  "artifact_version": "layer1_v4.15",
+  "artifact_type": "mapping_pipeline_release_manifest",
+  "github_issues": [9, 24],
+  "input_file": "data/characterbench/processed/all_processed_records.json",
+  "input_sha256": "e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f",
+  "layer1_rule_version": "4.1",
+  "mapping_pipeline_version": "4.15",
+  "mapping_risk_schema_version": "a3_mc_v0.1",
+  "persona_schema_version": "0.1",
+  "total_candidates": 1899,
+  "auto_mapped": 34,
+  "needs_review": 1865,
+  "mapping_risk_tier_counts": {
+    "MR0": 92,
+    "MR1": 247,
+    "MR2": 994,
+    "MR3": 472,
+    "MR4": 60,
+    "MR5": 34
+  },
+  "mapping_risk_flag_counts": {
+    "persona_resolution_pending": 35,
+    "context_dependent": 58,
+    "both": 1
+  },
+  "auto_mapped_audit_pool_size": 34,
+  "reused_audit_artifact": "../layer1_v4_14/auto_mapped_audit.json",
+  "reused_audit_artifact_sha256": "ecbcf795f038a54511f8eeb7ff9c342ddfc460f0eab8cd49b1225f500d012756",
+  "audit_type": "rule_and_code_release_audit",
+  "audit_is_human_confirmed_mapping": false,
+  "audit_record_count": 34,
+  "version_notes": {
+    "scope": "本 manifest 只描述 4.15 流水线发布，不描述审计过程本身。审计产物仍是 layer1_v4_14/auto_mapped_audit.json。",
+    "layer1_rule_version": "规则层自 4.1 起冻结。#24 未改动抽取规则、dedup_key、candidate ID 或 mapping_status，因此 v4.14 的 34 条审计记录逐条仍然有效，直接复用而不重新生成。",
+    "mapping_pipeline_version": "4.14 -> 4.15：review_priority/review_reason 迁移为 mapping_risk_tier/mapping_risk_reason/mapping_risk_flags；发布审计池与风险分层解耦；MR5 显式限定 mapping_status == auto_mapped；未定级候选不再默认 MR4。",
+    "mapping_risk_schema_version": "MR0-MR5 首版口径（#24 第一阶段）。",
+    "mapping_risk_flag_counts": "前两项各自是总数（都含交集），不是互斥计数：35 + 58 - 1 = 92 = MR0。",
+    "audit_type": "规则与代码层面的发布审计，不等于 A3-L2 的人工确认映射，不得直接作为正式 P 约束发布依据。audit_is_human_confirmed_mapping 显式记为 false。",
+    "not_covered": "#24 第二阶段的人工校准集（两批共 92 条 MR0 全覆盖）尚未构建，不在本次发布范围内。"
+  }
+}
