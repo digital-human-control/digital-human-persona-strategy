@@ -28,10 +28,20 @@ jobs:
   test:
     name: compileall + pytest (Ubuntu)
     runs-on: ubuntu-latest
+    # 死循环或卡住的依赖安装不该占满 runner 的默认上限。当前整个 job 不到 1 分钟，
+    # 15 分钟余量足够，同时能让异常情况快速失败。
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # actions/checkout 默认 persist-credentials: true，会把仓库 token 写进
+          # 本地 .git/config 的 extraheader。本 workflow 对所有 pull_request 生效，
+          # checkout 之后要安装依赖并执行 PR 里的 Python 代码——那些代码能读到
+          # 这份 token 并外传。本仓库是 private，即使 token 已收紧到 contents: read
+          # 也没有保留的理由：这个 job 全程不做任何 push。
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
