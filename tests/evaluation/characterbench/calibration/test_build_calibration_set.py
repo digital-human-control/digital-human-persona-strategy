@@ -358,10 +358,33 @@ def test_mr4_population_below_explicit_budget_is_error(make_candidate, monkeypat
         build_calibration_core([])
 
 
-def test_production_builder_does_not_require_real_fixed_counts(make_candidate, monkeypatch):
-    patch_context(monkeypatch, synthetic_context(make_candidate))
+def test_record_count_is_derived_from_input_not_from_a_fixed_constant(make_candidate, monkeypatch):
+    # 早先这条测试是拿真实固定输入的条数做反向断言（assert 总数 != 那个数）。
+    # 那等于仍然把真实数据的数字带进了 PR2——它属于 PR3 的固定输入验收，在本层
+    # 不应该被赋予任何含义，"不等于它"也是一种含义。所以那个字面量在本 PR 的
+    # 生产代码和测试里都不再出现。
+    #
+    # 改成结构断言：产出条数必须由输入现算出来，测试里不出现任何写死的条数。
+    # 两条断言各管一件事——
+    #   1) 两个全覆盖组之和必须等于输入里的 MR0 总数：这一条是从 context 算的，
+    #      builder 里一旦出现任何写死的目标条数，立刻不成立。
+    #   2) 总数与两批切分必须与七个组对得上：这一条钉的是 all_records / batch1 /
+    #      batch2 三个视图之间的接线没有漏组或重复计数。
+    context = synthetic_context(make_candidate)
+    patch_context(monkeypatch, context)
     build = build_calibration_core([])
-    assert len(build.all_records) != 149
+
+    mr0_population = sum(1 for c in context.all_candidates if c.mapping_risk_tier == "MR0")
+    assert mr0_population > 0
+    assert (
+        build.group("batch1_context_dependent").selected_count
+        + build.group("batch2_persona_resolution_pending").selected_count
+    ) == mr0_population
+
+    expected_total = sum(group.selected_count for group in build.selection_groups)
+    assert len(build.all_records) == expected_total
+    assert len(build.batch1_records) + len(build.batch2_records) == expected_total
+    assert len(build.batch1_records) == build.group("batch1_context_dependent").selected_count
 
 
 # ---------------------------------------------------------------------------
