@@ -676,18 +676,43 @@ assert evidence.evidence_span in occurrence_by_id[
 | 字段 | 含义 |
 | --- | --- |
 | `calibration_batch_version` | 所针对的批次版本 |
-| `batch_artifact_sha256` | 该批次私有产物的 SHA-256 |
+| `private_batch_bundle_sha256` | 该批次**私有 bundle** 的聚合摘要，定义见下 |
+| `batch_bundle_digest_version` | 产生上述摘要的算法版本 |
 | `covers_full_batch` | 是否覆盖整批 |
-| `covered_candidate_count` | 本文件实际包含的 decision 条数 |
+| `covered_candidate_count` | 本文件实际覆盖的唯一 candidate 数 |
 | `batch_total_candidate_count` | 该批次的总条数 |
 
-**没有这五个字段，一份 decision 文件无法证明自己是针对哪一批产生的。** 批次重生成后 candidate ID 可能整体变化，一份不带批次绑定的 decision 文件会静默地被套用到错误的批次上——每条 ID 都匹配不上，或者更糟，部分匹配上了。
+**没有这六个字段，一份 decision 文件无法证明自己是针对哪一批产生的。** 批次重生成后 candidate ID 可能整体变化，一份不带批次绑定的 decision 文件会静默地被套用到错误的批次上——每条 ID 都匹配不上，或者更糟，部分匹配上了。
+
+#### 绑定对象是私有 bundle，不是公开 manifest
+
+私有批次**由两个文件组成**（`data/characterbench/calibration/batch1.json` 与 `batch2.json`，见 5.2），因此不存在「该批次的那个 SHA」这种单数说法。「批次的 SHA」必须先定义成什么的摘要，否则 PR3 生成、PR4 摄入、`#23` sidecar 三处会各自选一个理解。
+
+`batch_bundle_digest_v1` 定义（写进 decision 文件与 annotation 状态产物，随算法变更递增）：
+
+```python
+entries = [
+    {"path": "batch1.json", "sha256": "…", "record_count": 58},
+    {"path": "batch2.json", "sha256": "…", "record_count": 91},
+]
+payload = canonical_json(sorted(entries, key=lambda e: e["path"]))
+private_batch_bundle_sha256 = sha256(payload.encode("utf-8")).hexdigest()
+```
+
+按 `path` 排序，摘要与文件枚举顺序无关；任一文件的任一字节变化都会改变该文件的 `sha256`，进而改变 bundle 摘要。
+
+三条边界：
+
+- **`completed_decisions.json` 不进 bundle。** 它是标注的产出，不是批次的组成部分。把它算进去会形成自引用：摄入一次就改变了它自己所绑定的摘要，此后任何摄入都失配。
+- **公开的 `calibration_batch_v0.1.json` 不进 bundle，也不复用这个字段。** 它自身的 SHA 由 `#32` 的 `release_index.json` 或 detached sidecar 记录（见 7.2）。私有 bundle 摘要与公开 manifest 摘要是两个对象的两个值，共用一个字段名只会让「校验通过」失去含义。
+- **摘要针对的是字节，不是记录数。** `record_count` 写进条目只为可读与交叉核对，不承担识别作用——它相同而内容不同的文件，`sha256` 仍然不同。
 
 摄入时的校验：
 
 ```python
 assert decisions.calibration_batch_version == batch.calibration_batch_version
-assert decisions.batch_artifact_sha256 == batch.artifact_sha256
+assert decisions.batch_bundle_digest_version == "batch_bundle_digest_v1"
+assert decisions.private_batch_bundle_sha256 == bundle_digest(batch.files)
 
 decision_ids = [record.mapping_candidate_id for record in decisions.records]
 decision_id_set = set(decision_ids)
@@ -726,7 +751,7 @@ sidecar  #23 在批次之外记录 L1.5 评估所需的附加字段
 PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游可用
 ```
 
-`#23` 的 sidecar **不写回批次正文**。批次一旦生成即冻结并绑定 SHA，任何写回都会让 `batch_artifact_sha256` 失效，进而让所有已产生的 decision 文件失配。
+`#23` 的 sidecar **不写回批次正文**。批次一旦生成即冻结，任何写回都会改变 `batch1.json` / `batch2.json` 的字节，从而让 `private_batch_bundle_sha256` 失效，进而让所有已产生的 decision 文件失配。sidecar 自身也按 `calibration_batch_version` + `private_batch_bundle_sha256` 绑定批次，绑定方式与 decision 文件一致。
 
 ## 7. 公开 manifest
 
@@ -846,7 +871,9 @@ def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
 
 ### 7.2 批次 manifest 冻结，标注状态另出产物
 
-**批次 manifest 生成后不原地覆盖。** 它是受哈希和版本管理的发布产物，被 `completed_decisions.json` 的 `batch_artifact_sha256` 反向引用。就地改写会一次性造成四个后果：原 SHA 失效；已发布的历史状态被无声覆盖；外部 release index 或 detached sidecar 无法判断记录的 SHA 对应哪一次状态；58 条完成、92 条完成、149 条完成这些中间状态全部不可追溯。
+**批次 manifest 与私有批次 bundle 均为冻结产物。** annotation 状态产物通过 `calibration_batch_version` 和 `private_batch_bundle_sha256` 绑定**私有批次**；公开 manifest 自身的 SHA 由 `#32` 的外部载体记录（`release_index.json` 或 detached sidecar），不复用同一个字段。
+
+两者生成后都不原地覆盖。就地改写公开 manifest 会一次性造成四个后果：原 SHA 失效；已发布的历史状态被无声覆盖；外部 release index 或 detached sidecar 无法判断记录的 SHA 对应哪一次状态；58 条完成、92 条完成、149 条完成这些中间状态全部不可追溯。改写私有批次则直接使 `private_batch_bundle_sha256` 失效，让已产生的全部 decision 文件失配。
 
 因此把「批次构成」和「标注进度」拆成两类产物：
 
@@ -862,7 +889,7 @@ manifests/
 规则：
 
 - **批次 manifest 不含任何标注状态字段**，只描述选择结构（第 7 节全部内容）。把语义会随时间变化的字段放进一个声称冻结的产物，正是本节要消除的缺陷本身。
-- **`source_annotation_complete` / `source_decision_counts` / `covers_full_batch` / `covered_candidate_count` 只出现在 annotation 状态产物里**，每份顶层携带 `calibration_batch_version` 与 `batch_artifact_sha256` 与批次绑定。
+- **`source_annotation_complete` / `source_decision_counts` / `covers_full_batch` / `covered_candidate_count` 只出现在 annotation 状态产物里**，每份顶层携带 `calibration_batch_version` 与 `private_batch_bundle_sha256` 与私有批次绑定，绑定方式与 `completed_decisions.json` 完全一致（见 6.5）。
 - **每次摄入产出新的一份，不修改任何已存在的一份。** 已发布的 preview 与批次 manifest 一样是冻结产物。
 - **当前状态一律以最新一份 annotation 状态产物为准**，批次 manifest 不表达标注进度，不存在「读到旧数字」的歧义。
 - **`-final` 唯一**，且只能在 `covers_full_batch = true` 且 `pending == 0` 时产生。
@@ -937,13 +964,15 @@ assert counts == {
 | 24 | `sum(source_decision_counts.values()) == total_count`，且 `source_annotation_complete == (pending == 0)`——派生而非硬编码 |
 | 25 | `evidence.occurrence_id` 在当前候选的 `source_occurrences` 中唯一命中；候选内出现重复 `occurrence_id` 时直接 fail-fast，不存在「取第一条」兜底 |
 | 26 | `candidate_id_digest` 与 ID 插入顺序无关，且任一 ID 变动都会使摘要改变 |
-| 27 | `completed_decisions.json` 的 `calibration_batch_version` / `batch_artifact_sha256` 与目标批次不符时摄入必须失败 |
+| 27 | `completed_decisions.json` 的 `calibration_batch_version` / `private_batch_bundle_sha256` 与目标批次不符时摄入必须失败 |
 | 28 | `covers_full_batch = false` 的阶段性摄入成功，且 `source_annotation_complete` 保持 `false`，未覆盖候选计为 `pending` |
 | 29 | `covered_candidate_count` 与实际唯一 candidate 数不符时摄入必须失败 |
 | 30 | decision 文件中同一 `mapping_candidate_id` 出现两次时摄入必须失败 |
 | 31 | decision 文件混入不属于该批次的 `mapping_candidate_id` 时摄入必须失败 |
 | 32 | 条数等于批次总数、但 ID 集合不等于批次全集时摄入必须失败（漏一条 + 补一条错的） |
 | 33 | PR4 摄入后批次 manifest 字节不变（SHA 不变），标注状态写入新的 annotation 产物 |
+| 34 | 任意修改 `batch1.json` 或 `batch2.json`，`private_batch_bundle_sha256` 均必须变化，且旧 decision 文件摄入必须失败 |
+| 35 | `private_batch_bundle_sha256` 与 bundle 内文件的枚举顺序无关 |
 
 第 4 条把已实测的「1899 条零不一致」固化为通用单元测试：
 
