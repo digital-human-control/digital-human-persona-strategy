@@ -33,18 +33,19 @@
 1. PR1–PR4 全部合入；
 2. 固定输入生成 Batch 1 / Batch 2；
 3. 全部记录完成审核，不再存在 `pending`；
-4. `completed_decisions.json` 通过 schema 与集合完整性校验；
-5. 公开 manifest 的计数、版本与聚合摘要和私有结果一致。
+4. `completed_decisions.json` 通过 schema 与集合完整性校验，覆盖集合**严格等于**该批次版本的候选全集（见 6.5）；
+5. 批次 manifest 的计数、版本与聚合摘要和私有结果一致；
+6. 存在 `calibration_annotation_v0.1-final.json`，其 `covers_full_batch = true`、`source_annotation_complete = true`、`pending = 0`（见 7.2）。
 
-第 5 条**不再包含逐条 candidate ID 比对**——公开 manifest 不保存 ID 列表，见第 7 节。
+第 5 条**不再包含逐条 candidate ID 比对**——公开 manifest 不保存 ID 列表，见第 7 节。第 4 条的集合相等校验因此只能在持有私有批次的一侧执行。
 
-公开 manifest 从 builder 生成时就带这两个字段，随标注进度更新：
+这两个字段由 **PR3 在批次生成时刻产出初始值**，此后每次摄入产出**新的一份**状态产物，不覆盖旧的——产物命名与冻结规则见 7.2。
 
 ```json
 {
   "source_annotation_complete": false,
   "source_decision_counts": {
-    "human_confirmed": 0, "rejected": 0, "unsupported": 0, "pending": 0
+    "human_confirmed": 0, "rejected": 0, "unsupported": 0, "pending": 149
   }
 }
 ```
@@ -60,7 +61,17 @@ assert source_annotation_complete == (source_decision_counts["pending"] == 0)
 
 decision 统计不暴露 CharacterBench 原文。
 
-**这两个字段描述的是「当前已摄入的 decision」，不等于「整批已审核完」。** 阶段性摄入下 `pending` 可能仍大于 0 而摄入本身是成功的——完整批次覆盖由 `covers_full_batch` 单独表达，见 6.5。
+**`source_decision_counts` 描述的是所绑定批次全集的当前决策状态，不是「decision 文件里已有几条记录」。** 未被任何 decision 文件覆盖的候选**继续计为 `pending`**，因此 `sum(...)` 恒等于批次总条数，而不是等于已摄入条数。初始值里的 `149` 就是这条规则的直接结果：批次刚生成、一条都还没审，全部 149 条都是 `pending`（149 = 当前固定输入下的 `total_count`，见第 2 节）。
+
+阶段性摄入 58 条、其中 40 条 `human_confirmed`、10 条 `rejected`、8 条 `unsupported` 时，剩余 91 条仍计为 `pending`：
+
+```json
+{
+  "human_confirmed": 40, "rejected": 10, "unsupported": 8, "pending": 91
+}
+```
+
+把这两个字段读成「已摄入记录的统计」会让 `sum(...) == total_count` 与阶段性摄入直接冲突：前者要求 149，后者只有 58。**完整批次覆盖由 `covers_full_batch` 单独表达，不由计数之和表达**，见 6.5。
 
 ## 2. 固定数据基线
 
@@ -320,8 +331,6 @@ A1 records → map_dataset() → persona 冲突标记 → apply_mapping_risk()
 }
 ```
 
-排序键：`(record_uid, segment_index, raw_fact_text)`，保证与输入顺序无关。
-
 `mapping_confidence`、`mapping_status`、`context_dependent` 三项是**聚合前的单来源值**，这是该字段最主要的价值：`_dedup()` 的保守聚合会把合并候选降级到最差来源的水平，但结论里看不出是哪个来源拖的。有了这三项，标注人能直接定位「这条候选降级成 needs_review 是因为来源 B 是跨分句指代」。
 
 `mapping_method` 无条件加入，不留「有差异才加」的条件分支：`mapping_status` 和 `mapping_confidence` 的来源解释离不开 method；当前即使各来源无差异，规则变化后也可能出现；它只存在于内存和私有校准正文，不影响主产物体积或 SHA。现在加入比以后升级私有 schema 便宜。
@@ -331,6 +340,24 @@ A1 records → map_dataset() → persona 冲突标记 → apply_mapping_risk()
 `annotation_score` 与 `semantic_support_review_pending` **只用于来源展示与追溯，不参与校准样本选择**，因此不违反 `#24` 非目标。
 
 不加入 `mapping_reason`：上述字段已足以解释哪个来源导致保守降级，过长的 reason 只会增加批次正文噪声。
+
+#### 派生属性：`occurrence_id`
+
+**字段仍然是 11 个。** `occurrence_id` 是从其中五个字段派生出来的属性，不计为第 12 个来源字段，因此不进 `canonical_payload()`——把它放进去会让排序键依赖自身子集的哈希。
+
+```python
+occurrence_id = "occ:" + sha256(canonical_json({
+    record_uid, source_domain, source_fact_text, segment_index, raw_fact_text
+}))
+```
+
+身份载荷**只含来源事实本身**，排除全部映射判断字段（`mapping_method`、`mapping_confidence`、`mapping_status`、`context_dependent`、`annotation_score`、`semantic_support_review_pending`）。理由：evidence 回指的是「哪一条来源文本」，不是「当时用了什么映射方法」；规则版本变化不该让已经完成的人工标注失效。
+
+用完整 SHA-256 不截短——这个 ID 会写进人工标注结果长期保存，截短带来的碰撞风险没有任何收益可以抵消。
+
+**唯一性的作用域是单个候选的 `source_occurrences` 列表**，不是全局。固定输入下实测：候选内零重复；全局 1978 条中 1971 个唯一，差额来自 5 组跨候选共享的来源身份（同一段原文同时支撑多个不同约束，候选 ID 不同但来源确实是同一条）。这是数据的正常性质，不是缺陷。
+
+排序键 `sort_key()` 相应改为四元组 `(record_uid, segment_index, raw_fact_text, canonical_json)`：前三项保持人类可读的自然顺序，末项作决胜位保证全序。**不直接拿 canonical JSON 单独当键**——JSON 里 `segment_index` 是数字字面量，整串做字符串比较时 `"10" < "9"`，而真实数据 `segment_index` 最大到 21，顺序会被打乱。
 
 ### 4.5 升级到独立产物文件的触发条件
 
@@ -358,8 +385,9 @@ evaluation/characterbench/calibration/
 ├── README.md                    # 标注协议、各层判断要点、MR4 分布说明
 ├── schema.py                    # CalibrationRecord / HumanAnnotation / AnnotationDecision
 ├── build_calibration_set.py     # builder
-└── manifests/
-    └── calibration_v0.1.json    # 不含原文的公开 manifest
+└── manifests/                   # 不含原文的公开产物，冻结规则见 7.2
+    ├── calibration_batch_v0.1.json
+    └── calibration_annotation_v0.1-*.json
 ```
 
 配套测试：`tests/evaluation/characterbench/calibration/`。
@@ -473,8 +501,7 @@ run_layer1 的 MR0 集合  ≠  calibration builder 的 MR0 集合
     },
 
     "evidence": {
-      "record_uid": null,
-      "segment_index": null,
+      "occurrence_id": null,
       "evidence_span": null
     },
 
@@ -578,8 +605,7 @@ value_boundary   topic + preferred_position
     "preferred_position": null
   },
   "evidence": {
-    "record_uid": "3cf5c04087ca",
-    "segment_index": 1,
+    "occurrence_id": "occ:9f2c1a…（64 位 sha256）",
     "evidence_span": "大哥是风写月"
   },
   "reviewer": "jiale",
@@ -597,8 +623,7 @@ value_boundary   topic + preferred_position
   "owner": {"role": "other", "entity_name": "风行涛"},
   "corrected_constraint": null,
   "evidence": {
-    "record_uid": "3cf5c04087ca",
-    "segment_index": 1,
+    "occurrence_id": "occ:4b7e03…（64 位 sha256）",
     "evidence_span": "父亲是风行涛"
   },
   "reviewer": "jiale",
@@ -620,20 +645,29 @@ value_boundary   topic + preferred_position
 
 ### 6.4 evidence 的校验规则
 
-`evidence` 三元组必须能唯一定位到一条 `source_occurrence`：
+`evidence` 通过 `occurrence_id` 唯一回指到**当前候选**的一条 `source_occurrence`。索引只在该候选的 `source_occurrences` 内建立：
 
 ```python
-assert evidence.record_uid
-assert evidence.segment_index is not None
-matched = [o for o in source_occurrences
-           if o.record_uid == evidence.record_uid
-           and o.segment_index == evidence.segment_index]
-assert len(matched) == 1                                  # 唯一定位
+occurrence_by_id = {o.occurrence_id(): o for o in source_occurrences}
+
+assert len(occurrence_by_id) == len(source_occurrences)   # 候选内身份唯一，否则 fail-fast
+assert evidence.occurrence_id in occurrence_by_id
 assert evidence.evidence_span.strip()                     # 非空
-assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
+assert evidence.evidence_span in occurrence_by_id[
+    evidence.occurrence_id
+].source_fact_text                                        # 精确子串
 ```
 
+第一条断言最重要：一旦同一候选内出现重复的 `occurrence_id`，直接报错，**不允许退化成「取第一条」**。
+
 后两条与 `layer1_5_types.validate_llm_output()` 对 `evidence_span` 的检查完全一致——空字符串是任何字符串的子串，所以必须单独拒空，否则 `"" in text` 会悄悄放过。同一个谓词因此可以同时校验人工标注和模型输出，两边结果可直接比对。
+
+#### 明确禁止
+
+- **不得按 `(record_uid, segment_index)` 定位。** 该二元组不保证唯一：同一 record 的两条不同 `source_fact_text` 可能在相同 `segment_index` 产出相同片段。
+- **不得要求 `occurrence_id` 全局唯一。** 作用域只到单个候选的 `source_occurrences`。跨候选共享身份是数据的正常性质（固定输入下 5 组、12 条候选），把它当错误会误杀合法数据。
+- **不得在找不到唯一项时取第一条。** 那会把本该 fail-fast 的来源歧义变成静默选择，且选择结果可能受输入顺序影响；人工 evidence 一旦错绑来源，后续校准、A3-L1.5 对比和结论追溯全部失真。
+- **`evidence` 不得重复保存 `record_uid` 或 `segment_index`。** 这两项已经存在于被指向的 `source_occurrence` 里，在 evidence 中再存一份只会制造可能不一致的第二份定位信息。需要时从 `occurrence_by_id[evidence.occurrence_id]` 读。
 
 ### 6.5 `completed_decisions.json` 的批次绑定与阶段性覆盖
 
@@ -654,12 +688,23 @@ assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
 ```python
 assert decisions.calibration_batch_version == batch.calibration_batch_version
 assert decisions.batch_artifact_sha256 == batch.artifact_sha256
-assert decisions.covered_candidate_count == len(decisions.records)
-assert decisions.batch_total_candidate_count == batch.total_count
-assert decisions.covers_full_batch == (
-    decisions.covered_candidate_count == decisions.batch_total_candidate_count
-)
+
+decision_ids = [record.mapping_candidate_id for record in decisions.records]
+decision_id_set = set(decision_ids)
+batch_id_set = set(batch.mapping_candidate_ids)
+
+assert len(decision_ids) == len(decision_id_set)   # 同一 candidate 不得出现两条 decision
+assert decision_id_set <= batch_id_set             # 不得混入其他批次的 candidate
+
+assert decisions.covered_candidate_count == len(decision_id_set)
+assert decisions.batch_total_candidate_count == len(batch_id_set)
+
+assert decisions.covers_full_batch == (decision_id_set == batch_id_set)
 ```
+
+**覆盖必须按 ID 集合判定，不能只比数量。** 只比数量时，下面三种错误文件都会通过：把同一条 candidate 重复 149 次；混入其他批次的 candidate；漏掉一条正确 candidate 再用一条错误 candidate 补足数量。第三种最危险——它数量正确、`covers_full_batch` 为真、`pending` 归零，一路走到「最终完成」，而实际上有一条候选从未被人看过。
+
+这组断言需要**私有批次在手**（`batch.mapping_candidate_ids` 不在公开 manifest 里，见 7.0），因此它属于 PR4 的摄入路径和持有私有批次的回归测试，不是公开可复算的检查。
 
 **阶段性摄入是合法状态，不是错误。** `covers_full_batch = false` 时摄入照常成功，`source_annotation_complete` 保持 `false`；只有 `covers_full_batch = true` 且 `pending` 归零，才允许 `source_annotation_complete = true`。原设计只描述了「149 条全部审核完成后统一校验」这一条路径，实际标注会分多次进行，那条路径下中途没有任何可校验的中间状态。
 
@@ -672,20 +717,20 @@ assert decisions.covers_full_batch == (
 与 `#23`（A3-L1.5 人工评估）的时序：
 
 ```text
-PR3  生成私有批次 + 公开 manifest
+PR3  生成私有批次 + 批次 manifest + preview.0（全部 pending）
   ↓
 sidecar  #23 在批次之外记录 L1.5 评估所需的附加字段
   ↓
 人工审核  产生 completed_decisions.json
   ↓
-PR4  摄入，human_confirmed 对下游可用
+PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游可用
 ```
 
 `#23` 的 sidecar **不写回批次正文**。批次一旦生成即冻结并绑定 SHA，任何写回都会让 `batch_artifact_sha256` 失效，进而让所有已产生的 decision 文件失配。
 
 ## 7. 公开 manifest
 
-`manifests/calibration_v0.1.json`：
+`manifests/calibration_batch_v0.1.json`：
 
 ```json
 {
@@ -799,6 +844,33 @@ def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
 
 该边界与 `#32`（发布 manifest 哈希自动生成与一致性门禁）冻结的隐私边界一致，两处不得分叉。
 
+### 7.2 批次 manifest 冻结，标注状态另出产物
+
+**批次 manifest 生成后不原地覆盖。** 它是受哈希和版本管理的发布产物，被 `completed_decisions.json` 的 `batch_artifact_sha256` 反向引用。就地改写会一次性造成四个后果：原 SHA 失效；已发布的历史状态被无声覆盖；外部 release index 或 detached sidecar 无法判断记录的 SHA 对应哪一次状态；58 条完成、92 条完成、149 条完成这些中间状态全部不可追溯。
+
+因此把「批次构成」和「标注进度」拆成两类产物：
+
+```text
+manifests/
+├── calibration_batch_v0.1.json                   # PR3 生成后冻结，SHA 永不变化
+├── calibration_annotation_v0.1-preview.0.json    # PR3 生成，全部 pending 的 t=0 状态
+├── calibration_annotation_v0.1-preview.1.json    # PR4 第一次摄入
+├── calibration_annotation_v0.1-preview.2.json    # PR4 第二次摄入
+└── calibration_annotation_v0.1-final.json        # covers_full_batch=true 且 pending=0
+```
+
+规则：
+
+- **批次 manifest 不含任何标注状态字段**，只描述选择结构（第 7 节全部内容）。把语义会随时间变化的字段放进一个声称冻结的产物，正是本节要消除的缺陷本身。
+- **`source_annotation_complete` / `source_decision_counts` / `covers_full_batch` / `covered_candidate_count` 只出现在 annotation 状态产物里**，每份顶层携带 `calibration_batch_version` 与 `batch_artifact_sha256` 与批次绑定。
+- **每次摄入产出新的一份，不修改任何已存在的一份。** 已发布的 preview 与批次 manifest 一样是冻结产物。
+- **当前状态一律以最新一份 annotation 状态产物为准**，批次 manifest 不表达标注进度，不存在「读到旧数字」的歧义。
+- **`-final` 唯一**，且只能在 `covers_full_batch = true` 且 `pending == 0` 时产生。
+- 批次内容若需变化（重新抽样、输入更新），**递增批次版本号到 `v0.2`，不覆盖 `v0.1`**。
+- 每一份产物的 SHA 由外部载体记录，见 `#32`——产物自身不保存自己的哈希。
+
+`#23` 的 sidecar 同样不写回批次正文，理由相同（见 6.6）。
+
 ## 8. Builder 的不变量断言
 
 builder 内部**只断言结构不变量**，不写死具体数字——否则 A1 输入或规则一变，builder 会炸在最需要重跑校准集的时刻：
@@ -863,11 +935,15 @@ assert counts == {
 | 22 | `evidence_span` 校验与 `layer1_5_types.validate_llm_output()` 同规则（非空、精确子串） |
 | 23 | 七个 selection group 的字段集合完全一致，不适用项为 `null` 而非缺失 |
 | 24 | `sum(source_decision_counts.values()) == total_count`，且 `source_annotation_complete == (pending == 0)`——派生而非硬编码 |
-| 25 | `evidence` 的 `(record_uid, segment_index)` 在 `source_occurrences` 中唯一命中 |
+| 25 | `evidence.occurrence_id` 在当前候选的 `source_occurrences` 中唯一命中；候选内出现重复 `occurrence_id` 时直接 fail-fast，不存在「取第一条」兜底 |
 | 26 | `candidate_id_digest` 与 ID 插入顺序无关，且任一 ID 变动都会使摘要改变 |
 | 27 | `completed_decisions.json` 的 `calibration_batch_version` / `batch_artifact_sha256` 与目标批次不符时摄入必须失败 |
-| 28 | `covers_full_batch = false` 的阶段性摄入成功，且 `source_annotation_complete` 保持 `false` |
-| 29 | `covered_candidate_count` 与实际 decision 条数不符时摄入必须失败 |
+| 28 | `covers_full_batch = false` 的阶段性摄入成功，且 `source_annotation_complete` 保持 `false`，未覆盖候选计为 `pending` |
+| 29 | `covered_candidate_count` 与实际唯一 candidate 数不符时摄入必须失败 |
+| 30 | decision 文件中同一 `mapping_candidate_id` 出现两次时摄入必须失败 |
+| 31 | decision 文件混入不属于该批次的 `mapping_candidate_id` 时摄入必须失败 |
+| 32 | 条数等于批次总数、但 ID 集合不等于批次全集时摄入必须失败（漏一条 + 补一条错的） |
+| 33 | PR4 摄入后批次 manifest 字节不变（SHA 不变），标注状态写入新的 annotation 产物 |
 
 第 4 条把已实测的「1899 条零不一致」固化为通用单元测试：
 
