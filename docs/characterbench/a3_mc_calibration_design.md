@@ -381,16 +381,27 @@ evaluation/characterbench/mapping/
 ├── layer1_mapper.py             # MappingCandidate 增加 source_occurrences 字段
 └── run_layer1.py                # 抽出共享映射链，见 5.4
 
-evaluation/characterbench/calibration/
+evaluation/characterbench/calibration/       # 根目录 = 纯内存 core
 ├── README.md                    # 标注协议、各层判断要点、MR4 分布说明
+├── __init__.py                  # 只导出 core API
 ├── schema.py                    # CalibrationRecord / HumanAnnotation / AnnotationDecision
+├── validation.py                # annotation 与 evidence 校验
+├── sampling.py                  # 确定性抽样规则
 ├── build_calibration_set.py     # builder
+├── io/                          # 持久化适配层（PR3/PR4 才创建）
+│   ├── serialize_batches.py     # PR3：私有批次序列化
+│   ├── generate_manifest.py     # PR3：公开批次 manifest 与 preview.0
+│   └── ingest_decisions.py      # PR4：读 decision，校验后产出新状态产物
 └── manifests/                   # 不含原文的公开产物，冻结规则见 7.2
     ├── calibration_batch_v0.1.json
     └── calibration_annotation_v0.1-*.json
 ```
 
 配套测试：`tests/evaluation/characterbench/calibration/`。
+
+**根目录与 `io/` 的划分是合同，不是习惯。** 无写盘门禁按 `calibration/*.py` **非递归**枚举模块：根目录新增的任何模块都自动进入门禁，`io/` 子包则天然在门禁之外。因此「这个模块能不能写盘」由它放在哪里决定，不由谁记得改测试名单决定。
+
+`io/` 在 PR3 之前**不创建**。空目录占位没有价值，而提前建包会让「PR2 不写盘」这条边界看起来已经被突破。
 
 ### 5.2 不进入公开仓库
 
@@ -421,6 +432,19 @@ A3-L1 mapping  →  A3-MC calibration        （与阶段顺序相反，且易�
 calibration.schema  →  mapping.source_occurrence        允许
 mapping.*           →  calibration.*                     禁止
 ```
+
+包内还有第二条方向约束，与上面这条同等强制：
+
+```text
+calibration.io  →  calibration core（根目录模块）        允许
+calibration core →  calibration.io                       禁止
+```
+
+**只靠「门禁不扫 `io/`」挡不住反向依赖。** core 里写 `from .io.serialize_batches import write_batches` 时，写盘代码不在被扫描的文件里，AST 黑名单只看到一次普通 import。所以依赖方向由独立的门禁强制，五种写法逐一覆盖——包括 `from . import io` 这种 `node.module` 为 `None`、只看模块名的实现会静默放过的写法。
+
+根包 `__init__.py` **只导出 core API**。`serialize_batches` / `generate_manifest` / `ingest_decisions` 不得从根包重新导出，调用方必须显式写 `from evaluation.characterbench.calibration.io.serialize_batches import ...`——否则写盘能力会伪装成 calibration 的普通核心能力，调用方看不出自己碰了文件系统。
+
+`io/` 内部仍分职责，且**不得重复实现 core 已有的判断**：schema 校验、集合完整性、decision 状态矩阵一律调用 core 的纯函数。I/O 层复制一份校验逻辑，就等于给同一条规则留了两个会各自漂移的实现。
 
 ### 5.4 共享映射链
 

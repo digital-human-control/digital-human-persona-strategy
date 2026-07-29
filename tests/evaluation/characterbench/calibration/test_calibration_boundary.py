@@ -1,8 +1,22 @@
-# PR2 的无写盘边界门禁。全包唯一一处，覆盖 calibration 目录下的**每个**模块。
+# PR2 的无写盘边界门禁。全包唯一一处，覆盖 calibration/ **根目录**的每个模块。
+#
+# 目录结构是合同，不是巧合：
+#   calibration/*.py     纯内存 core，全部强制进入本门禁；
+#   calibration/io/      持久化适配层（PR3 的批次序列化与 manifest 生成、PR4 的
+#                        decision 摄入），本门禁**刻意不递归**扫描它。
+#
+# 下面的 glob 不递归，所以 io/ 子包天然落在门禁之外，而根目录新增的任何模块都会
+# 自动落进来。这不是"顺手利用 glob 的偶然行为"——它就是边界本身，因此写成显式
+# 命名（_CORE_*）和这段注释，而不是留给后人自己去发现 glob 非递归。
 #
 # 为什么要有共享的一份而不是各模块各写一份：门禁的价值来自"没有例外"，散在各
-# 测试文件里的同名检查会各自漂移，而漏掉的那个模块正好就是能写盘的那个。这里按
-# 目录 glob 枚举模块，将来新增第六个模块会自动落进门禁，不需要有人记得补一行。
+# 测试文件里的同名检查会各自漂移，而漏掉的那个模块正好就是能写盘的那个。
+#
+# 与之配套的是依赖方向门禁（见文件末尾）：
+#   calibration.io → calibration core    允许
+#   calibration core → calibration.io    禁止
+# 只靠 glob 非递归**挡不住**反向依赖——core 里写 `from .io.serialize_batches
+# import write_batches` 时，写盘代码不在被扫描的文件里，AST 黑名单完全无感。
 #
 # 两层同时跑，缺一不可（项目 lead 的原话："AST 黑名单负责抓常见写盘，接口检查
 # 负责防止换一种写法绕过"）：
@@ -36,9 +50,17 @@ import pytest
 import evaluation.characterbench.calibration as calibration_package
 
 _PACKAGE_NAME = "evaluation.characterbench.calibration"
-_CALIBRATION_DIR = Path(calibration_package.__file__).parent
-_MODULE_PATHS = sorted(_CALIBRATION_DIR.glob("*.py"))
-_MODULE_IDS = [path.name for path in _MODULE_PATHS]
+
+# 非递归：只取 calibration/ 根目录的直接 .py 文件。io/ 子包不在其中，这是合同。
+_CORE_DIR = Path(calibration_package.__file__).parent
+_CORE_MODULE_PATHS = sorted(_CORE_DIR.glob("*.py"))
+_CORE_MODULE_IDS = [path.name for path in _CORE_MODULE_PATHS]
+
+# I/O 子包的名字。注意它与标准库的 io **同名但无关**：core 里 `import io` 拿到的
+# 是标准库，由 _FORBIDDEN_IMPORT_ROOTS 负责拦截；下面的依赖方向门禁拦的是
+# calibration 自己的 io 子包。两条规则各管一头，不要合并。
+_IO_SUBPACKAGE = "io"
+_IO_ABSOLUTE_PREFIX = f"{_PACKAGE_NAME}.{_IO_SUBPACKAGE}"
 
 _KNOWN_MODULES = frozenset({
     "__init__.py", "schema.py", "validation.py", "sampling.py",
@@ -115,7 +137,7 @@ def _parse(module_path: Path) -> ast.AST:
 # ---- 第一层：AST 黑名单 -------------------------------------------------------
 
 
-@pytest.mark.parametrize("module_path", _MODULE_PATHS, ids=_MODULE_IDS)
+@pytest.mark.parametrize("module_path", _CORE_MODULE_PATHS, ids=_CORE_MODULE_IDS)
 def test_module_makes_no_write_or_dynamic_dispatch_call(module_path):
     offenders = []
     for node in ast.walk(_parse(module_path)):
@@ -133,7 +155,7 @@ def test_module_makes_no_write_or_dynamic_dispatch_call(module_path):
     assert offenders == [], f"{module_path.name} 违反无写盘边界: {offenders}"
 
 
-@pytest.mark.parametrize("module_path", _MODULE_PATHS, ids=_MODULE_IDS)
+@pytest.mark.parametrize("module_path", _CORE_MODULE_PATHS, ids=_CORE_MODULE_IDS)
 def test_module_imports_no_filesystem_or_serialisation_root(module_path):
     roots = set()
     for node in ast.walk(_parse(module_path)):
@@ -211,7 +233,7 @@ def _interface_slots(module_path: Path):
     return slots
 
 
-@pytest.mark.parametrize("module_path", _MODULE_PATHS, ids=_MODULE_IDS)
+@pytest.mark.parametrize("module_path", _CORE_MODULE_PATHS, ids=_CORE_MODULE_IDS)
 def test_module_interface_accepts_no_output_sink(module_path):
     problems = []
     for key, name, annotation in _interface_slots(module_path):
@@ -238,16 +260,16 @@ def test_module_interface_accepts_no_output_sink(module_path):
 def test_boundary_gate_covers_every_module_and_is_not_vacuous():
     # 上面三条全部是 parametrize + "违规清单必须为空"的形态，glob 指错目录时它们
     # 会集体变成 0 个用例或空清单，全绿而什么都没查。这条守的就是门禁自己。
-    assert _CALIBRATION_DIR.parts[-3:] == ("evaluation", "characterbench", "calibration")
-    assert _KNOWN_MODULES <= set(_MODULE_IDS)
+    assert _CORE_DIR.parts[-3:] == ("evaluation", "characterbench", "calibration")
+    assert _KNOWN_MODULES <= set(_CORE_MODULE_IDS)
 
     call_nodes = sum(
-        1 for path in _MODULE_PATHS for node in ast.walk(_parse(path))
+        1 for path in _CORE_MODULE_PATHS for node in ast.walk(_parse(path))
         if isinstance(node, ast.Call)
     )
     assert call_nodes >= 50, call_nodes
 
-    slots = sum(len(_interface_slots(path)) for path in _MODULE_PATHS)
+    slots = sum(len(_interface_slots(path)) for path in _CORE_MODULE_PATHS)
     assert slots >= 90, slots
 
 
@@ -274,3 +296,110 @@ def test_public_api_is_exactly_all():
     exec(f"from {_PACKAGE_NAME} import *", namespace)  # noqa: S102
     starred = {name for name in namespace if not name.startswith("__")}
     assert sorted(starred) == sorted(declared)
+
+
+# ---- 第三层：依赖方向门禁 -----------------------------------------------------
+#
+# 冻结方向：
+#   calibration.io → calibration core    允许（I/O 层组合 core 的纯函数）
+#   calibration core → calibration.io    禁止
+#
+# 为什么上面两层挡不住反向依赖：它们只扫 _CORE_MODULE_PATHS 里的文件。core 里写
+# `from .io.serialize_batches import write_batches` 时，写盘代码在 io/ 里，不在被
+# 扫描的文件里，AST 黑名单看到的只是一次普通 import；接口检查看到的也只是一个
+# 普通可调用对象。没有这一层，"纯内存 core"这句话就只剩目录约定。
+
+
+def _io_dependency_offenders(tree: ast.AST) -> list[tuple[int, str]]:
+    """列出 core 模块里所有指向 calibration.io 子包的导入。
+
+    五种写法都要抓。少抓一种就等于没有门禁——绕过者只会用没被抓的那一种：
+
+        from .io.serialize_batches import write_batches   ImportFrom level=1 module="io.serialize_batches"
+        from .io import serialize_batches                 ImportFrom level=1 module="io"
+        from . import io                                  ImportFrom level=1 module=None ← 名字在 names 里
+        import evaluation...calibration.io.serialize_batches   Import
+        from evaluation...calibration.io import ...      ImportFrom level=0
+
+    第三种是唯一不能靠 node.module 判断的：`from . import io` 的 node.module 是
+    None，被导入的名字落在 node.names 里。只看 node.module 的实现会静默放过它，
+    而它恰好是最自然的写法。
+    """
+    offenders: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level > 0:
+                if module == _IO_SUBPACKAGE or module.startswith(f"{_IO_SUBPACKAGE}."):
+                    offenders.append((node.lineno, f"from .{module} import ..."))
+                elif not module:
+                    for alias in node.names:
+                        if alias.name == _IO_SUBPACKAGE:
+                            offenders.append((node.lineno, f"from . import {alias.name}"))
+            elif module == _IO_ABSOLUTE_PREFIX or module.startswith(f"{_IO_ABSOLUTE_PREFIX}."):
+                offenders.append((node.lineno, f"from {module} import ..."))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == _IO_ABSOLUTE_PREFIX or alias.name.startswith(
+                    f"{_IO_ABSOLUTE_PREFIX}."
+                ):
+                    offenders.append((node.lineno, f"import {alias.name}"))
+    return offenders
+
+
+@pytest.mark.parametrize("module_path", _CORE_MODULE_PATHS, ids=_CORE_MODULE_IDS)
+def test_core_module_does_not_import_io_subpackage(module_path):
+    offenders = _io_dependency_offenders(_parse(module_path))
+    assert offenders == [], (
+        f"{module_path.name} 反向依赖了 calibration.io 子包: {offenders}"
+    )
+
+
+# 每一条都必须被抓到。这份清单就是上面 docstring 里那五种写法的可执行版本——
+# 注释会过期，参数化用例不会。
+_IO_DEPENDENCY_VIOLATIONS = [
+    "from .io.serialize_batches import write_batches",
+    "from .io import serialize_batches",
+    "from . import io",
+    "from . import io as writer",
+    "import evaluation.characterbench.calibration.io.serialize_batches",
+    "from evaluation.characterbench.calibration.io import serialize_batches",
+    "from evaluation.characterbench.calibration.io.generate_manifest import build",
+]
+
+# 每一条都必须放过。第一条最关键：标准库 io 与 calibration.io 同名，这一层不负责
+# 它——它归 _FORBIDDEN_IMPORT_ROOTS 管。两条规则若在这里合并，失败信息会指向错误
+# 的原因，而修的人会去动错的那条规则。
+_IO_DEPENDENCY_ALLOWED = [
+    "import io",
+    "from io import StringIO",
+    "from .schema import CalibrationRecord",
+    "from . import schema",
+    "from .sampling import one_per_group",
+    "import evaluation.characterbench.calibration.schema",
+    "from evaluation.characterbench.mapping import source_occurrence",
+]
+
+
+@pytest.mark.parametrize("source", _IO_DEPENDENCY_VIOLATIONS)
+def test_io_dependency_gate_catches_every_known_form(source):
+    assert _io_dependency_offenders(ast.parse(source)) != [], source
+
+
+@pytest.mark.parametrize("source", _IO_DEPENDENCY_ALLOWED)
+def test_io_dependency_gate_does_not_over_reach(source):
+    assert _io_dependency_offenders(ast.parse(source)) == [], source
+
+
+def test_root_package_does_not_reexport_io():
+    # 根包只导出 core API。写盘能力必须显式从 calibration.io.* 导入，不能伪装成
+    # calibration 的普通核心能力——`from evaluation.characterbench.calibration
+    # import write_batches` 一旦成立，调用方就再也看不出自己碰了文件系统。
+    declared = set(calibration_package.__all__)
+    leaked = {name for name in declared if name.startswith(("write_", "read_", "load_", "dump_"))}
+    assert leaked == set(), f"根包 __all__ 泄漏了 I/O 接口: {sorted(leaked)}"
+
+    init_path = _CORE_DIR / "__init__.py"
+    assert _io_dependency_offenders(_parse(init_path)) == [], (
+        "__init__.py 不得从 io 子包重新导出任何东西"
+    )
