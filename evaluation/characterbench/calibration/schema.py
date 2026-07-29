@@ -4,8 +4,24 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional
 
-from evaluation.characterbench.mapping.layer1_mapper import MappingCandidate
+from evaluation.characterbench.mapping.layer1_mapper import (
+    _VALID_MAPPING_STATUSES,
+    _VALID_RISK_TIERS,
+    MappingCandidate,
+)
 from evaluation.characterbench.mapping.source_occurrence import SourceOccurrence
+
+# 刻意 import 这两个下划线名字，而不是在这里重列一遍 MR0-MR5 和两个 status。
+# layer1_mapper.py 在 _RISK_TIERS 上方写着"A3-MC等级表的唯一定义处……等级增删时
+# 只应该有一个地方需要改"。复制一份枚举等于给同一条规则留两个会各自漂移的实现，
+# 而漂移的方向恰好是"新增的等级在 mapping 侧合法、在 calibration 侧被拒"。
+# 跨模块引用私有名不好看，但比分叉便宜；把它们提升为公开 API 要动 mapping/，
+# 而 PR2 的隔离要求是最终 diff 不修改 mapping/。
+
+# flags 在 layer1_mapper 里是 mapping_risk_tier() 内部的字面量，没有可复用的
+# 命名常量，只能在这里列一份。test_schema.py 用一条测试把它钉死在
+# mapping_risk_tier() 真正能产出的集合上，这样这份副本不会静默漂移。
+VALID_RISK_FLAGS = frozenset({"context_dependent", "persona_resolution_pending"})
 
 
 class AnnotationDecision(str, Enum):
@@ -90,6 +106,19 @@ class RuleOutput:
     mapping_confidence: float
     mapping_status: str
     occurrence_count: int
+
+    def __post_init__(self) -> None:
+        # 反序列化路径上这是唯一一道门：PR3 的读取器直接构造 RuleOutput，
+        # from_candidate() 的任何前置检查都绕不到。
+        if self.mapping_status not in _VALID_MAPPING_STATUSES:
+            raise ValueError(
+                f"RuleOutput.mapping_status 必须属于 {sorted(_VALID_MAPPING_STATUSES)}，"
+                f"实际为 {self.mapping_status!r}"
+            )
+        if self.occurrence_count <= 0:
+            raise ValueError(
+                f"RuleOutput.occurrence_count 必须为正数，实际为 {self.occurrence_count}"
+            )
 
     @classmethod
     def from_candidate(cls, candidate: MappingCandidate) -> "RuleOutput":
@@ -189,6 +218,43 @@ class CalibrationRecord:
             raise ValueError("CalibrationRecord.mapping_risk_tier 不能为空")
         if not self.source_occurrences:
             raise ValueError("CalibrationRecord.source_occurrences 不能为空")
+
+        # 上面四条只查"非空"，非空的**错误值**一路畅通。下面五条补的是这个缺口。
+        if self.mapping_risk_tier not in _VALID_RISK_TIERS:
+            raise ValueError(
+                f"CalibrationRecord.mapping_risk_tier 必须属于 {sorted(_VALID_RISK_TIERS)}，"
+                f"实际为 {self.mapping_risk_tier!r}"
+            )
+
+        unknown_flags = set(self.mapping_risk_flags) - VALID_RISK_FLAGS
+        if unknown_flags:
+            raise ValueError(
+                f"CalibrationRecord.mapping_risk_flags 含未知取值 {sorted(unknown_flags)}，"
+                f"合法集合为 {sorted(VALID_RISK_FLAGS)}"
+            )
+
+        # MR0 ⟺ flags 非空。mapping_risk_tier() 里 MR0 只在 `if flags:` 分支
+        # 返回，其余分支走到时 flags 恒为空——两者各自合法但互相矛盾的记录，
+        # 描述的是规则根本产不出来的状态，只可能来自手改或错误的反序列化。
+        if (self.mapping_risk_tier == "MR0") != bool(self.mapping_risk_flags):
+            raise ValueError(
+                "CalibrationRecord 的 MR0 与 mapping_risk_flags 必须同时成立："
+                f"tier={self.mapping_risk_tier!r} flags={list(self.mapping_risk_flags)}"
+            )
+
+        if self.rule_output.occurrence_count != len(self.source_occurrences):
+            raise ValueError(
+                "CalibrationRecord.rule_output.occurrence_count 必须等于 "
+                f"source_occurrences 长度：{self.rule_output.occurrence_count} != "
+                f"{len(self.source_occurrences)}"
+            )
+
+        occurrence_ids = [o.occurrence_id() for o in self.source_occurrences]
+        if len(occurrence_ids) != len(set(occurrence_ids)):
+            raise ValueError(
+                "CalibrationRecord.source_occurrences 存在重复 occurrence_id，"
+                "evidence 将无法唯一定位来源"
+            )
 
     @classmethod
     def pending_from_candidate(

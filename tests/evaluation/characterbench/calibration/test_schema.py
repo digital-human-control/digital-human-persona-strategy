@@ -1,5 +1,7 @@
+import ast
 import dataclasses
 import inspect
+import textwrap
 from dataclasses import FrozenInstanceError
 
 import pytest
@@ -8,7 +10,9 @@ from evaluation.characterbench.calibration import build_calibration_set as build
 from evaluation.characterbench.calibration import sampling as sampling_module
 from evaluation.characterbench.calibration import schema as schema_module
 from evaluation.characterbench.calibration import validation as validation_module
+from evaluation.characterbench.mapping import layer1_mapper
 from evaluation.characterbench.calibration.schema import (
+    VALID_RISK_FLAGS,
     AnnotationDecision,
     CalibrationRecord,
     CorrectedConstraint,
@@ -192,6 +196,17 @@ def _direct_record(record, **overrides):
         ({"mapping_candidate_id": ""}, "mapping_candidate_id"),
         ({"mapping_risk_tier": ""}, "mapping_risk_tier"),
         ({"source_occurrences": ()}, "source_occurrences"),
+        # 以下六条守的是同一条路径上此前完全没有门的部分：非空检查放过了任何
+        # 非空的**错误值**。PR3 的反序列化器直接构造 CalibrationRecord，一份手改
+        # 过的批次 JSON 只要字段非空就能进来。
+        ({"mapping_risk_tier": "MR99"}, "mapping_risk_tier"),
+        ({"mapping_risk_tier": "mr0"}, "mapping_risk_tier"),
+        ({"mapping_risk_flags": ("context_dependant",)}, "mapping_risk_flags"),
+        # tier 与 flags 必须同时成立：MR0 ⟺ flags 非空（apply_mapping_risk 里
+        # MR0 只在 `if flags:` 分支返回，其余分支的 flags 恒为空）。两者各自
+        # 合法但互相矛盾时，记录描述的是一个规则produce不出来的状态。
+        ({"mapping_risk_tier": "MR0", "mapping_risk_flags": ()}, "MR0"),
+        ({"mapping_risk_flags": ("context_dependent",)}, "MR0"),
     ],
 )
 def test_direct_construction_enforces_post_init_guards(make_candidate, overrides, fragment):
@@ -204,6 +219,64 @@ def test_direct_construction_enforces_post_init_guards(make_candidate, overrides
     )
     with pytest.raises(ValueError, match=fragment):
         _direct_record(valid, **overrides)
+
+
+def test_direct_construction_rejects_occurrence_count_mismatch(make_candidate):
+    # occurrence_count 是聚合结果，不是可以独立填写的数字。它与
+    # source_occurrences 的长度不一致时，记录同时给出两个互相矛盾的来源数量，
+    # 而下游「定位导致降级的那个来源」正是按这个列表走的。
+    valid = CalibrationRecord.pending_from_candidate(
+        make_candidate(), batch="batch1", sampling_reason="测试"
+    )
+    bad_rule_output = dataclasses.replace(valid.rule_output, occurrence_count=999)
+    with pytest.raises(ValueError, match="occurrence_count"):
+        _direct_record(valid, rule_output=bad_rule_output)
+
+
+def test_direct_construction_rejects_duplicate_occurrence_ids(make_candidate):
+    # validation.py 已经在 evidence 定位时对重复 occurrence_id 直接 fail-fast，
+    # 但那要等到有人写 evidence 才触发。构造期就拒掉，坏记录进不了内存。
+    valid = CalibrationRecord.pending_from_candidate(
+        make_candidate(), batch="batch1", sampling_reason="测试"
+    )
+    only = valid.source_occurrences[0]
+    duplicated = (only, only)
+    bad_rule_output = dataclasses.replace(valid.rule_output, occurrence_count=2)
+    with pytest.raises(ValueError, match="occurrence_id"):
+        _direct_record(valid, source_occurrences=duplicated, rule_output=bad_rule_output)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "fragment"),
+    [
+        ({"mapping_status": "published"}, "mapping_status"),
+        ({"mapping_status": ""}, "mapping_status"),
+        ({"occurrence_count": 0}, "occurrence_count"),
+        ({"occurrence_count": -1}, "occurrence_count"),
+    ],
+)
+def test_rule_output_direct_construction_is_validated(make_candidate, overrides, fragment):
+    # RuleOutput 此前完全没有 __post_init__。它是 CalibrationRecord 里承载全部
+    # 机器判断的子对象，反序列化路径上同样只有构造器这一道门。
+    valid = CalibrationRecord.pending_from_candidate(
+        make_candidate(), batch="batch1", sampling_reason="测试"
+    ).rule_output
+    with pytest.raises(ValueError, match=fragment):
+        dataclasses.replace(valid, **overrides)
+
+
+def test_direct_construction_accepts_a_legitimate_mr0_record(make_candidate):
+    # 负向用例堆多了容易把守卫写成"什么都拒"。这条钉住合法的 MR0：
+    # flags 非空且 tier 为 MR0，必须能构造成功。
+    record = CalibrationRecord.pending_from_candidate(
+        make_candidate(context_dependent=True, mapping_risk_tier="MR0",
+                       mapping_risk_flags=["context_dependent"]),
+        batch="batch1",
+        sampling_reason="context_dependent 全覆盖",
+    )
+    assert record.mapping_risk_tier == "MR0"
+    assert record.mapping_risk_flags == ("context_dependent",)
+    assert _direct_record(record).mapping_risk_flags == ("context_dependent",)
 
 
 def _calibration_dataclasses():
@@ -344,3 +417,37 @@ def test_record_persona_id_and_character_name_are_not_swapped(make_candidate):
     )
     assert record.persona_id == "persona_alpha"
     assert record.character_name == "测试角色"
+
+
+def test_valid_risk_flags_matches_what_mapping_risk_tier_can_emit():
+    # VALID_RISK_FLAGS 是 calibration 侧的一份副本——layer1_mapper 里 flags 是
+    # mapping_risk_tier() 内部的字面量，没有可复用的命名常量（MR 等级表有，所以
+    # 那两个是 import 过来的，没有复制）。
+    #
+    # 副本的风险是单向漂移：mapping 侧新增一个 flag，calibration 侧不知道，于是
+    # 合法记录在构造期被拒。这条测试扫 mapping_risk_tier() 的源码，把所有
+    # flags.append("...") 的字面量收齐，与副本比对——新增 flag 时这里先红。
+    source = inspect.getsource(layer1_mapper.mapping_risk_tier)
+    tree = ast.parse(textwrap.dedent(source))
+
+    emitted = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Attribute) and func.attr == "append"):
+            continue
+        if not (isinstance(func.value, ast.Name) and func.value.id == "flags"):
+            continue
+        for arg in node.args:
+            assert isinstance(arg, ast.Constant) and isinstance(arg.value, str), (
+                "flags.append() 的参数不再是字符串字面量，这条测试的扫描方式已失效，"
+                "必须改扫描而不是删测试"
+            )
+            emitted.add(arg.value)
+
+    assert emitted, "没有从 mapping_risk_tier() 里扫到任何 flags.append()，扫描已失效"
+    assert emitted == set(VALID_RISK_FLAGS), (
+        f"mapping 侧能产出 {sorted(emitted)}，calibration 侧的副本是 "
+        f"{sorted(VALID_RISK_FLAGS)}，两者已漂移"
+    )

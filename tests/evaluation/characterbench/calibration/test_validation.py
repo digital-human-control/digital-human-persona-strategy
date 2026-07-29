@@ -261,12 +261,29 @@ def test_rejected_and_unsupported_forbid_corrected_constraint_and_matches(make_c
 
 
 def test_duplicate_occurrence_id_fails_without_first_match_fallback(make_candidate):
+    # CalibrationRecord.__post_init__ 现在也拒重复 occurrence_id，所以这条记录
+    # 已经**构造不出来**了，必须绕过构造器才能测到 validator 这一层。
+    #
+    # 为什么两层都要留：构造器守的是"坏记录进不了内存"，validator 守的是
+    # "evidence 定位不得退化成取第一条"。两者的触发时机不同——构造器在批次载入时
+    # 就炸，validator 在标注校验时炸；而 validator 也可能被喂入并非由本进程构造的
+    # 记录。删掉任何一层，另一层都不会变红，所以必须各自钉住。
     occurrence = make_candidate().source_occurrences[0]
-    record = pending_record(make_candidate, source_occurrences=[occurrence, occurrence])
+    record = pending_record(make_candidate)
+    object.__setattr__(record, "source_occurrences", (occurrence, occurrence))
+
     problems = validate_calibration_record(record)
     assert problems == [
         "当前候选存在重复 occurrence_id，无法唯一定位 evidence；禁止取第一条"
     ]
+
+
+def test_constructor_rejects_duplicate_occurrence_id_before_validation(make_candidate):
+    # 上面那条要靠 object.__setattr__ 才能造出坏记录，本身就是构造器已经拦住的
+    # 证明——但那是间接证明，构造器守卫删掉后上面那条仍然全绿。这条直接钉住。
+    occurrence = make_candidate().source_occurrences[0]
+    with pytest.raises(ValueError, match="occurrence_id"):
+        pending_record(make_candidate, source_occurrences=[occurrence, occurrence])
 
 
 def test_evidence_must_belong_to_current_candidate(make_candidate):
