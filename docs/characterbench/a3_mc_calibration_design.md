@@ -2,12 +2,23 @@
 
 ## 1. 范围与阶段边界
 
-`#24` 分两个阶段：
+`#24` 分两个阶段，第二阶段再拆为四个 PR：
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| 第一阶段 | 映射风险 schema（MR0-MR5）与发布审计池解耦 | PR #27，`feature/issue-24-mapping-risk-tier` |
-| 第二阶段 | 两批人工校准集 | 本文，`feature/issue-24-calibration-set` |
+| 第一阶段 | 映射风险 schema（MR0-MR5）与发布审计池解耦 | PR #27，已合并 |
+| 第二阶段 | 两批人工校准集 | 本文，拆为 PR1–PR4 |
+
+第二阶段的 PR 划分：
+
+| PR | 内容 | 分支 |
+| --- | --- | --- |
+| PR1 | `SourceOccurrence` 来源快照结构与共享映射链 | PR #28，`feature/issue-24-pr1-source-occurrence` |
+| PR2 | 校准集核心：分层抽样、不变量断言、`pending` 模板 | PR #29，`feature/issue-24-pr2-calibration-core` |
+| PR3 | 私有批次序列化、公开 manifest、真实固定输入下的 149 条验收 | 待开 |
+| PR4 | `completed_decisions.json` 摄入（阶段性与最终两种状态） | 待开 |
+
+**PR1/PR2 只使用构造数据。** 真实固定输入的条数（149 及其分解）在 PR3 之前不进入任何生产代码或测试——包括「不等于某个数」这类反向断言，那同样是在赋予它意义。第 2 节的固定数据基线是 **PR3 的验收基线**，不是 PR1/PR2 的。
 
 本文只覆盖第二阶段。
 
@@ -15,41 +26,45 @@
 
 ### 1.1 `#24` 的关闭条件
 
-**代码合并不是关闭条件。** builder 的初始输出是 149 条 `decision="pending"` 的空模板，合并实现 PR 只意味着「能生成校准集」，不意味着「校准完成」。
+**代码合并不是关闭条件。** builder 的初始输出是一批 `decision="pending"` 的空模板，合并实现 PR 只意味着「能生成校准集」，不意味着「校准完成」。
 
 `#24` 仅在以下条件**全部**满足后关闭：
 
-1. builder、schema 和测试合入；
+1. PR1–PR4 全部合入；
 2. 固定输入生成 Batch 1 / Batch 2；
-3. 149 条记录全部完成审核，不再存在 `pending`；
+3. 全部记录完成审核，不再存在 `pending`；
 4. `completed_decisions.json` 通过 schema 与集合完整性校验；
-5. 公开 manifest 的 candidate ID、计数和 decision 统计与私有结果一致。
+5. 公开 manifest 的计数、版本与聚合摘要和私有结果一致。
 
-公开 manifest 从 builder 生成时就带这两个字段，随标注进度更新。
+第 5 条**不再包含逐条 candidate ID 比对**——公开 manifest 不保存 ID 列表，见第 7 节。
 
-builder 初始状态：
+公开 manifest 从 builder 生成时就带这两个字段，随标注进度更新：
 
 ```json
 {
-  "annotation_complete": false,
-  "decision_counts": {
-    "human_confirmed": 0, "rejected": 0, "unsupported": 0, "pending": 149
+  "source_annotation_complete": false,
+  "source_decision_counts": {
+    "human_confirmed": 0, "rejected": 0, "unsupported": 0, "pending": 0
   }
 }
 ```
 
-人工审核完成状态：`pending` 归零，其余三项由 `completed_decisions.json` 统计得出，三者之和等于 `total_count`。
+字段名带 `source_` 前缀，是因为这两项统计的是**本批校准来源**的标注状态，而不是下游 P 快照的标注状态。#10 的 manifest 里有形状相同、语义不同的字段，不加前缀两者会在跨 Issue 讨论中被当成同一个东西。
 
-两条不变量：
+`source_annotation_complete` 是**派生值，不得硬编码**：
 
 ```python
-assert sum(decision_counts.values()) == total_count
-assert annotation_complete == (decision_counts["pending"] == 0)
+assert sum(source_decision_counts.values()) == total_count
+assert source_annotation_complete == (source_decision_counts["pending"] == 0)
 ```
 
 decision 统计不暴露 CharacterBench 原文。
 
+**这两个字段描述的是「当前已摄入的 decision」，不等于「整批已审核完」。** 阶段性摄入下 `pending` 可能仍大于 0 而摄入本身是成功的——完整批次覆盖由 `covers_full_batch` 单独表达，见 6.5。
+
 ## 2. 固定数据基线
+
+**本节全部数字是 PR3 的验收基线，不是 PR1/PR2 的。** PR1/PR2 只使用构造数据，这些数字不进入它们的生产代码或测试（见 1 节）。
 
 本文全部数量绑定以下输入：
 
@@ -85,7 +100,7 @@ Batch 2  persona_resolution_pending 剩余（35 - 交集 1） 34
 
 Batch 1 + Batch 2 的 MR0 部分合计 58 + 34 = 92，**必须等于全部 MR0**。
 
-Batch 1 同时作为 `#23` A3-L1.5 的主要人工评估集。
+Batch 1 同时作为 `#23` A3-L1.5 的主要人工评估集。`#23` 所需的附加字段以 **sidecar** 形式记录在批次之外，不写回批次正文——时序见 6.6。
 
 ### 3.1 分层多样性键
 
@@ -620,6 +635,53 @@ assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
 
 后两条与 `layer1_5_types.validate_llm_output()` 对 `evidence_span` 的检查完全一致——空字符串是任何字符串的子串，所以必须单独拒空，否则 `"" in text` 会悄悄放过。同一个谓词因此可以同时校验人工标注和模型输出，两边结果可直接比对。
 
+### 6.5 `completed_decisions.json` 的批次绑定与阶段性覆盖
+
+标注结果回写到 `completed_decisions.json`，由 **PR4** 摄入。该文件**必须在顶层绑定它所针对的批次**：
+
+| 字段 | 含义 |
+| --- | --- |
+| `calibration_batch_version` | 所针对的批次版本 |
+| `batch_artifact_sha256` | 该批次私有产物的 SHA-256 |
+| `covers_full_batch` | 是否覆盖整批 |
+| `covered_candidate_count` | 本文件实际包含的 decision 条数 |
+| `batch_total_candidate_count` | 该批次的总条数 |
+
+**没有这五个字段，一份 decision 文件无法证明自己是针对哪一批产生的。** 批次重生成后 candidate ID 可能整体变化，一份不带批次绑定的 decision 文件会静默地被套用到错误的批次上——每条 ID 都匹配不上，或者更糟，部分匹配上了。
+
+摄入时的校验：
+
+```python
+assert decisions.calibration_batch_version == batch.calibration_batch_version
+assert decisions.batch_artifact_sha256 == batch.artifact_sha256
+assert decisions.covered_candidate_count == len(decisions.records)
+assert decisions.batch_total_candidate_count == batch.total_count
+assert decisions.covers_full_batch == (
+    decisions.covered_candidate_count == decisions.batch_total_candidate_count
+)
+```
+
+**阶段性摄入是合法状态，不是错误。** `covers_full_batch = false` 时摄入照常成功，`source_annotation_complete` 保持 `false`；只有 `covers_full_batch = true` 且 `pending` 归零，才允许 `source_annotation_complete = true`。原设计只描述了「149 条全部审核完成后统一校验」这一条路径，实际标注会分多次进行，那条路径下中途没有任何可校验的中间状态。
+
+### 6.6 `human_confirmed` 由谁产生
+
+`human_confirmed` **由本 Issue 的人工审核产生**，写入 `completed_decisions.json`，经 **PR4** 摄入后成为下游可用的确认结果。
+
+**`#10`（A3-L2）不重复标注。** 它消费 PR4 摄入后的确认结果，只有 `human_confirmed` 的约束才进入 P 候选流程。#10 不得自行把未确认的约束当作已确认——否则「规则改了」和「人的判断变了」在事后无法区分，而这正是校准集存在的意义。
+
+与 `#23`（A3-L1.5 人工评估）的时序：
+
+```text
+PR3  生成私有批次 + 公开 manifest
+  ↓
+sidecar  #23 在批次之外记录 L1.5 评估所需的附加字段
+  ↓
+人工审核  产生 completed_decisions.json
+  ↓
+PR4  摄入，human_confirmed 对下游可用
+```
+
+`#23` 的 sidecar **不写回批次正文**。批次一旦生成即冻结并绑定 SHA，任何写回都会让 `batch_artifact_sha256` 失效，进而让所有已产生的 decision 文件失配。
 
 ## 7. 公开 manifest
 
@@ -635,6 +697,7 @@ assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
   "mapping_risk_schema_version": "a3_mc_v0.1",
 
   "selection_algorithm_version": "semantic_group_round_robin_v1",
+  "candidate_id_digest_version": "candidate_id_digest_v1",
   "all_mr0_count": 92,
   "total_count": 149,
 
@@ -648,7 +711,28 @@ assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
 }
 ```
 
-按 selection group 而不是按 batch 保存 ID，是因为只存 `batch1_candidate_ids` / `batch2_candidate_ids` 时，无法从公开 manifest 判断 Batch 2 里某个 ID 属于 persona resolution core 还是 MR1-MR4 还是 auto control。按组保存后，公开 manifest 自身就能验证：选择规则、每层 ID、组覆盖、persona 多样性、是否进入第二轮、数量是否与私有批次一致。
+按 selection group 而不是按 batch 组织，是因为只给出 batch 级统计时，无法从公开 manifest 判断 Batch 2 的构成里哪些来自 persona resolution core、哪些来自 MR1-MR4、哪些来自 auto control。按组组织后，公开 manifest 自身就能验证：选择规则、每层规模、组覆盖、persona 多样性、是否进入第二轮。
+
+### 7.0 公开 manifest 不保存 candidate ID 列表
+
+**公开 manifest 不含完整 candidate ID 列表，也不含逐 candidate 哈希。** 每组只给出计数和一个**聚合摘要**。
+
+原设计给每个 selection group 存 `candidate_ids: ["cand:...", ...]`，理由是「公开 manifest 自身就能与私有批次逐条比对」。这个理由不成立：
+
+- CharacterBench 候选集对任何拿到原始数据的人都是可枚举的。公开一组 candidate ID，等于公开「这些具体条目被选进了人工校准集」——**成员关系本身就是要保护的信息**，而不只是原文。
+- 换成逐 candidate 哈希没有任何改善：持有完整候选集的人可以对每个 ID 逐一求哈希再做匹配，防护强度为零。
+
+**聚合摘要**则不同：它是对整组 ID 集合的一次哈希，要匹配就必须先猜中完整子集，组合空间上不可行；而持有私有批次的人可以直接重算并比对，完整性验证能力不受影响。
+
+`candidate_id_digest_v1` 定义（写进 manifest 顶层，随算法变更递增）：
+
+```python
+def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
+    payload = "\n".join(sorted(candidate_ids))          # 码位升序，与插入顺序无关
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+```
+
+**代价要说清楚：** 去掉 ID 列表后，「七组两两不相交」这条不变量**不再能从公开 manifest 自证**。它下沉为 builder 内部断言（第 8 节）和持有私有批次的回归测试。这是隐私边界带来的真实损失，不要假装公开 manifest 仍然具备该能力。
 
 ### 7.1 selection group 的统一结构
 
@@ -663,7 +747,7 @@ assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
 | `selected_count` | 实际选中条数 |
 | `selected_unique_persona_count` | 选中候选覆盖的不同 persona 数 |
 | `second_round_used` | 是否进入第二轮补齐 |
-| `candidate_ids` | 该组的 candidate ID 列表 |
+| `candidate_id_digest` | 该组 candidate ID 集合的聚合摘要（见 7.0），**不是 ID 列表** |
 
 当前固定输入下的实测值（`selected_unique_persona_count` 与 `second_round_used` 中标注「运行时」的项由 builder 实际运行填写，**不预设**）：
 
@@ -688,7 +772,7 @@ assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
   "selected_count": 10,
   "selected_unique_persona_count": 10,
   "second_round_used": true,
-  "candidate_ids": ["cand:..."]
+  "candidate_id_digest": "3f2a…（64 位十六进制）"
 }
 ```
 
@@ -703,7 +787,7 @@ assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
   "selected_count": 58,
   "selected_unique_persona_count": 29,
   "second_round_used": false,
-  "candidate_ids": ["cand:..."]
+  "candidate_id_digest": "9c81…（64 位十六进制）"
 }
 ```
 
@@ -711,7 +795,9 @@ assert evidence.evidence_span in matched[0].source_fact_text   # 精确子串
 
 **`batch2_persona_resolution_pending` 的 34 条只来自 3 个 persona。** 这不是抽样问题——`persona_resolution_pending` 源于角色同名冲突，少数角色会带来大量候选。标注这一组时实际是在裁决 **3 组同名冲突**，一旦某组判定为「应合并」或「应拆分」，该 persona 下的全部候选会同时定性。README 应提示标注人按 persona 分组处理，而不是逐条独立判断。
 
-**公开 manifest 可以记录 candidate ID，但不得加入**：evidence span、原文摘要、人物关系内容、任何可还原原文的拼接字段。`diversity_key` 记录的是**字段名**（如 `"relation"`），不是取值——取值分布如 `身份背景 / 社会关系` 属于 CharacterBench 的 domain 词表，不进公开 manifest。
+**公开 manifest 不得加入**：完整 candidate ID 列表、逐 candidate 哈希、evidence span、原文摘要、人物关系内容、任何可还原原文的拼接字段。`diversity_key` 记录的是**字段名**（如 `"relation"`），不是取值——取值分布如 `身份背景 / 社会关系` 属于 CharacterBench 的 domain 词表，不进公开 manifest。
+
+该边界与 `#32`（发布 manifest 哈希自动生成与一致性门禁）冻结的隐私边界一致，两处不得分叉。
 
 ## 8. Builder 的不变量断言
 
@@ -723,7 +809,9 @@ assert batch1_mr0_ids | batch2_mr0_ids == all_mr0_ids
 assert not (batch1_mr0_ids & batch2_mr0_ids)
 assert batch2_mr0_ids == persona_resolution_pending_ids - context_dependent_ids
 
-# 全部七个 selection group 两两不重叠
+# 全部七个 selection group 两两不重叠。
+# 断言对象是 builder 内存中的选择结果，不是公开 manifest——manifest 只留
+# 聚合摘要（见 7.0），无法从外部复算这条不变量。
 for a, b in itertools.combinations(selection_groups.values(), 2):
     assert not (a.candidate_ids & b.candidate_ids)
 
@@ -764,18 +852,22 @@ assert counts == {
 | 11 | 语义组内 persona 全被占用时仍出样本（组覆盖优先于 persona 多样性） |
 | 12 | 第二轮补齐按组内剩余数降序，不按键字典序 |
 | 13 | batch1 ∪ batch2 覆盖全部 MR0 且两批不相交 |
-| 14 | 公开 manifest 不含任何原文字段 |
-| 15 | 所有 selection group 的 candidate ID 两两不重叠 |
+| 14 | 公开 manifest 不含任何原文字段，也不含 candidate ID 列表或逐 candidate 哈希 |
+| 15 | 所有 selection group 的 candidate ID 两两不重叠（对 builder 内存结果断言） |
 | 16 | auto control 来自完整 audit pool，但不重复已进入 MR0 core 的候选 |
 | 17 | 四种 decision 的字段状态约束（`corrected_constraint` 必填/必空、`matches_rule_output` 仅 `human_confirmed` 非空） |
 | 18 | `corrected_constraint` 能表达 identity_fact / relationship / value_boundary 三类结果 |
 | 19 | `run_layer1` 与 calibration builder 使用同一共享映射链，得到完全相同的 MR 集合 |
-| 20 | manifest 各 selection group 的 ID、计数与私有 batch 完全一致 |
+| 20 | manifest 各 selection group 的计数与 `candidate_id_digest` 可由私有 batch 复算得出，逐项一致 |
 | 21 | `used_persona_ids` 每层重置——同一 persona 可以在不同层各被抽中一次 |
 | 22 | `evidence_span` 校验与 `layer1_5_types.validate_llm_output()` 同规则（非空、精确子串） |
 | 23 | 七个 selection group 的字段集合完全一致，不适用项为 `null` 而非缺失 |
-| 24 | `sum(decision_counts.values()) == total_count`，且 `annotation_complete == (pending == 0)` |
+| 24 | `sum(source_decision_counts.values()) == total_count`，且 `source_annotation_complete == (pending == 0)`——派生而非硬编码 |
 | 25 | `evidence` 的 `(record_uid, segment_index)` 在 `source_occurrences` 中唯一命中 |
+| 26 | `candidate_id_digest` 与 ID 插入顺序无关，且任一 ID 变动都会使摘要改变 |
+| 27 | `completed_decisions.json` 的 `calibration_batch_version` / `batch_artifact_sha256` 与目标批次不符时摄入必须失败 |
+| 28 | `covers_full_batch = false` 的阶段性摄入成功，且 `source_annotation_complete` 保持 `false` |
+| 29 | `covered_candidate_count` 与实际 decision 条数不符时摄入必须失败 |
 
 第 4 条把已实测的「1899 条零不一致」固化为通用单元测试：
 
@@ -790,10 +882,10 @@ assert sorted({o.segment_index for o in occ}) == c.segment_indices
 ## 10. 非目标
 
 - 不根据 annotation score 选择映射样本；
-- 不完成正式 P 快照发布（属 `#10` A3-L2）；
+- 不完成正式 P 快照发布（属 `#10` A3-L2）——`#10` 消费 PR4 摄入后的 `human_confirmed`，不重复标注（见 6.6）；
 - 不修改 A3-L1 的 constraint 抽取规则或 candidate ID 规则；
 - 不修改 `layer1_candidates.json` / `.csv` 字段契约；
 - 不弃用五个扁平来源列表；
 - 不新增 `layer1_source_occurrences.json`（触发条件见 4.5）；
 - 不做实体消解：`owner.entity_name` 是给人读的名字，不解析成 entity_id；
-- 不处理跨平台 LF 与 manifest 自动生成（另行 CHORE，顺序为先 LF 后 SHA）。
+- 不处理跨平台 LF（已由 `#31` 完成）与 manifest 哈希自动生成及一致性门禁（属 `#32`，排在 PR3 冻结产物合同之后）。
