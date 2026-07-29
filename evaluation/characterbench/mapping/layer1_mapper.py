@@ -30,6 +30,7 @@ from typing import Any, Optional
 from persona_schema import IdentitySubtype
 
 from .relation_keywords import match_relation, starts_with_relation_keyword
+from .source_occurrence import SourceOccurrence
 
 _AUTO_MAPPED_THRESHOLD = 0.8
 # MR3（中置信度规则命中）的下界。上界直接引用_AUTO_MAPPED_THRESHOLD，
@@ -164,11 +165,24 @@ class MappingCandidate:
     source_fact_texts: list[str] = field(default_factory=list)  # 全部来源原文
     segment_indices: list[int] = field(default_factory=list)  # 全部来源片段位置
     context_dependent: bool = False
+    # A3-MC（#24）内部字段：去重前每个来源的完整快照，由_dedup()在保守聚合
+    # 之前填充。刻意不进to_dict()——见下方to_dict()和
+    # docs/characterbench/a3_mc_calibration_design.md 4.2。
+    # compare=False：来源快照是追溯信息，不是候选身份的一部分。
+    source_occurrences: list[SourceOccurrence] = field(
+        default_factory=list, repr=False, compare=False,
+    )
     # 最终由dedup阶段填充，不在构造时决定——见_dedup()里的说明
     mapping_candidate_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d = dict(self.__dict__)
+        # A3-MC内部字段，只在内存里给校准builder用，不进A3-L1产物。
+        # 这里用的是dict(self.__dict__)，新增字段会自动混进来，所以必须显式
+        # pop——1820/1899(95.8%)的候选只有一个occurrence，序列化等于把顶层
+        # 字段逐字复制一遍，candidates.json会涨33%，还会连带改CSV列、产物
+        # SHA和v4.15 manifest基线。
+        d.pop("source_occurrences", None)
         d["source_record_uids"] = list(self.source_record_uids)
         d["mapping_risk_flags"] = list(self.mapping_risk_flags)
         return d
@@ -529,7 +543,17 @@ def _dedup(candidates: list[MappingCandidate]) -> list[MappingCandidate]:
 
     result = []
     for key, group in groups.items():
+        # 必须在任何聚合之前快照。下面的保守聚合会把代表候选的
+        # mapping_confidence/mapping_status/context_dependent改成整组最差的值，
+        # 聚合之后再快照就会把合并结论错误地写回单来源记录，
+        # "是哪个来源导致降级"也就查不出来了。
+        occurrences = sorted(
+            (SourceOccurrence.from_candidate(c) for c in group),
+            key=lambda o: o.sort_key(),
+        )
+
         representative = min(group, key=lambda c: c.source_record_uid)
+        representative.source_occurrences = occurrences
         representative.occurrence_count = len(group)
         representative.source_record_uids = sorted({c.source_record_uid for c in group})
         representative.source_domains = sorted({c.source_domain for c in group})
