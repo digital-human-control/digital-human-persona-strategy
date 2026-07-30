@@ -1,6 +1,22 @@
 # A3-MC PR1：SourceOccurrence 与共享映射链 实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+## 执行状态与环境修订（2026-07-30）
+
+**本计划已执行完毕，是执行记录，不是待执行指令。**
+
+对应的 PR #28 已于 2026-07-29 合并进 `dev-persona`（合并提交 `3294aff`）。下文 Task 1–5 的逐步指令只反映 2026-07-25 当时的实现路径，**不得重新执行**；当前合同以 #28 的最终 diff 和 `docs/characterbench/a3_mc_calibration_design.md` 为准。
+
+本次修订只改三件会误导执行者的事实，不重写实施轨迹：
+
+- **分支名**：原文三处写作 `feature/issue-24-calibration-set`，#28 实际使用的是 `feature/issue-24-pr1-source-occurrence`。这一处尤其危险——`feature/issue-24-calibration-set` 是一个**真实存在**的分支（本地与远端都有），所以 Task 1 的分支守卫会静默通过，然后把 PR1 的工作提交到错误分支上，而不是响亮地失败。已改为实际分支名。
+- **pytest 参数的故障归因**：原文把 `[WinError 5] 拒绝访问` 归给「OneDrive 中文路径」，实测不成立，已拆开重写（见 Global Constraints）。
+- **agentic 抬头**：改为明确禁止重跑。
+
+同一处 pytest 归因错误也存在于 PR2 计划 `docs/superpowers/plans/2026-07-26-a3-mc-pr2-calibration-core.md`，已在 PR #29 中一并修正，两份计划表述保持一致。
+
+---
+
+> **For agentic workers:** 本计划已完成执行（见上方「执行状态与环境修订」），**不要重新执行任何 Task**。历史执行方式为 superpowers:subagent-driven-development 或 superpowers:executing-plans 逐任务实现，步骤使用 checkbox (`- [ ]`) 语法跟踪。
 
 **Goal:** 让 `MappingCandidate` 在内存中保留去重前每个来源的完整快照，并把「映射 → persona 同名冲突标记 → 风险定级」这条链抽成 `run_layer1` 与后续校准 builder 共用的单一实现，全过程不改变 A3-L1 主产物的任何字节。
 
@@ -11,13 +27,15 @@
 ## Global Constraints
 
 - **Python 解释器一律用项目 uv 环境**：`.venv/Scripts/python.exe`。不新建环境、不额外下载 Python。
-- **跑 pytest 必须带** `--basetemp=.pytest_tmp -p no:cacheprovider`，否则 OneDrive 中文路径下会报 `[WinError 5] 拒绝访问`。跑完删除 `.pytest_tmp`。
+- **跑 pytest 必须带** `--basetemp=.pytest_tmp -p no:cacheprovider`，跑完删除 `.pytest_tmp`。两个参数各治一件互不相干的事，都是环境问题，不要为此改代码：
+  - `--basetemp=.pytest_tmp`——不带它时 pytest 默认 basetemp 是 `C:\Users\<user>\AppData\Local\Temp\pytest-of-<user>`，本机上该目录不可枚举，pytest 在 `os.scandir()` 处直接抛 `PermissionError: [WinError 5] 拒绝访问`，所有使用 `tmp_path` 的测试集体 ERROR。**这条与 OneDrive 和中文路径无关**，默认 temp 根本不在 OneDrive 下。
+  - `-p no:cacheprovider`——阻止 `.pytest_cache/` 写进 OneDrive 同步的仓库目录。不带它不会报错，属于卫生要求。
 - **不得改动**：A3-L1 抽取规则、`dedup_key()`、`_stable_candidate_id()`、`mapping_status` 判定逻辑、`layer1_candidates.json` / `.csv` 的字段集合。
 - **不得改动**：`verify_release_csv.py` 的 `_AUDIT_FILE`、审计记录中的 `reviewer_type`、`audits/layer1_v4_14/` 下任何文件。
 - **模块依赖单向**：`calibration.* → mapping.*` 允许，`mapping.* → calibration.*` 禁止。本 PR 不创建 `calibration/` 目录。
 - **固定输入基线**（`input_sha256 = e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f`）：候选 1899、auto_mapped 34、needs_review 1865、`MR0=92 MR1=247 MR2=994 MR3=472 MR4=60 MR5=34`、occurrence 分布 `{1: 1820, 2: 79}`。本 PR 后这些数字必须一字不变。
 - 设计依据：`docs/characterbench/a3_mc_calibration_design.md` 第 4、5 节。
-- 分支：`feature/issue-24-calibration-set`。
+- 分支：`feature/issue-24-pr1-source-occurrence`。
 
 ---
 
@@ -40,7 +58,7 @@ git status --porcelain
 git rev-parse --abbrev-ref HEAD
 ```
 
-Expected: `git status` 无输出；分支为 `feature/issue-24-calibration-set`。若不干净，先停下来处理。
+Expected: `git status` 无输出；分支为 `feature/issue-24-pr1-source-occurrence`。若不干净，先停下来处理。
 
 - [ ] **Step 2: 生成变更前主产物并记录哈希与字段集合**
 
@@ -982,7 +1000,7 @@ Expected: 7 项全部 `OK`，末行 `全部一致`。
 ```bash
 cd "/mnt/c/Users/ning/OneDrive/桌面/项目开发/数字人_人设一致性与对话策略管理"
 git status --porcelain
-git push origin feature/issue-24-calibration-set
+git push origin feature/issue-24-pr1-source-occurrence
 ```
 
 Expected: `git status` 无输出（三个 `_tmp_*.py` 均已删除）；推送成功。
