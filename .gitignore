@@ -9,5 +9,9 @@ __pycache__/
 /layer1_output/
 /data/
 
+# A3-L1 候选导出。逐行含明文角色名与来源正文，属 AGENTS.md 第 3 节
+# 禁止入库的内容；它落在仓库根而不是 /layer1_output/ 下，原有规则盖不住。
+/layer1_candidates.csv
+
 # superpowers 临时 worktree
 .worktrees/
