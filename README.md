@@ -10,17 +10,27 @@
 - 大模型接口：由两个小组共同维护；
 - 黄宁：负责跨模块协调以及 `main` 分支的最终审核与合并。
 
-> 当前已经完成共享人设约束契约 `persona_schema v0.1`、CharacterBench A1 数据预处理基线、A3-L1 确定性规则映射和 A3-L1.5 数据契约。真实模型调用、P snapshot 正式发布、在线一致性检测和公共编排仍按 GitHub Issue 分阶段实现。
+> 当前已经完成共享人设约束契约 `persona_schema v0.1`、CharacterBench A1 数据预处理基线、A3-L1 确定性规则映射、A3-L1.5 数据契约，以及 A3-MC 映射风险分层与人工校准集的**内存构建核心**。真实模型调用、P snapshot 正式发布、在线一致性检测和公共编排仍按 GitHub Issue 分阶段实现。
+>
+> A3-MC（`#24`）第二阶段的批次落盘、公开 manifest 与人工标注尚未开始，详见[第三节](#三characterbench-离线链)。
 
 ## 一、目录架构
 
 ```text
 digital-human-persona-strategy/
 ├─ README.md
+├─ AGENTS.md                        # 编码 agent 与贡献者的执行约定（解释器、pytest、数据边界）
+├─ CLAUDE.md                        # 指向 AGENTS.md，不另立规则
 ├─ LICENSE
 ├─ requirements.txt
 ├─ .gitignore
+├─ .gitattributes                   # 仓库文本文件行尾统一为 LF
 ├─ pipeline.py                      # 在线模块组合入口（待实现）
+│
+├─ .github/workflows/
+│  ├─ python-ci.yml                 # Ubuntu 上的 compileall + pytest
+│  ├─ pr-path-check.yml             # 目标分支与变更路径一致性
+│  └─ auto-reviewer.yml             # 按模块自动指派评审人
 │
 ├─ persona_schema/                  # B1：共享人设约束契约 v0.1
 │  ├─ __init__.py
@@ -39,6 +49,11 @@ digital-human-persona-strategy/
 │     ├─ README.md
 │     ├─ preprocessing/             # A1：数据预处理与审核任务生成
 │     ├─ mapping/                   # A3-L1 / A3-L1.5
+│     ├─ calibration/               # A3-MC：人工校准集内存核心（不写盘）
+│     │  ├─ schema.py               #   标注数据合同与 pending 记录构造
+│     │  ├─ validation.py           #   四态标注矩阵与 evidence 校验
+│     │  ├─ sampling.py             #   确定性语义组轮转（无随机种子）
+│     │  └─ build_calibration_set.py#   七个 selection group 的内存构建
 │     ├─ audits/                    # 版本化规则审计与 manifest
 │     └─ artifacts/                 # P snapshot / benchmark 发布说明
 │
@@ -64,13 +79,16 @@ digital-human-persona-strategy/
 │  ├─ persona_schema/
 │  └─ evaluation/characterbench/
 │     ├─ preprocessing/
-│     └─ mapping/
+│     ├─ mapping/
+│     └─ calibration/               # 含 test_calibration_boundary.py：无写盘边界门禁
 │
 └─ docs/
    ├─ architecture.md
    ├─ persona_schema_v0.1.md
-   └─ characterbench/
-      └─ layer1_5_design.md
+   ├─ characterbench/
+   │  ├─ layer1_5_design.md
+   │  └─ a3_mc_calibration_design.md   # A3-MC 校准集设计与冻结合同
+   └─ superpowers/plans/               # 已执行完毕的实施计划，历史记录，不得重跑
 ```
 
 ## 二、核心架构
@@ -193,14 +211,48 @@ MR0=92  MR1=247  MR2=994  MR3=472  MR4=60  MR5=34
 MR0 拆分：persona_resolution_pending=35  context_dependent=58  both=1
 ```
 
-MR0 是本轮唯一的发布阻塞项，也是 #24 第二阶段两批人工校准集的划分依据。**该校准集尚未构建，#24 不能因为本轮合并而关闭。**
+MR0 是本轮唯一的发布阻塞项，也是 #24 第二阶段两批人工校准集的划分依据。
 
 等级口径与正交性说明见
 [`evaluation/characterbench/mapping/README.md`](evaluation/characterbench/mapping/README.md)。
 
+### A3-MC 人工校准集当前进度
+
+设计与冻结合同见 [`docs/characterbench/a3_mc_calibration_design.md`](docs/characterbench/a3_mc_calibration_design.md)。第二阶段拆成四个 PR：
+
+| | 范围 | 状态 |
+| --- | --- | --- |
+| PR1 (`#28`) | `SourceOccurrence` 来源快照与共享映射链 | 已合并 |
+| PR2 (`#29`) | 标注数据合同、四态校验、确定性抽样、七组内存构建 | 已合并 |
+| PR3 | 私有批次序列化、公开 manifest、固定输入 149 条验收、字节级确定性 | 未开始 |
+| PR4 | 人工决策摄入、完整性校验、决策统计与阶段完成度 | 未开始 |
+
+**当前只有内存核心，没有任何批次文件。** PR2 的边界由 `tests/evaluation/characterbench/calibration/test_calibration_boundary.py` 强制：
+
+```text
+calibration/*.py     纯内存 core，不得出现写盘调用，也不得依赖 calibration.io
+calibration/io/      PR3/PR4 的持久化适配层，PR3 才创建
+```
+
+方向只允许 `calibration.io → core`。`io/` 是**唯一**获准存在的 Python 子包——否则任何人都能新建 `storage/writer.py` 把写盘藏进非递归 glob 之外。
+
+固定输入下的目标批次为 149 条（Batch 1 = 58，Batch 2 = 91），分七个 selection group。**该数字是 PR3 的验收基线，不在 PR2 生产逻辑中硬编码。** 校准集尚未构建完成，`#24` 不能关闭。
+
+#### 数据边界
+
+`mapping_candidate_id` 形如 `cand:persona_<角色名>_<6位sha1>:<16位摘要>`，**明文包含角色名**。因此公开 manifest 不保存 candidate ID 列表，也不保存逐条哈希，只保存**聚合**摘要、计数与版本号。批次正文含逐字原文，只留在本地 gitignore 的 `data/` 下。
+
+代价要说清楚：去掉 ID 列表后，「七组两两不相交」不再能从公开 manifest 自证，它下沉为 builder 内部断言和持有私有批次一侧的回归测试。
+
 ### 已知换行问题
 
-Windows 本地重跑旧 A1 基线时可能生成 CRLF，而当前冻结输入使用 LF。内容一致但 SHA-256 不同。#6 完成前，不应用本地重生成哈希覆盖当前 manifest；#6 完成后必须按新产物统一重跑下游统计。
+有两处，责任分属不同 Issue，不要混为一谈。
+
+**A1 输入基线（`#6`）。** Windows 本地重跑旧 A1 基线时可能生成 CRLF，而当前冻结输入使用 LF。内容一致但 SHA-256 不同。`#6` 完成前，不应用本地重生成哈希覆盖当前 manifest；完成后必须按新产物统一重跑下游统计。
+
+**A3-L1 产物落盘（`#35`）。** `run_layer1.py` 生成 `layer1_candidates.json`、`promotion_failures.json`、`layer1_summary.json` 时使用 `Path.write_text()`，即文本模式——Windows 把 `\n` 翻成 `\r\n`，Linux 不翻，同一份 payload 因平台不同得到不同字节与 SHA-256。同一文件的 CSV 写入显式传了 `newline=""`，三个 JSON 路径没有。
+
+**`#31` 不覆盖这一条。** 它的 `.gitattributes` 约束的是 Git 对仓库源文件的 checkout / commit 行尾规范化，不约束 Python 运行时以文本模式写出的文件。`#35` 承接这部分责任，必须在 `#9` 合入 `main` 之前解决，否则会把一份平台相关的字节合同当成冻结产物发布出去。
 
 ## 四、分支说明
 
