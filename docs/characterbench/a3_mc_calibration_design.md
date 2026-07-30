@@ -1,5 +1,7 @@
 # A3-MC 人工校准集设计（Issue #24 第二阶段）
 
+> **配套文档：** 本文冻结「产出什么内容」。字节级的「产出什么字节」——五份序列化与摘要合同、私有 wrapper / envelope、writer 生命周期、公开产物隐私门禁、版本递增矩阵、PR3 合并前门禁清单——冻结在 [`a3_mc_pr3_serialization_contract.md`](a3_mc_pr3_serialization_contract.md)。两份文档不得分叉，冲突时以本文为准。
+
 ## 1. 范围与阶段边界
 
 `#24` 分两个阶段，第二阶段再拆为四个 PR：
@@ -751,7 +753,14 @@ assert decisions.private_batch_bundle_sha256 == bundle_digest(batch.files)
 
 decision_ids = [record.mapping_candidate_id for record in decisions.records]
 decision_id_set = set(decision_ids)
-batch_id_set = set(batch.mapping_candidate_ids)
+
+# 私有批次的 records[] 是 envelope，不是裸 CalibrationRecord，必须穿过一层。
+# 禁止按连续片段切分，也禁止解析 sampling_reason —— 组归属只能读稳定的
+# selection_group 字段。
+batch_id_set = {
+    item["calibration_record"]["mapping_candidate_id"]
+    for item in batch_payload["records"]
+}
 
 assert len(decision_ids) == len(decision_id_set)   # 同一 candidate 不得出现两条 decision
 assert decision_id_set <= batch_id_set             # 不得混入其他批次的 candidate
@@ -764,7 +773,26 @@ assert decisions.covers_full_batch == (decision_id_set == batch_id_set)
 
 **覆盖必须按 ID 集合判定，不能只比数量。** 只比数量时，下面三种错误文件都会通过：把同一条 candidate 重复 149 次；混入其他批次的 candidate；漏掉一条正确 candidate 再用一条错误 candidate 补足数量。第三种最危险——它数量正确、`covers_full_batch` 为真、`pending` 归零，一路走到「最终完成」，而实际上有一条候选从未被人看过。
 
-这组断言需要**私有批次在手**（`batch.mapping_candidate_ids` 不在公开 manifest 里，见 7.0），因此它属于 PR4 的摄入路径和持有私有批次的回归测试，不是公开可复算的检查。
+同时校验 envelope 的组归属与所在文件一致：
+
+```python
+BATCH1_GROUPS = {"batch1_context_dependent"}
+BATCH2_GROUPS = {
+    "batch2_persona_resolution_pending", "batch2_mr1", "batch2_mr2",
+    "batch2_mr3", "batch2_mr4", "auto_control",
+}
+
+allowed = BATCH1_GROUPS if batch_payload["batch_id"] == "batch1" else BATCH2_GROUPS
+assert all(item["selection_group"] in allowed for item in batch_payload["records"])
+assert all(
+    item["calibration_record"]["batch"] == batch_payload["batch_id"]
+    for item in batch_payload["records"]
+)
+```
+
+私有批次的完整 wrapper / envelope 结构见 [`a3_mc_pr3_serialization_contract.md`](a3_mc_pr3_serialization_contract.md) 第 2 章。
+
+这组断言需要**私有批次在手**（candidate ID 集合不在公开 manifest 里，见 7.0），因此它属于 PR4 的摄入路径和持有私有批次的回归测试，不是公开可复算的检查。
 
 **阶段性摄入是合法状态，不是错误。** `covers_full_batch = false` 时摄入照常成功，`source_annotation_complete` 保持 `false`；只有 `covers_full_batch = true` 且 `pending` 归零，才允许 `source_annotation_complete = true`。原设计只描述了「149 条全部审核完成后统一校验」这一条路径，实际标注会分多次进行，那条路径下中途没有任何可校验的中间状态。
 
@@ -794,8 +822,11 @@ PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游�
 
 ```json
 {
-  "calibration_schema_version": "a3_mc_calibration_v0.1",
+  "calibration_schema_version": "a3_mc_calibration_v0.2",
+  "calibration_batch_version": "a3_mc_batch_v0.1",
+
   "github_issues": [24],
+
   "input_sha256": "e24c9256...4899f",
   "layer1_rule_version": "4.1",
   "mapping_pipeline_version": "4.15",
@@ -803,8 +834,18 @@ PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游�
 
   "selection_algorithm_version": "semantic_group_round_robin_v1",
   "candidate_id_digest_version": "candidate_id_digest_v1",
+  "artifact_serialization_version": "calibration_artifact_json_bytes_v1",
+  "batch_bundle_digest_version": "batch_bundle_digest_v1",
+
   "all_mr0_count": 92,
   "total_count": 149,
+
+  "batch_files": [
+    {"path": "batch1.json", "sha256": "<64 位小写十六进制>", "record_count": 58},
+    {"path": "batch2.json", "sha256": "<64 位小写十六进制>", "record_count": 91}
+  ],
+
+  "private_batch_bundle_sha256": "<64 位小写十六进制>",
 
   "selection_groups": { /* 见下方统一结构，七组字段完全一致 */ },
 
@@ -817,6 +858,14 @@ PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游�
 ```
 
 按 selection group 而不是按 batch 组织，是因为只给出 batch 级统计时，无法从公开 manifest 判断 Batch 2 的构成里哪些来自 persona resolution core、哪些来自 MR1-MR4、哪些来自 auto control。按组组织后，公开 manifest 自身就能验证：选择规则、每层规模、组覆盖、persona 多样性、是否进入第二轮。
+
+**`calibration_schema_version` 从 `a3_mc_calibration_v0.1` 升到 `v0.2`。** 本轮新增了必填的批次 wrapper、record envelope、`batch_files`、bundle 摘要与更严格的 schema 语义（精确类型、flags 规范序列、candidate ID 格式校验），必填字段集合已经改变，继续冒用 `v0.1` 会让消费方无法区分两种结构。**原有字段一项未删**——这是加法，不是替换。
+
+`calibration_batch_version` 仍从 `a3_mc_batch_v0.1` 开始：第一份真实批次尚未生成。文件名保持 `calibration_batch_v0.1.json`，因为**文件名跟随批次版本，不跟随 schema 版本**。
+
+`batch_files[]` 的三个字段正好就是 `batch_bundle_digest_v1` 的输入，实现时不得从其他隐含状态另拼一份 entries——否则 manifest 展示的内容与实际参与摘要的输入会分叉。
+
+字节级算法（`calibration_artifact_json_bytes_v1`、`batch_bundle_digest_v1`、`candidate_id_digest_v1` 的完整定义与版本递增矩阵）见 [`a3_mc_pr3_serialization_contract.md`](a3_mc_pr3_serialization_contract.md)。
 
 ### 7.0 公开 manifest 不保存 candidate ID 列表
 
@@ -853,6 +902,7 @@ def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
 
 | 字段 | 含义 |
 | --- | --- |
+| `batch` | 该组属于哪一批（`batch1` / `batch2`） |
 | `diversity_key` | 多样性键的**字段名**；全量组为 `null` |
 | `target_rule` | `all` / `all_remaining_mr0` / `one_per_group` / `two_per_group` / `one_per_group_then_fill_to(N)` |
 | `population_count` | 该层候选总数（抽样前） |
@@ -862,22 +912,27 @@ def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
 | `second_round_used` | 是否进入第二轮补齐 |
 | `candidate_id_digest` | 该组 candidate ID 集合的聚合摘要（见 7.0），**不是 ID 列表** |
 
-当前固定输入下的实测值（`selected_unique_persona_count` 与 `second_round_used` 中标注「运行时」的项由 builder 实际运行填写，**不预设**）：
+**`batch` 是本轮新增的第九个字段。** 加它的唯一理由是 `auto_control`：它属于 Batch 2（builder 中显式设为 `"batch2"`），但组名没有 `batch2_` 前缀，而私有文件的 `batch_id` 对公开 manifest 的消费方不可见。没有这个字段，公开消费方**无法判断 `auto_control` 的批次归属**。不改已合并的组名（`SELECTION_GROUP_ORDER` 是冻结名单），也不把七组嵌进 batch 对象，加一个字段是代价最小的修法。
 
-| group | diversity_key | target_rule | population | groups | selected | unique_persona | 2nd round |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `batch1_context_dependent` | `null` | `all` | 58 | `null` | 58 | **29** | false |
-| `batch2_persona_resolution_pending` | `null` | `all_remaining_mr0` | 34 | `null` | 34 | **3** | false |
-| `batch2_mr1` | `relation` | `one_per_group` | 247 | 17 | 17 | 运行时 | false |
-| `batch2_mr2` | `source_domain` | `one_per_group` | 994 | 10 | 10 | 运行时 | false |
-| `batch2_mr3` | `subtype_candidate` | `two_per_group` | 472 | 5 | 10 | 运行时 | true |
-| `batch2_mr4` | `source_domain` | `one_per_group_then_fill_to(10)` | 60 | 7 | 10 | 运行时 | true |
-| `auto_control` | `relation` | `one_per_group` | 34 | 10 | 10 | 运行时 | false |
+当前固定输入下的完整实测值。原先标注「运行时」的四项已由 `build_calibration_core()` 实跑填实，不再留占位：
+
+| group | batch | diversity_key | target_rule | population | groups | selected | unique_persona | 2nd round |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `batch1_context_dependent` | `batch1` | `null` | `all` | 58 | `null` | 58 | **29** | false |
+| `batch2_persona_resolution_pending` | `batch2` | `null` | `all_remaining_mr0` | 34 | `null` | 34 | **3** | false |
+| `batch2_mr1` | `batch2` | `relation` | `one_per_group` | 247 | 17 | 17 | **17** | false |
+| `batch2_mr2` | `batch2` | `source_domain` | `one_per_group` | 994 | 10 | 10 | **10** | false |
+| `batch2_mr3` | `batch2` | `subtype_candidate` | `two_per_group` | 472 | 5 | 10 | **5** | true |
+| `batch2_mr4` | `batch2` | `source_domain` | `one_per_group_then_fill_to(10)` | 60 | 7 | 10 | **10** | true |
+| `auto_control` | `batch2` | `relation` | `one_per_group` | 34 | 10 | 10 | **8** | false |
+
+七个键的插入顺序即 `SELECTION_GROUP_ORDER`，`selected_count` 合计 149（batch1 = 58，batch2 = 91）。
 
 完整写法，以 MR4 为例：
 
 ```json
 "batch2_mr4": {
+  "batch": "batch2",
   "diversity_key": "source_domain",
   "target_rule": "one_per_group_then_fill_to(10)",
   "population_count": 60,
@@ -893,6 +948,7 @@ def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
 
 ```json
 "batch1_context_dependent": {
+  "batch": "batch1",
   "diversity_key": null,
   "target_rule": "all",
   "population_count": 58,
@@ -903,6 +959,8 @@ def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
   "candidate_id_digest": "9c81…（64 位十六进制）"
 }
 ```
+
+**`selection_groups` 保持对象、以组名为键，不改成数组。** 改数组后组名会同时存在于数组元素的字段和文档描述两处，产生双重事实源——「对象键是 `auto_control`、内部字段却写成别的值」正是这类结构最典型的失败。`sort_keys=False` 下七个对象键的插入顺序直接按 `SELECTION_GROUP_ORDER` 冻结，数组能提供的顺序保证它同样具备。
 
 `auto_control` 的 `population_count` 是**排除 MR0 core 之后**的池子大小（见 3.3），当前实测为 34——因为当前 `auto_mapped ∩ MR0 = 0`，与完整审计池同值。
 
@@ -1036,4 +1094,8 @@ assert sorted({o.segment_index for o in occ}) == c.segment_indices
 - 不弃用五个扁平来源列表；
 - 不新增 `layer1_source_occurrences.json`（触发条件见 4.5）；
 - 不做实体消解：`owner.entity_name` 是给人读的名字，不解析成 entity_id；
-- 不处理跨平台 LF（已由 `#31` 完成）与 manifest 哈希自动生成及一致性门禁（属 `#32`，排在 PR3 冻结产物合同之后）。
+- 不处理 A3-L1 已有产物的跨平台字节确定性（属 `#35`），也不处理 manifest 哈希自动生成及一致性门禁（属 `#32`，排在 PR3 冻结产物合同之后）。
+
+  **原文「跨平台 LF 已由 `#31` 完成」是错误的，已删除。** `#31` 只改了 `.gitattributes`、`.gitignore` 和 `pr-path-check.yml`，约束的是 **Git 对仓库源文件**的 checkout / commit 行尾规范化；它不约束 **Python 运行时以文本模式写出的文件**。`run_layer1.py` 生成三个 JSON 时仍使用 `Path.write_text()`，Windows 把 `\n` 翻成 `\r\n`、Linux 不翻，同一 payload 跨平台字节不同——这正是 `#35` 承接的问题。
+
+  A3-MC 自身的产物字节确定性由本 Issue 的 `calibration_artifact_json_bytes_v1` 负责，与 `#35` 的 A3-L1 序列化器**版本独立、实现不共用**：A3-L1 产物已有冻结的发布审计记录，两者合并会一次性改变两条链的字节。详见 [`a3_mc_pr3_serialization_contract.md`](a3_mc_pr3_serialization_contract.md) 第 13 章。
