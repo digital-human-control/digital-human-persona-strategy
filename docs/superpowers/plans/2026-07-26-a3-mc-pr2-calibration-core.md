@@ -1,6 +1,21 @@
 # A3-MC PR2 Calibration Core Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+## 执行状态与 rebase 修订（2026-07-30）
+
+**本计划已执行完毕，是执行记录，不是待执行指令。**
+
+PR #29 在 #28 合并后重新 rebase 到 `dev-persona@3294aff`，只重放 PR2 自身的提交。原先作为比较基线的 PR1 头 `0fba966bdd4ea78012c87a80794a8274d6dbc764`，以及本分支最前面的两个设计文档提交 `8fc297e` / `e7673f6`，**都已不在当前历史中**（`git merge-base --is-ancestor` 三者均返回非零）。下文所有以这三个 SHA 为基线的命令已就地改写为 `origin/dev-persona`；未改写的旧 SHA 一律视为失效。
+
+同时修正两处会误导执行者的环境判断和目录清单：
+
+- Global Constraints 里 `--basetemp` / `-p no:cacheprovider` 的故障归因（原文归给 OneDrive 中文路径，实测不成立，见该条）。
+- File Map 补上计划外新增的 `test_calibration_boundary.py`，并冻结 `calibration/*.py` 与未来 `calibration/io/` 的边界合同。
+
+**当前合同以最终 PR diff 和 `docs/characterbench/a3_mc_calibration_design.md` 为准**，不以本文件的任务步骤为准。后续修改者请读设计文档；下文 Task 1–5 的逐步指令只反映 2026-07-26 当时的实现路径，不要重跑。
+
+---
+
+> **For agentic workers:** 本计划已完成执行（见上方「执行状态与 rebase 修订」），**不要重新执行任何 Task**。历史执行方式为 superpowers:subagent-driven-development 或 superpowers:executing-plans 逐任务实现，步骤使用 checkbox (`- [ ]`) 语法跟踪。
 
 **Goal:** 实现 A3-MC 人工校准的内存内核心：标注数据合同、四态校验、确定性分层抽样、七个 selection group 与两批 pending 校准记录构建；本 PR 不写任何批次文件或公开 manifest。
 
@@ -11,9 +26,11 @@
 ## Global Constraints
 
 - **Python 解释器一律用项目 uv 环境 `.venv/Scripts/python.exe`**（WSL 下通过 interop 调用的 Windows Python）。绝不使用 `python`、`python3` 或 `uv`；不新建虚拟环境、不安装任何包。下文命令块为了简洁写作 `python`，执行时一律替换为 `.venv/Scripts/python.exe`。
-- **每次 pytest 调用必须带 `--basetemp=.pytest_tmp -p no:cacheprovider`，跑完 `rm -rf .pytest_tmp`。** 不带这两个参数时，OneDrive 中文路径会导致 `[WinError 5] 拒绝访问`——那是环境问题，不是测试失败，不要为此改代码。
+- **每次 pytest 调用必须带 `--basetemp=.pytest_tmp -p no:cacheprovider`，跑完 `rm -rf .pytest_tmp`。** 两个参数各治一件互不相干的事，都是环境问题，不要为此改代码：
+  - `--basetemp=.pytest_tmp`——不带它时 pytest 默认 basetemp 是 `C:\Users\<user>\AppData\Local\Temp\pytest-of-<user>`，本机上该目录不可枚举，pytest 在 `os.scandir()` 处直接抛 `PermissionError: [WinError 5] 拒绝访问`，所有使用 `tmp_path` 的测试集体 ERROR（本仓库为 `tests/persona_schema/test_persona_schema.py`、`tests/evaluation/characterbench/mapping/test_verify_release_csv.py`、`tests/evaluation/characterbench/mapping/test_run_layer1_determinism.py` 三个文件）。**这条与 OneDrive 和中文路径无关**，默认 temp 根本不在 OneDrive 下。calibration 自身的测试不用 `tmp_path`，单跑时不带此参数也能通过——但仓库级命令必须带。
+  - `-p no:cacheprovider`——阻止 `.pytest_cache/` 写进 OneDrive 同步的仓库目录。不带它不会报错，属于卫生要求。
 - 工作目录是 worktree `.worktrees/pr2`，不是主仓库路径。命令块里若出现主仓库路径，以本约束为准。
-- 分支必须是 `feature/issue-24-pr2-calibration-core`，父提交必须包含 PR1 头 `0fba966bdd4ea78012c87a80794a8274d6dbc764`。
+- 分支必须是 `feature/issue-24-pr2-calibration-core`，父提交必须包含 `origin/dev-persona`（rebase 后为 `3294aff`，即已含 #28 的 dev-persona 头；旧基线 `0fba966` 已失效，见文首「执行状态与 rebase 修订」）。
 - 本 PR 只实现内存内逻辑；不得创建或写入 `batch1.json`、`batch2.json`、`completed_decisions.json`、`calibration_v0.1.json`。
 - 不修改 `evaluation/characterbench/mapping/`、`persona_schema/`、A3-L1 抽取规则、`dedup_key()`、`mapping_candidate_id`、`mapping_status` 或主 JSON/CSV 字段契约。
 - `SourceOccurrence` 继续保持 11 个来源字段；`occurrence_id()` 是五字段来源身份的派生属性，不是第 12 个字段。
@@ -51,8 +68,18 @@ tests/evaluation/characterbench/calibration/
 ├── test_schema.py
 ├── test_validation.py
 ├── test_sampling.py
-└── test_build_calibration_set.py
+├── test_build_calibration_set.py
+└── test_calibration_boundary.py  # 计划外新增：无写盘门禁 + core→io 依赖方向门禁
 ```
+
+**目录边界合同（#29 冻结，由 `test_calibration_boundary.py` 执行）：**
+
+```text
+calibration/*.py     纯内存 core——不得出现写盘调用，也不得依赖 calibration.io
+calibration/io/      PR3/PR4 的持久化适配层——PR2 不创建
+```
+
+方向只允许 `calibration.io → core`，禁止 `core → calibration.io`。门禁靠 `Path.glob("*.py")` 非递归这一性质实现：根目录新增模块自动进入无写盘门禁，未来 `io/` 子包则不被误杀。这不是 glob 的偶然行为，而是本 PR 明确选定的边界机制，配套的反向依赖检查覆盖五种导入写法（含 `from . import io`——它的目标在 `node.names` 而非 `node.module`）。根包 `__init__.py` 同样不得重新导出 I/O 能力。
 
 ---
 
@@ -71,7 +98,7 @@ tests/evaluation/characterbench/calibration/
 
 ```bash
 git branch --show-current
-git merge-base --is-ancestor 0fba966bdd4ea78012c87a80794a8274d6dbc764 HEAD
+git merge-base --is-ancestor origin/dev-persona HEAD
 git status --short
 ```
 
@@ -279,7 +306,7 @@ __all__: list[str] = []
 
 ```bash
 python -m pytest tests/evaluation/characterbench/calibration/test_pr1_contract.py -q
-git diff --name-only 0fba966bdd4ea78012c87a80794a8274d6dbc764 -- \
+git diff --name-only origin/dev-persona -- \
   evaluation/characterbench/mapping persona_schema
 ```
 
@@ -2065,7 +2092,7 @@ for path in sorted(Path("evaluation/characterbench/calibration").glob("*.py")):
         assert name not in _BANNED, f"{path}: {name}"
 print("PR2 file-output boundary verified")
 PY
-git diff --name-only 0fba966bdd4ea78012c87a80794a8274d6dbc764 -- \
+git diff --name-only origin/dev-persona -- \
   evaluation/characterbench/mapping persona_schema
 git diff --check
 ```
@@ -2091,11 +2118,11 @@ git commit -m "feat(characterbench): build in-memory A3-MC calibration groups"
 git status --short
 python -m pytest tests/ persona_schema/ -q
 python -m compileall -q .
-git diff --name-only 0fba966bdd4ea78012c87a80794a8274d6dbc764 -- \
+git diff --name-only origin/dev-persona -- \
   evaluation/characterbench/mapping persona_schema
 git diff --check
-git diff --stat 0fba966bdd4ea78012c87a80794a8274d6dbc764...HEAD
-git diff --name-only 0fba966bdd4ea78012c87a80794a8274d6dbc764...HEAD
+git diff --stat origin/dev-persona...HEAD
+git diff --name-only origin/dev-persona...HEAD
 ```
 
 Required outcomes:
@@ -2126,7 +2153,9 @@ docs/superpowers/plans/2026-07-26-a3-mc-pr2-calibration-core.md
 docs/characterbench/a3_mc_calibration_design.md
 ```
 
-设计文档在名单里，是因为改它的两个提交（`8fc297e` / `e7673f6`）是本分支最前面的两个提交，早于本计划存在且已推到 origin——它们正是 PR2 要实现的那些设计决定，由本 PR 一并带上，不重写历史。
+设计文档在名单里，是因为它记录的正是 PR2 要实现的那些设计决定，必须与实现同步。
+
+> **rebase 修订：** 原文此处写的是「改它的两个提交（`8fc297e` / `e7673f6`）是本分支最前面的两个提交……由本 PR 一并带上，不重写历史」。这段已经不成立——#29 rebase 到 `dev-persona@3294aff` 时**这两个提交被丢弃了**。它们写于三轮口径同步之前，会把 dev-persona 已合入的 `source_*` 字段语义、PR1–PR4 划分、阶段性覆盖语义和 `private_batch_bundle_sha256` 一并打回旧版。设计文档的当前修改是在 rebase 之后重新落到本分支的，只保留了 dev-persona 尚不具备的那一条论据（`_slugify_persona_id` 逐字保留 CJK 角色名，故公开 candidate ID 等于公开角色名单）。
 
 不得出现 `data/`、manifest、README、CLI、workflow 或 completed-decisions 代码。
 
