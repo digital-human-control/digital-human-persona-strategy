@@ -9,5 +9,15 @@ __pycache__/
 /layer1_output/
 /data/
 
+# A3-L1 本地生成产物；可能包含角色、候选或来源信息。
+# 正式运行应写入受控输出目录，仓库根目录仅作误操作兜底——
+# run_layer1(output_dir=仓库根) 会把下面五项直接落在这里，
+# 原有的 /layer1_output/ 与 /data/ 规则都盖不住。
+/layer1_candidates.json
+/layer1_candidates.csv
+/layer1_summary.json
+/promotion_failures.json
+/personas_preview/
+
 # superpowers 临时 worktree
 .worktrees/
