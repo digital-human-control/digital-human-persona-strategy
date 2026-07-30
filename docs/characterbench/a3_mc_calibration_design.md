@@ -401,6 +401,13 @@ evaluation/characterbench/calibration/       # 根目录 = 纯内存 core
 
 **根目录与 `io/` 的划分是合同，不是习惯。** 无写盘门禁按 `calibration/*.py` **非递归**枚举模块：根目录新增的任何模块都自动进入门禁，`io/` 子包则天然在门禁之外。因此「这个模块能不能写盘」由它放在哪里决定，不由谁记得改测试名单决定。
 
+**`io/` 是唯一获准利用这条边界的 Python 子包。** 非递归 glob 排除的不只是 `io/`，而是**所有**子包——没有这条限制，任何人都可以新建 `storage/writer.py` 把 `open()` 与 `json.dump()` 藏进去，再由根目录模块一行调用。这条已用真实文件探针实测过，两个时间点的结果必须分清：
+
+- **补上子包断言之前**：放入 `storage/writer.py` 与根目录 `bridge.py` 后，旧门禁 41 passed **全绿**——这是当时的缺陷，不是预期行为。
+- **补上之后**：同一探针稳定由 `test_core_has_only_allowed_python_subpackages` 判失败；删除探针后回到全绿。
+
+因此另有一条门禁断言 `calibration/` 下含 Python 文件的子包集合是 `{"io"}` 的子集，新增子包必须先修改本合同。
+
 `io/` 在 PR3 之前**不创建**。空目录占位没有价值，而提前建包会让「PR2 不写盘」这条边界看起来已经被突破。
 
 ### 5.2 不进入公开仓库
@@ -440,7 +447,11 @@ calibration.io  →  calibration core（根目录模块）        允许
 calibration core →  calibration.io                       禁止
 ```
 
-**只靠「门禁不扫 `io/`」挡不住反向依赖。** core 里写 `from .io.serialize_batches import write_batches` 时，写盘代码不在被扫描的文件里，AST 黑名单只看到一次普通 import。所以依赖方向由独立的门禁强制，五种写法逐一覆盖——包括 `from . import io` 这种 `node.module` 为 `None`、只看模块名的实现会静默放过的写法。
+**只靠「门禁不扫 `io/`」挡不住反向依赖。** core 里写 `from .io.serialize_batches import write_batches` 时，写盘代码不在被扫描的文件里，AST 黑名单只看到一次普通 import。所以依赖方向由独立的门禁强制。
+
+该门禁**不按源码形状枚举写法**——`node.module` 保留的是相对形状而非模块身份，同一个目标可以写成 `.io`、`..calibration.io` 或 `...characterbench.calibration.io`，逐条枚举必然留缺口（前三种曾只抓到第一种）。实现改为用 `importlib.util.resolve_name` 把每个 `ImportFrom` 以 `calibration` 包为锚点解析成**绝对模块名**，再用单一谓词判断是否落在 `calibration.io` 下；`from . import io` 这种 `node.module` 为 `None` 的写法靠把 `names` 里的名字接到解析基名后覆盖。
+
+**导入门禁之外还有一条属性链门禁。** `from .. import calibration` 解析到的是 `evaluation.characterbench`，不指向 `io`，随后 `calibration.io.persist(records)` 是属性访问而非导入节点——四层门禁全过。这条同样用真实文件探针实测过：**补上属性链门禁之前** 51 passed 全绿（缺陷），**补上之后**由 `test_core_module_does_not_depend_on_io_subpackage` 判失败，删除探针后回到全绿。因此 core 禁止把 `calibration` 包自身绑定成本地名，且 `ast.Attribute` 链会被逐段还原后判断。**还原走 AST，不做源码子串匹配**：子串检查会被注释和无关调用满足，这条分支上已因此产生过两次假绿。
 
 根包 `__init__.py` **只导出 core API**。`serialize_batches` / `generate_manifest` / `ingest_decisions` 不得从根包重新导出，调用方必须显式写 `from evaluation.characterbench.calibration.io.serialize_batches import ...`——否则写盘能力会伪装成 calibration 的普通核心能力，调用方看不出自己碰了文件系统。
 

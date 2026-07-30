@@ -79,7 +79,9 @@ calibration/*.py     纯内存 core——不得出现写盘调用，也不得依
 calibration/io/      PR3/PR4 的持久化适配层——PR2 不创建
 ```
 
-方向只允许 `calibration.io → core`，禁止 `core → calibration.io`。门禁靠 `Path.glob("*.py")` 非递归这一性质实现：根目录新增模块自动进入无写盘门禁，未来 `io/` 子包则不被误杀。这不是 glob 的偶然行为，而是本 PR 明确选定的边界机制，配套的反向依赖检查覆盖五种导入写法（含 `from . import io`——它的目标在 `node.names` 而非 `node.module`）。根包 `__init__.py` 同样不得重新导出 I/O 能力。
+方向只允许 `calibration.io → core`，禁止 `core → calibration.io`。门禁靠 `Path.glob("*.py")` 非递归这一性质实现：根目录新增模块自动进入无写盘门禁，未来 `io/` 子包则不被误杀。这不是 glob 的偶然行为，而是本 PR 明确选定的边界机制。
+
+非递归 glob 排除的是**所有**子包，不只是 `io/`，所以另有一条门禁断言 `io/` 是唯一含 Python 文件的子包——否则 `storage/writer.py` 可以把写盘藏进去再由根模块调用，全套门禁会静默全绿。反向依赖检查不按源码形状枚举，而是用 `importlib.util.resolve_name` 归一到绝对模块名后单一判断，并额外覆盖「先 `from .. import calibration` 绑定自身包、再走 `calibration.io.x` 属性链」这条不经过导入节点的通路。根包 `__init__.py` 同样不得重新导出 I/O 能力。
 
 ---
 
