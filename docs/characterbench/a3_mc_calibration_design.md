@@ -928,6 +928,14 @@ def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
 
 七个键的插入顺序即 `SELECTION_GROUP_ORDER`，`selected_count` 合计 149（batch1 = 58，batch2 = 91）。
 
+> **适用范围声明（固定数字只绑定 bot_test）**
+>
+> 上表中的 92、58、34、149、七组 population / selected / unique-persona 统计以及 `auto_control = 10`，**仅绑定 `attribute_consistency_bot_test.json` 经当前预处理后形成的、具有上述 `input_sha256` 的固定输入**。它们不是 CharacterBench 任意文件或任意子源的通用产出保证。
+>
+> 更换输入文件、数据源或 dataset version 后，**必须重新执行风险统计和抽样可行性评估，并发布新的 `calibration_batch_version`**；不得沿用本批次的七组数量。
+>
+> **某组无法构造时，应先判断数据构成和合同适用范围是否变化，不得默认归因于抽样器缺陷。** 七组设计对混合来源成立，不等于对任意单一子源都能构造出全部七组。
+
 完整写法，以 MR4 为例：
 
 ```json

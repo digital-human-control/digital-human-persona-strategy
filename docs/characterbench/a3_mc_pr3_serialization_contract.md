@@ -10,15 +10,19 @@
 
 ## 1. 五份独立的序列化与摘要合同
 
-**五份合同各自独立版本化，不得共用一个含义模糊的「canonical」概念。** 把它们合并是本项目已经踩过的坑：设计文档用同一个名字 `canonical_json` 指代了两件不同的事，导致 bundle 摘要无法实现。
+**五份合同彼此独立，不得复用一个含义模糊的 canonical serializer。** 其中 candidate 集合摘要、bundle 摘要和产物字节序列化**具有显式产物版本字段**；两个 occurrence 合同**仅作为算法名称与测试标签**，其变化通过 `mapping_pipeline_version` 与 `calibration_batch_version` 对外表达（详见 1.6）。
 
-| 合同 | 用途 | 是否写盘 |
-| --- | --- | --- |
-| `source_occurrence_identity_v1` | 5 字段来源身份 → `occurrence_id` | 否，仅内存哈希 |
-| `source_occurrence_sort_tiebreak_v1` | 11 字段 → `sort_key()` 决胜位 | 否，仅内存比较 |
-| `candidate_id_digest_v1` | 一组 candidate ID → 聚合摘要 | 否 |
-| `batch_bundle_digest_v1` | 两个私有批次文件身份 → bundle 摘要 | 否 |
-| `calibration_artifact_json_bytes_v1` | 任意 payload → 最终文件字节 | **是** |
+把它们合并是本项目已经踩过的坑：设计文档曾用同一个名字 `canonical_json` 指代了两件不同的事，导致 bundle 摘要无法实现。
+
+| 合同 | 用途 | 是否写盘 | 显式产物版本字段 |
+| --- | --- | --- | --- |
+| `source_occurrence_identity_v1` | 5 字段来源身份 → `occurrence_id` | 否，仅内存哈希 | 无，见 1.6 |
+| `source_occurrence_sort_tiebreak_v1` | 11 字段 → `sort_key()` 决胜位 | 否，仅内存比较 | 无，见 1.6 |
+| `candidate_id_digest_v1` | 一组 candidate ID → 聚合摘要 | 否 | `candidate_id_digest_version` |
+| `batch_bundle_digest_v1` | 两个私有批次文件身份 → bundle 摘要 | 否 | `batch_bundle_digest_version` |
+| `calibration_artifact_json_bytes_v1` | 任意 payload → 最终文件字节 | **是** | `artifact_serialization_version` |
+
+**拆成五份的价值是防止算法复用与语义混淆**——身份哈希、排序决胜、集合摘要、bundle 摘要、文件序列化各有不同的输入域与不变量，共用一个 serializer 会让其中任何一个的「顺手优化」静默改变另外四个。**它不是为了避免作废下游产物**：旧 decision 是否失配，由版本矩阵、批次字节与 bundle SHA 决定，与合同拆成几份无关。
 
 ### 1.1 `source_occurrence_identity_v1`（已实现，本合同只是冻结）
 
@@ -630,6 +634,47 @@ type(value) is int          # 不是 isinstance(value, int)
 
 与生成器合同一致的单一 `validate_mapping_candidate_id`，不能只检查非空或 `cand:` 前缀。当前实现只要求非空，实测接受任意字符串。
 
+**只写「与生成器一致」不够，必须冻结跨字段关系。** 否则实现者会写一个宽松正则，它仍然接受「结构看起来像 ID、但属于另一个 persona」的记录——那正是最危险的一类，因为它能一路通过摘要与覆盖检查。
+
+生成器的确定结构（`layer1_mapper.py` 的 `_slugify_persona_id()` 与 `_stable_candidate_id()`）：
+
+```python
+persona_id           = f"persona_{safe_name}_{short_hash}"   # short_hash = sha1(去空白角色名)[:6]
+mapping_candidate_id = f"cand:{persona_id}:{digest}"         # digest    = sha256(dedup_key)[:16]
+```
+
+据此冻结：
+
+```python
+PERSONA_ID_RE = re.compile(r"^persona_[\w一-鿿]*_[0-9a-f]{6}$")
+DIGEST_RE     = re.compile(r"^[0-9a-f]{16}$")
+
+def validate_mapping_candidate_id(cid: str, record_persona_id: str) -> None:
+    if not isinstance(cid, str):
+        raise TypeError(...)
+    parts = cid.split(":")
+    if len(parts) != 3:                          # 恰好三段，不多不少
+        raise ValueError(...)
+    prefix, persona_id, digest = parts
+    if prefix != "cand":
+        raise ValueError(...)
+    if not PERSONA_ID_RE.fullmatch(persona_id):  # 冻结 _slugify_persona_id() 的输出形状
+        raise ValueError(...)
+    if not DIGEST_RE.fullmatch(digest):          # 16 位小写十六进制
+        raise ValueError(...)
+    if persona_id != record_persona_id:          # 跨字段：必须与记录顶层完全一致
+        raise ValueError(...)
+```
+
+四条要点：
+
+1. **恰好三段。** `persona_id` 不可能含 `:`——`safe_name` 由 `re.sub(r"[^\w一-鿿]", "_", ...)` 产生，冒号会被替换成 `_`，所以按 `:` 切分无歧义。
+2. **内嵌 `persona_id` 必须等于记录顶层 `persona_id`**，用 `fullmatch` 而不是 `search`。
+3. **不得含 CR、LF、冒号或其他生成器不可能产生的字符。** 角色名先经 `re.sub(r"\s+", "", ...)` 去掉全部空白，因此 CR/LF 在合法 ID 中不可能出现；`fullmatch` 天然拒绝尾随换行。
+4. `safe_name` 允许为空（角色名全空白时 `persona__<6hex>`），故用 `*` 而非 `+`。
+
+**实测**（项目 uv 环境，仅记聚合计数，不输出任何 ID）：真实候选全集 1899 条、校准集 149 条**全部通过**；12 条反向构造（缺段、多段、digest 大小写与长度错误、短哈希非法、内嵌换行、形状合法但属于另一个 persona）**全部被拒**。
+
 该 validator 同时是 `candidate_id_digest_v1` 的前置条件（见 1.3），因此 `["a","b"]` 与 `["a\nb"]` 的换行拼接碰撞不可能进入摘要函数。
 
 ### 7.4 序列化前拒绝未排序的 occurrences
@@ -910,6 +955,14 @@ LEAK_RECORD_UID
 - [ ] 生成命令返回路径清单，测试枚举目录并断言无额外文件
 
 **真实输入验收（本地受控环境，非公开 CI）**
+
+> **适用范围声明（固定数字只绑定 bot_test）**
+>
+> 本合同中的 92、58、34、149、七组 population / selected / unique-persona 统计以及 `auto_control = 10`，**仅绑定 `attribute_consistency_bot_test.json` 经当前预处理后形成的、具有上述 `input_sha256` 的固定输入**。它们不是 CharacterBench 任意文件或任意子源的通用产出保证。
+>
+> 更换输入文件、数据源或 dataset version 后，**必须重新执行风险统计和抽样可行性评估，并发布新的 `calibration_batch_version`**；不得沿用本批次的七组数量。
+>
+> **某组无法构造时，应先判断数据构成和合同适用范围是否变化，不得默认归因于抽样器缺陷。**
 
 - [ ] 58 / 91 / 149
 - [ ] 七组计数 58 / 34 / 17 / 10 / 10 / 10 / 10
