@@ -1,0 +1,24 @@
+# Python 3.13 字节敏感验收环境的精确约束。
+#
+# 与 requirements.txt 的分工：
+#   requirements.txt                     项目允许的依赖范围
+#   constraints/serialization-py313.txt  字节敏感验收环境的精确约束（本文件）
+#
+# 为什么只有 PyYAML：
+#
+# #41 要为 persona YAML 产物冻结 golden bytes。yaml.dump 的 emitter 输出格式
+# 不受任何跨版本稳定性承诺约束——PyYAML 任意一次发版改动换行、缩进或引号策略，
+# golden bytes 就会在没人动代码的情况下转红，而那正是该验收标准的核心。
+#
+# JSON 侧不需要这个文件：json 是标准库，行为随 Python 版本走且极稳定，
+# 所以 #35 的 characterbench_pipeline_json_bytes_v1 不依赖依赖锁定。两者不能照搬。
+#
+# 本文件不是全仓依赖锁。#26 的完整方案（requirements.in + requirements.lock.txt，
+# 含传递依赖）仍未落地；这里只交付与字节验收相关的最小切片。**不要把它描述成
+# 「全仓依赖完全可复现」**——它当前只保证参与 YAML emitter 字节验收的环境
+# 使用同一个 PyYAML 版本。pytest 等其余依赖仍是开放范围。
+#
+# 升级流程：改动此处版本号必须同时重新生成 #41 的 golden bytes 并核对差异，
+# 不得单独升级。
+
+PyYAML==6.0.3

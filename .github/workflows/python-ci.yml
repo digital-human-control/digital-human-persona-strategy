@@ -50,17 +50,31 @@ jobs:
           # 正是这条 CI 要暴露的东西之一。
           python-version: '3.13'
           cache: pip
-          cache-dependency-path: requirements.txt
+          # 两个文件都要进缓存键。只写 requirements.txt 的话，改了 constraints
+          # 而没改 requirements.txt 时缓存键不变，可能命中一个装着旧 PyYAML 的
+          # 缓存——锁定动作看起来生效了，实际没有，且不会有任何报错。
+          cache-dependency-path: |
+            requirements.txt
+            constraints/serialization-py313.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements.txt -c constraints/serialization-py313.txt
 
       - name: Show environment
         run: |
           python --version
           python -m pytest --version
+          python -c "import yaml; print('PyYAML', yaml.__version__)"
+
+      # 只写 -c 不够：constraints 文件名写错、路径打错，或 pip 出于任何原因没有
+      # 应用它，pip install 都不会失败。必须有一步真的去读 yaml.__version__。
+      # PyYAML 的 emitter 输出没有跨版本稳定性承诺，而 #41 的 golden bytes 依赖它。
+      - name: Verify byte-sensitive dependency pins
+        run: |
+          python -c "import yaml, sys; v = yaml.__version__; sys.exit(0) if v == '6.0.3' else sys.exit('PyYAML 版本不符：期望 6.0.3，实际 ' + v)"
+          python -m pip check
 
       - name: Compile all sources
         run: python -m compileall -q .
