@@ -218,6 +218,61 @@ def test_promotion_failures_content_has_no_nondeterministic_fields(tmp_path, mon
     assert "T00:" not in text and "T12:" not in text, "疑似 ISO 时间戳"
 
 
+# --------------------------------------------------------------------------
+# 产物集合的行为断言。静态门禁只能证明"调用了共享 writer"，证明不了
+# "每一个该有的产物都真的经它落盘"。这一层用 spy 补上。
+# --------------------------------------------------------------------------
+
+
+def _spy_writer(monkeypatch):
+    """替换共享 writer，记录它收到的目标文件名，同时保持真实落盘行为。"""
+    from evaluation.characterbench.mapping import run_layer1 as sut
+    from evaluation.characterbench.artifact_io import write_characterbench_pipeline_json_v1 as real
+
+    seen: list[str] = []
+
+    def spy(path, value):
+        seen.append(Path(path).name)
+        real(path, value)
+
+    monkeypatch.setattr(sut, "write_characterbench_pipeline_json_v1", spy)
+    return seen
+
+
+def test_every_json_artifact_goes_through_the_shared_writer(tmp_path, monkeypatch):
+    """正常路径下，两个 JSON 产物必须**全部**经共享 writer 落盘。
+
+    这条补的是静态门禁的盲区：AST 只能看到"有调用"，看不到"哪个产物走了它"。
+    刻意不钉调用次数（把三处调用重构成循环是合法改动），而是钉**产物文件名
+    集合**——少一个产物必红，重构不误报。
+    """
+    seen = _spy_writer(monkeypatch)
+    _run_once(tmp_path, "spy")
+    assert set(seen) == {"layer1_candidates.json", "layer1_summary.json"}, (
+        f"经共享 writer 落盘的产物集合不符：{sorted(set(seen))}"
+    )
+
+
+def test_promotion_failures_artifact_also_goes_through_the_shared_writer(tmp_path, monkeypatch):
+    """失败路径下第三个产物同样必须经共享 writer。
+
+    固定输入下它根本不生成，所以只有合成失败用例能覆盖到这个出口。
+    """
+    seen = _spy_writer(monkeypatch)
+    _run_expecting_failures(tmp_path, monkeypatch, "spy_pf")
+    assert "promotion_failures.json" in seen, (
+        f"promotion_failures.json 没有经共享 writer 落盘：{sorted(set(seen))}"
+    )
+
+
+def test_csv_is_not_routed_through_the_json_writer(tmp_path, monkeypatch):
+    """CSV 不得混进 JSON 字节合同——它的 \\r\\n 由 csv 模块按 RFC 4180 产生，
+    是正确行为。这条钉住"不做"的边界。"""
+    seen = _spy_writer(monkeypatch)
+    _run_once(tmp_path, "spy_csv")
+    assert not any(n.endswith(".csv") for n in seen), f"CSV 被错误地送进 JSON writer：{seen}"
+
+
 def test_csv_and_yaml_are_left_alone(tmp_path):
     """#35 明确不动 CSV 与 persona preview YAML。
 

@@ -39,6 +39,8 @@ from pathlib import Path
 
 import pytest
 
+from gate_analysis import OpenCallVerdict, classify_open_call
+
 import evaluation.characterbench as cb_package
 
 _CB_DIR = Path(cb_package.__file__).parent
@@ -108,44 +110,67 @@ def test_no_json_dump_to_file_object_in_guarded_modules(path):
 
 @pytest.mark.parametrize("path", _GUARDED_MODULES, ids=lambda p: p.name)
 def test_text_mode_open_must_pin_newline(path):
-    """规则 3：文本模式写入必须显式钉 `newline=`。
+    """规则 3：文本模式写入必须把 `newline` 静态钉成 LF。
 
-    这条刻意放行 CSV：`run_layer1.py` 的 `csv_path.open("w", encoding="utf-8",
-    newline="")` 和 `characterbench_pipeline.py` 的 `utf-8-sig` CSV 写入都已经
-    钉住了 newline，是正确写法，不该被本次改动顺手"修"掉。
+    判定逻辑在 `gate_analysis.classify_open_call()`，那里有独立单元测试
+    （`test_open_call_analysis.py`，37 条）。原来内联在本函数里的版本有三个
+    实测确认的漏洞：`open("x.json","w")` 会把文件名当模式、`mode="w"` 取不到、
+    只检查 `newline=` 存在而不看值（`newline=None` 与 `os.linesep` 都被放行）。
 
-    二进制模式（"wb"）不需要钉——它本来就不做换行翻译。
+    刻意放行 CSV：`run_layer1.py` 的 `csv_path.open("w", encoding="utf-8",
+    newline="")` 与 `characterbench_pipeline.py` 的 `utf-8-sig` CSV 写入都已经
+    静态钉住 `newline=""`，是正确写法，不该被本次改动顺手"修"掉。
     """
-    offenders = []
+    bad: list[tuple[int, str]] = []
     for node in ast.walk(_parse(path)):
-        if not isinstance(node, ast.Call) or _callee_attr(node) != "open":
+        if not isinstance(node, ast.Call):
             continue
-        mode = next(
-            (a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)),
-            "",
-        )
-        if "w" not in mode or "b" in mode:
-            continue
-        if not any(kw.arg == "newline" for kw in node.keywords):
-            offenders.append(node.lineno)
-    assert not offenders, (
-        f"{path.name} 第 {offenders} 行以文本模式 open 写入却没钉 newline=。"
-        f"Windows 会翻译换行，落盘字节因平台而异（#35）。"
+        v = classify_open_call(node)
+        if v in (OpenCallVerdict.TEXT_WRITE_UNPINNED,
+                 OpenCallVerdict.UNDECIDABLE,
+                 OpenCallVerdict.FORBIDDEN_FORM):
+            bad.append((node.lineno, v.value))
+    assert not bad, (
+        f"{path.name} 存在不合规的 open 调用 {bad}。文本写必须静态钉 "
+        f"newline=\"\" 或 \"\\n\"；模式/换行不可静态判定或使用限定名形式一律拒绝（#35）。"
     )
 
 
 @pytest.mark.parametrize("path", _GUARDED_MODULES, ids=lambda p: p.name)
-def test_guarded_modules_actually_use_the_shared_writer(path):
+def test_guarded_modules_actually_call_the_shared_writer(path):
     """正向断言，防止门禁空转。
 
-    上面三条都是"不得出现 X"。如果哪天有人把 JSON 写入整段删掉，或者换成
-    一个门禁不认识的写法，三条会全绿而产物已经不再走冻结合同。这条要求
-    这些模块真的引用了共享 writer。
+    **原来是子串匹配 `assert NAME in source`，实测是假正向**：删光
+    `run_layer1.py` 里全部 3 处真实调用、只留 import 行，断言仍然通过。
+
+    改成统计真实 `ast.Call`。但**刻意不钉死调用次数**（1/1/3）：`ast.Call` 只是
+    语法节点，放进 `if False` 也能凑数；而把三处调用重构成一个循环是合法改动，
+    钉死次数会误报。「五个产物缺一个都失败」由行为测试用 spy 断言产物文件名
+    集合来保证（见 `test_run_layer1_artifact_bytes.py`），两层分工不同。
+
+    这里只证明：模块确实**调用**了共享 writer，且那个名字没有被本地重新绑定
+    成别的东西。
     """
-    source = path.read_text(encoding="utf-8")
-    assert _SHARED_WRITER in source, (
-        f"{path.name} 没有引用 {_SHARED_WRITER}。#35 要求 5 个 JSON 出口全部"
-        f"复用同一个字节 serializer，不允许各自复制一份 json.dumps 参数。"
+    tree = _parse(path)
+
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and _callee_attr(n) == _SHARED_WRITER]
+    assert calls, (
+        f"{path.name} 没有任何对 {_SHARED_WRITER} 的真实调用。#35 要求 5 个 JSON "
+        f"出口全部复用同一个字节 serializer——只 import 不调用不算数。"
+    )
+
+    # 名字被本地重新绑定（赋值 / def / 形参）后，上面的调用可能根本不是共享 writer
+    rebound = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign):
+            rebound += [t.lineno for t in n.targets
+                        if isinstance(t, ast.Name) and t.id == _SHARED_WRITER]
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == _SHARED_WRITER:
+            rebound.append(n.lineno)
+    assert not rebound, (
+        f"{path.name} 第 {rebound} 行把 {_SHARED_WRITER} 重新绑定成了别的东西，"
+        f"调用点看起来合规但实际走的不是冻结 serializer。"
     )
 
 
