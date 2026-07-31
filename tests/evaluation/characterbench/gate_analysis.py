@@ -30,15 +30,15 @@ SHARED_WRITER = "write_characterbench_pipeline_json_v1"
 #: `legacy_rules.py`，它被 `spec_from_file_location` 按文件路径加载，没有包上下文）。
 ALLOWED_WRITER_ORIGINS = ("..artifact_io", "evaluation.characterbench.artifact_io")
 
-#: 这些模块提供 `open`，其别名一律拒绝。
-_IO_MODULES = frozenset({
-    "io", "codecs", "builtins", "os", "tempfile", "shutil", "gzip", "bz2", "lzma",
-})
-
 #: 可以静态确认钉住 LF 的 newline 值。`None` 不在其中——它就是会做平台翻译的默认值。
 ACCEPTED_NEWLINE_VALUES = ("", "\n")
 
-#: 出现在 `X.open(...)` 的 `X` 位置时视为模块限定名，直接拒绝。
+#: 出现在 `X.open(...)` 的 `X` 位置时视为模块限定名，直接拒绝。**即使模块内没有
+#: 对应的 import 语句**（可能来自 star import 或别处注入）也拒绝。
+#:
+#: 这只是兜底清单，不是判据主体——判据主体是 `ModuleGateContext.imported_names`，
+#: 它收集本模块 import 绑定的**全部**本地名。只靠这份硬编码清单等于把冻结原则
+#: 悄悄改成「只有来源属于预先登记的模块时才 fail-closed」。
 _MODULE_LIKE_RECEIVERS = frozenset({
     "io", "codecs", "builtins", "os", "tempfile", "shutil", "gzip", "bz2", "lzma",
 })
@@ -63,12 +63,22 @@ class OpenCallVerdict(Enum):
 class ModuleGateContext:
     """模块级上下文。必须先收集，再逐个分类调用。
 
-    前一版没有这一层，于是 `import io as i` 后 `i.open(...)` 的 receiver 名 `i`
+    最初没有这一层，于是 `import io as i` 后 `i.open(...)` 的 receiver 名 `i`
     不在硬编码表里，被当成绑定式 `path.open()`，第一个位置参数（文件名）被当成
     mode——判定结果因此取决于文件名里恰好有没有 `w/a/x/+`。
+
+    加上这一层后仍留了一个缺口：只登记 `io/codecs/os/...` 这几个预先列举的模块。
+    实测确认四条逃逸（见 `test_gate_binding_origin.py`），其中
+    `from custom_io import open` 会被判成 **ok** 且不置位 `rebinds_builtin_open`,
+    两层门禁一起静默。**「哪些模块提供 open」静态穷举不了**，所以现在收集的是
+    import 绑定的全部本地名。
     """
 
-    io_module_aliases: set[str] = field(default_factory=set)
+    #: import 语句绑定的**所有**本地名（`import x as y` 的 y、`from p import m`
+    #: 的 m 等）。静态分不出 `from pkg import x` 里的 x 是模块、类还是函数，因此
+    #: 一律当成可疑 receiver：`x.open(...)` 拒绝。
+    imported_names: set[str] = field(default_factory=set)
+    #: 绑定到某个 `open` 实现的本地名，不论来自哪个模块。
     open_function_aliases: set[str] = field(default_factory=set)
     rebinds_builtin_open: bool = False
     shared_writer_origin_ok: bool = False
@@ -113,6 +123,25 @@ def _names_in_target(t: ast.expr):
             yield from _names_in_target(e)
 
 
+def _record_import_binding(ctx: ModuleGateContext, local: str, source: str) -> None:
+    """登记一个 import 语句绑定的本地名。
+
+    `source` 是被导入的原名：`from X import <source> as <local>`，或
+    `import <source> as <local>`（此时 source 是点分模块路径）。
+
+    **不看 X 是谁。** 之前要求来源属于九个预先登记的 I/O 模块，于是
+    `from custom_io import open as w` 整个不进门禁——而任何模块都可以提供一个叫
+    `open` 的东西，包装模块、项目内部工具、条件导入的 shim 都算。
+    """
+    if source == "open" or local == "open":
+        ctx.open_function_aliases.add(local)
+        if local == "open":
+            # 内建名被 import 遮蔽后，裸 open(...) 已经不是内建 open
+            ctx.rebinds_builtin_open = True
+        return
+    ctx.imported_names.add(local)
+
+
 def analyse_module(tree: ast.Module) -> ModuleGateContext:
     """单遍收集模块级绑定事实。
 
@@ -124,27 +153,29 @@ def analyse_module(tree: ast.Module) -> ModuleGateContext:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
-                if a.name.split(".")[0] in _IO_MODULES:
-                    ctx.io_module_aliases.add(a.asname or a.name.split(".")[0])
+                # `import a.b.c` 绑定顶层名 `a`；`import a.b.c as x` 绑定 `x`
+                local = a.asname or a.name.split(".")[0]
                 if (a.asname or a.name) == SHARED_WRITER:
                     ctx.shared_writer_shadowed = True
+                    continue
+                _record_import_binding(ctx, local, a.name)
         elif isinstance(node, ast.ImportFrom):
             module = ("." * node.level) + (node.module or "")
             for a in node.names:
-                local = a.asname or a.name
                 if a.name == "*":
                     # `from x import *` 可以静默引入 open 或共享 writer 的同名符号，
                     # 而 AST 里看不到具体名字。受保护模块里一律拒绝。
                     ctx.has_star_import = True
                     continue
-                if a.name == "open" and (node.module or "") in _IO_MODULES:
-                    ctx.open_function_aliases.add(local)
+                local = a.asname or a.name
                 if local == SHARED_WRITER:
                     if a.name == SHARED_WRITER and module in ALLOWED_WRITER_ORIGINS:
                         ctx.shared_writer_origin_ok = True
                     else:
                         # 名字对但来源不对，或用 as 把别的东西改名成它
                         ctx.shared_writer_shadowed = True
+                    continue
+                _record_import_binding(ctx, local, a.name)
         else:
             for name in _bound_names(node):
                 if name == SHARED_WRITER:
@@ -160,17 +191,26 @@ def _is_builtins_open(func: ast.expr) -> bool:
 
 
 def _forbidden_form(func: ast.expr, ctx: "ModuleGateContext | None") -> bool:
-    # 函数别名：from io import open as io_open  →  io_open(...)
     if isinstance(func, ast.Name):
-        return bool(ctx and func.id in ctx.open_function_aliases)
+        if ctx is None:
+            return False
+        # 函数别名：from <任意模块> import open as X  →  X(...)
+        if func.id in ctx.open_function_aliases:
+            return True
+        # 内建名已被 import 或赋值重新绑定，裸 open(...) 绑定到什么已不可知。
+        # 之前这里仍按内建 open 解析，于是 `from custom_io import open` 之后
+        # `open(p, "w", newline="")` 被判成 ok——它长得就像合规的内建调用。
+        if func.id == "open" and ctx.rebinds_builtin_open:
+            return True
+        return False
     if isinstance(func, ast.Attribute):
         if func.attr in _FORBIDDEN_ATTRS:
             return True
         if func.attr == "open" and isinstance(func.value, ast.Name):
-            # 硬编码模块名 + 模块别名（import io as i → i.open(...)）
+            # 硬编码模块名兜底 + 本模块 import 绑定的任意本地名
             if func.value.id in _MODULE_LIKE_RECEIVERS:
                 return True
-            if ctx and func.value.id in ctx.io_module_aliases:
+            if ctx and func.value.id in ctx.imported_names:
                 return True
     return False
 
