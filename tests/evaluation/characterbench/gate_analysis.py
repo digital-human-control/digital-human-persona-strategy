@@ -20,7 +20,20 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass, field
 from enum import Enum
+
+#: 冻结 serializer 的名字。
+SHARED_WRITER = "write_characterbench_pipeline_json_v1"
+
+#: `SHARED_WRITER` 只允许来自这两处（相对导入用于包内模块；绝对导入用于
+#: `legacy_rules.py`，它被 `spec_from_file_location` 按文件路径加载，没有包上下文）。
+ALLOWED_WRITER_ORIGINS = ("..artifact_io", "evaluation.characterbench.artifact_io")
+
+#: 这些模块提供 `open`，其别名一律拒绝。
+_IO_MODULES = frozenset({
+    "io", "codecs", "builtins", "os", "tempfile", "shutil", "gzip", "bz2", "lzma",
+})
 
 #: 可以静态确认钉住 LF 的 newline 值。`None` 不在其中——它就是会做平台翻译的默认值。
 ACCEPTED_NEWLINE_VALUES = ("", "\n")
@@ -46,16 +59,119 @@ class OpenCallVerdict(Enum):
     FORBIDDEN_FORM = "forbidden_form"           # 限定名 / 别名 / 低层入口
 
 
+@dataclass
+class ModuleGateContext:
+    """模块级上下文。必须先收集，再逐个分类调用。
+
+    前一版没有这一层，于是 `import io as i` 后 `i.open(...)` 的 receiver 名 `i`
+    不在硬编码表里，被当成绑定式 `path.open()`，第一个位置参数（文件名）被当成
+    mode——判定结果因此取决于文件名里恰好有没有 `w/a/x/+`。
+    """
+
+    io_module_aliases: set[str] = field(default_factory=set)
+    open_function_aliases: set[str] = field(default_factory=set)
+    rebinds_builtin_open: bool = False
+    shared_writer_origin_ok: bool = False
+    shared_writer_shadowed: bool = False
+    has_star_import: bool = False
+
+
+def _bound_names(node: ast.AST):
+    """产出该节点绑定的所有名字（不含 import）。
+
+    覆盖形参、lambda 形参、赋值、带注解赋值、`with as`、`for` target、海象——
+    前一版只看 `Assign` 与同名 `FunctionDef`，其余六种全漏。
+    """
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        a = node.args
+        for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs,
+                    *( [a.vararg] if a.vararg else [] ),
+                    *( [a.kwarg] if a.kwarg else [] )]:
+            yield arg.arg
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node.name
+    elif isinstance(node, ast.Assign):
+        for t in node.targets:
+            yield from _names_in_target(t)
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+        yield from _names_in_target(node.target)
+    elif isinstance(node, ast.NamedExpr):
+        yield from _names_in_target(node.target)
+    elif isinstance(node, (ast.For, ast.AsyncFor)):
+        yield from _names_in_target(node.target)
+    elif isinstance(node, (ast.With, ast.AsyncWith)):
+        for item in node.items:
+            if item.optional_vars is not None:
+                yield from _names_in_target(item.optional_vars)
+
+
+def _names_in_target(t: ast.expr):
+    if isinstance(t, ast.Name):
+        yield t.id
+    elif isinstance(t, (ast.Tuple, ast.List)):
+        for e in t.elts:
+            yield from _names_in_target(e)
+
+
+def analyse_module(tree: ast.Module) -> ModuleGateContext:
+    """单遍收集模块级绑定事实。
+
+    刻意不做作用域分析：受保护的只有三个固定模块，任何一处出现可疑绑定就该
+    人工看一眼，不需要精确到"只在某个函数内遮蔽"。**宁可保守。**
+    """
+    ctx = ModuleGateContext()
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.split(".")[0] in _IO_MODULES:
+                    ctx.io_module_aliases.add(a.asname or a.name.split(".")[0])
+                if (a.asname or a.name) == SHARED_WRITER:
+                    ctx.shared_writer_shadowed = True
+        elif isinstance(node, ast.ImportFrom):
+            module = ("." * node.level) + (node.module or "")
+            for a in node.names:
+                local = a.asname or a.name
+                if a.name == "*":
+                    # `from x import *` 可以静默引入 open 或共享 writer 的同名符号，
+                    # 而 AST 里看不到具体名字。受保护模块里一律拒绝。
+                    ctx.has_star_import = True
+                    continue
+                if a.name == "open" and (node.module or "") in _IO_MODULES:
+                    ctx.open_function_aliases.add(local)
+                if local == SHARED_WRITER:
+                    if a.name == SHARED_WRITER and module in ALLOWED_WRITER_ORIGINS:
+                        ctx.shared_writer_origin_ok = True
+                    else:
+                        # 名字对但来源不对，或用 as 把别的东西改名成它
+                        ctx.shared_writer_shadowed = True
+        else:
+            for name in _bound_names(node):
+                if name == SHARED_WRITER:
+                    ctx.shared_writer_shadowed = True
+                elif name == "open":
+                    ctx.rebinds_builtin_open = True
+
+    return ctx
+
+
 def _is_builtins_open(func: ast.expr) -> bool:
     return isinstance(func, ast.Name) and func.id == "open"
 
 
-def _forbidden_form(func: ast.expr) -> bool:
+def _forbidden_form(func: ast.expr, ctx: "ModuleGateContext | None") -> bool:
+    # 函数别名：from io import open as io_open  →  io_open(...)
+    if isinstance(func, ast.Name):
+        return bool(ctx and func.id in ctx.open_function_aliases)
     if isinstance(func, ast.Attribute):
         if func.attr in _FORBIDDEN_ATTRS:
             return True
         if func.attr == "open" and isinstance(func.value, ast.Name):
-            return func.value.id in _MODULE_LIKE_RECEIVERS
+            # 硬编码模块名 + 模块别名（import io as i → i.open(...)）
+            if func.value.id in _MODULE_LIKE_RECEIVERS:
+                return True
+            if ctx and func.value.id in ctx.io_module_aliases:
+                return True
     return False
 
 
@@ -66,7 +182,8 @@ def _static_str(node: ast.expr | None):
     return None
 
 
-def classify_open_call(node: ast.Call) -> OpenCallVerdict:
+def classify_open_call(node: ast.Call,
+                       ctx: "ModuleGateContext | None" = None) -> OpenCallVerdict:
     """判定一个 `open` 类调用。
 
     模式的位置取决于被调用者：
@@ -79,7 +196,7 @@ def classify_open_call(node: ast.Call) -> OpenCallVerdict:
     """
     func = node.func
 
-    if _forbidden_form(func):
+    if _forbidden_form(func, ctx):
         return OpenCallVerdict.FORBIDDEN_FORM
 
     is_builtin = _is_builtins_open(func)

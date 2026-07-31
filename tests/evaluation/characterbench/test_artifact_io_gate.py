@@ -39,7 +39,12 @@ from pathlib import Path
 
 import pytest
 
-from gate_analysis import OpenCallVerdict, classify_open_call
+from gate_analysis import (
+    ALLOWED_WRITER_ORIGINS,
+    OpenCallVerdict,
+    analyse_module,
+    classify_open_call,
+)
 
 import evaluation.characterbench as cb_package
 
@@ -121,11 +126,13 @@ def test_text_mode_open_must_pin_newline(path):
     newline="")` 与 `characterbench_pipeline.py` 的 `utf-8-sig` CSV 写入都已经
     静态钉住 `newline=""`，是正确写法，不该被本次改动顺手"修"掉。
     """
+    tree = _parse(path)
+    ctx = analyse_module(tree)
     bad: list[tuple[int, str]] = []
-    for node in ast.walk(_parse(path)):
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        v = classify_open_call(node)
+        v = classify_open_call(node, ctx)
         if v in (OpenCallVerdict.TEXT_WRITE_UNPINNED,
                  OpenCallVerdict.UNDECIDABLE,
                  OpenCallVerdict.FORBIDDEN_FORM):
@@ -160,17 +167,28 @@ def test_guarded_modules_actually_call_the_shared_writer(path):
         f"出口全部复用同一个字节 serializer——只 import 不调用不算数。"
     )
 
-    # 名字被本地重新绑定（赋值 / def / 形参）后，上面的调用可能根本不是共享 writer
-    rebound = []
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Assign):
-            rebound += [t.lineno for t in n.targets
-                        if isinstance(t, ast.Name) and t.id == _SHARED_WRITER]
-        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == _SHARED_WRITER:
-            rebound.append(n.lineno)
-    assert not rebound, (
-        f"{path.name} 第 {rebound} 行把 {_SHARED_WRITER} 重新绑定成了别的东西，"
+    ctx = analyse_module(tree)
+
+    # 名字对不等于来源对。from other_module import <同名> 之后调用节点照样存在。
+    assert ctx.shared_writer_origin_ok, (
+        f"{path.name} 没有从冻结模块导入 {_SHARED_WRITER}。允许的来源："
+        f"{list(ALLOWED_WRITER_ORIGINS)}。名字对但来源不对，调用的不是冻结 serializer——"
+        f"而行为 spy 发现不了这个（它 monkeypatch 掉了绑定，无论原来指向谁）。"
+    )
+
+    # 七种遮蔽写法：形参 / lambda / 赋值 / 带注解赋值 / with as / for / 海象
+    assert not ctx.shared_writer_shadowed, (
+        f"{path.name} 把 {_SHARED_WRITER} 用作了 import 别名、形参或赋值目标，"
         f"调用点看起来合规但实际走的不是冻结 serializer。"
+    )
+
+    assert not ctx.rebinds_builtin_open, (
+        f"{path.name} 重新绑定了内建名 open，open 门禁的判定随之失效。"
+    )
+
+    assert not ctx.has_star_import, (
+        f"{path.name} 使用了 `from x import *`，它能静默引入 open 或共享 writer 的"
+        f"同名符号，而 AST 看不到具体名字——静态判不了就必须拒绝。"
     )
 
 
