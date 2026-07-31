@@ -72,6 +72,13 @@ jobs:
       # 只写 -c 不够：constraints 文件名写错、路径打错，或 pip 出于任何原因没有
       # 应用它，pip install 都不会失败。必须有一步真的去读 yaml.__version__。
       # PyYAML 的 emitter 输出没有跨版本稳定性承诺，而 #41 的 golden bytes 依赖它。
+      # 运行时核验补的是 constraints 内容与预期不一致、workflow 命令被改动、
+      # resolver 结果异常，以及本地同名 yaml 模块遮蔽真实 PyYAML 分发包这几类情况。
+      #
+      # （更正：早先这里写的是「constraints 文件名写错、路径打错时 pip install
+      # 不会失败」——那是错的，路径不存在时 pip 会直接失败。原措辞保留在 git
+      # 历史里。）
+      #
       # 同时核对 yaml.__version__ 与 importlib.metadata：前者验证「实际导入到的
       # 实现」，后者验证「装进环境的分发包」。两者不一致说明有同名本地模块遮蔽了
       # 真正的 PyYAML——只查其中一个都发现不了。

@@ -95,21 +95,19 @@ def test_ci_install_step_references_the_constraints_file():
         )
 
 
-def test_ci_asserts_pyyaml_version():
-    """CI 必须显式核对 PyYAML 版本。
-
-    只写 `-c` 不够：constraints 文件写错名字、路径打错、或 pip 出于任何原因
-    没有应用它，`pip install` 都不会失败。必须有一步真的去读
-    `yaml.__version__`。
-    """
-    body = CI_WORKFLOW.read_text(encoding="utf-8")
-    assert "yaml.__version__" in body, "CI 没有核对 PyYAML 实际版本"
-    assert "6.0.3" in body, "CI 的版本核对没有绑定具体版本号"
-
-
-def test_ci_runs_pip_check():
-    body = CI_WORKFLOW.read_text(encoding="utf-8")
-    assert re.search(r"pip\s+check", body), "CI 未执行 pip check"
+# 版本核验的断言已移到 test_ci_workflow_steps.py，并升级为 **step 级**判据。
+#
+# 原来这里是两条全文件子串断言（`"yaml.__version__" in body` 与 `"6.0.3" in body`）。
+# 它们只证明字符串出现在文件某处，不证明出现在真正做验证的那个 step 里。下面这种
+# 退化能完整通过：
+#
+#     - name: Show environment
+#       run: python -c "import yaml; print(yaml.__version__)"
+#     - name: Verify byte-sensitive dependency pins
+#       run: echo "expected version is 6.0.3"
+#
+# 新判据要求**存在单个 step 同时满足四项**（导入实现版本、distribution 版本、
+# 具体版本号、pip check），把它们拆到两个 step 就不算数。
 
 
 def test_ci_cache_key_includes_the_constraints_file():
