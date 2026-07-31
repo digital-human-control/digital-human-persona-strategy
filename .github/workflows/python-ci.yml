@@ -50,9 +50,10 @@ jobs:
           # 正是这条 CI 要暴露的东西之一。
           python-version: '3.13'
           cache: pip
-          # 两个文件都要进缓存键。只写 requirements.txt 的话，改了 constraints
-          # 而没改 requirements.txt 时缓存键不变，可能命中一个装着旧 PyYAML 的
-          # 缓存——锁定动作看起来生效了，实际没有，且不会有任何报错。
+          # 两个文件都进缓存键。注意这是**效率与一致性**约束，不是正确性约束：
+          # cache: pip 缓存的是 pip 的下载/构建缓存，不是已安装环境，所以缓存键
+          # 陈旧不会让约束失效——pip 每次仍会重新求解。保证版本正确的是下面那条
+          # 读 yaml.__version__ 的断言。
           cache-dependency-path: |
             requirements.txt
             constraints/serialization-py313.txt
@@ -71,9 +72,12 @@ jobs:
       # 只写 -c 不够：constraints 文件名写错、路径打错，或 pip 出于任何原因没有
       # 应用它，pip install 都不会失败。必须有一步真的去读 yaml.__version__。
       # PyYAML 的 emitter 输出没有跨版本稳定性承诺，而 #41 的 golden bytes 依赖它。
+      # 同时核对 yaml.__version__ 与 importlib.metadata：前者验证「实际导入到的
+      # 实现」，后者验证「装进环境的分发包」。两者不一致说明有同名本地模块遮蔽了
+      # 真正的 PyYAML——只查其中一个都发现不了。
       - name: Verify byte-sensitive dependency pins
         run: |
-          python -c "import yaml, sys; v = yaml.__version__; sys.exit(0) if v == '6.0.3' else sys.exit('PyYAML 版本不符：期望 6.0.3，实际 ' + v)"
+          python -c "import yaml, sys; from importlib.metadata import version; i, d = yaml.__version__, version('PyYAML'); sys.exit(0) if i == d == '6.0.3' else sys.exit(f'PyYAML 版本不符：期望 6.0.3，导入到 {i}，分发包 {d}')"
           python -m pip check
 
       - name: Compile all sources

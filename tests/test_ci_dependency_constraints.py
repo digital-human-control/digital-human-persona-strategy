@@ -113,12 +113,18 @@ def test_ci_runs_pip_check():
 
 
 def test_ci_cache_key_includes_the_constraints_file():
-    """缓存键必须覆盖 constraints 文件。
+    """缓存键应覆盖 constraints 文件。
 
-    `cache-dependency-path` 原本只写 `requirements.txt`。改了 constraints
-    而没改 requirements.txt 时，缓存键不变，CI 可能命中一个装着旧 PyYAML
-    的缓存——**锁定动作看起来生效了，实际没有**。这是这次改动里最容易被
-    忽略、又最难在事后察觉的一处。
+    **这一条的理由曾被写错，更正记录在此。** 最初写的是「缓存键不变时 CI 可能
+    命中一个装着旧 PyYAML 的缓存，锁定看起来生效了实际没有」——**那是错的**。
+
+    `actions/setup-python` 的 `cache: pip` 缓存的是 pip 的**下载/构建缓存**，
+    不是 runner 上已安装的环境。缓存键陈旧不会让 pip 跳过约束解析：每次
+    `pip install` 仍会重新求解 `PyYAML>=6.0` ∩ `==6.0.3`，正确性不受影响。
+    真正的代价只是缓存不失效、反复下载新 wheel。
+
+    所以这条测试保留，但降级为**效率与一致性**约束，不再声称它防的是正确性
+    问题。真正保证版本正确的是 CI 里那条读 `yaml.__version__` 的断言。
     """
     body = CI_WORKFLOW.read_text(encoding="utf-8")
     m = re.search(r"cache-dependency-path:\s*(\|[\s\S]*?)(?=\n\s{6}\w|\n\s{4}-|\Z)|cache-dependency-path:\s*(.+)", body)
