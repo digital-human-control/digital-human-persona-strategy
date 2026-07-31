@@ -1,0 +1,47 @@
+{
+  "run_manifest_version": "pipeline_run_v1",
+  "run_id": "synthetic-run-b",
+  "stage": "a3_layer1",
+  "status": "success",
+  "started_at": "2026-07-31T09:00:00Z",
+  "duration_ms": 1310,
+  "code": {
+    "git_commit": "aaaaaaaaaaaaaaaa",
+    "dirty": false
+  },
+  "contracts": {
+    "layer1_rule_version": "4.1",
+    "mapping_pipeline_version": "4.17",
+    "mapping_risk_schema_version": "a3_mc_v0.1",
+    "artifact_serialization_version": "characterbench_pipeline_json_bytes_v1"
+  },
+  "inputs": [
+    {
+      "artifact_type": "synthetic_processed_records",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "record_count": 250
+    }
+  ],
+  "outputs": [
+    {
+      "artifact_type": "synthetic_layer1_candidates",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "record_count": 1882
+    }
+  ],
+  "stage_summary": {
+    "schema_id": "a3_layer1_run_summary",
+    "schema_version": "v1",
+    "payload": {
+      "eligible_records": 241,
+      "ineligible_records": 9,
+      "candidates": 1882,
+      "needs_review": 1848,
+      "auto_mapped": 34,
+      "MR0": 92
+    }
+  },
+  "parent_run_ids": [],
+  "warnings": [],
+  "errors": []
+}
