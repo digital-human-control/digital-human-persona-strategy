@@ -91,10 +91,24 @@ def test_non_identity_exclusion_is_path_scoped_not_name_scoped():
 
     `$.run_id` 被排除，但如果实现按字段名匹配，`stage_summary.payload.run_id`
     这类同名字段会被一起吃掉——那是静默丢失真实差异。
+
+    取值用整数而不是字符串：收紧后的 payload 只承载聚合量（评审阻断 1），
+    字符串会先被 validator 拒掉，测不到本条要测的东西。同名冲突这件事与
+    值的类型无关。
     """
     a, b = _manifest(), _manifest()
-    a["stage_summary"]["payload"]["run_id"] = "x"
-    b["stage_summary"]["payload"]["run_id"] = "y"
+    a["stage_summary"]["payload"]["run_id"] = 1
+    b["stage_summary"]["payload"]["run_id"] = 2
+    r = compare(a, b)
+    assert r.exit_code == EXIT_DIFFERENT
+    assert any("stage_summary" in d.path for d in r.differences)
+
+
+def test_parent_run_ids_exclusion_is_also_path_scoped():
+    """同理，`$.parent_run_ids` 被排除不等于 payload 里的同名键也被排除。"""
+    a, b = _manifest(), _manifest()
+    a["stage_summary"]["payload"]["parent_run_ids"] = 1
+    b["stage_summary"]["payload"]["parent_run_ids"] = 2
     r = compare(a, b)
     assert r.exit_code == EXIT_DIFFERENT
     assert any("stage_summary" in d.path for d in r.differences)
@@ -315,3 +329,120 @@ def test_cli_json_format_is_machine_readable(tmp_path, capsys):
     assert payload["exit_code"] == EXIT_DIFFERENT
     assert isinstance(payload["differences"], list)
     assert "flags" in payload
+
+
+# ============================== dirty 与父运行 ID（#42 评审阻断 3 / 4）
+
+
+def test_dirty_run_does_not_get_the_determinism_flag():
+    """`dirty = true` 时不得报 `same_contract_different_output`。
+
+    评审指出的误判：commit 相同、输入相同、合同相同，但其中一次是脏工作区，
+    输出不同——原谓词会同时给出
+
+        not_release_eligible          （对）
+        same_contract_different_output（错）
+
+    后者的语义是「确定性合同可能已被破坏，优先排查」。而未提交的改动**完全
+    可以解释**输出差异，此时把人引向排查确定性 bug 是纯浪费。
+    """
+    a = _manifest(code={"git_commit": "1" * 16, "dirty": True})
+    b = _manifest(
+        code={"git_commit": "1" * 16, "dirty": False},
+        outputs=[{"artifact_type": "synthetic_output", "sha256": "c" * 64,
+                  "record_count": 1882}],
+    )
+    r = compare(a, b)
+    assert "not_release_eligible" in r.warnings
+    assert "same_contract_different_output" not in r.flags
+
+
+def test_determinism_flag_still_fires_when_both_runs_are_clean():
+    """两边都干净时该报还得报——否则上一条测试可以靠「永不报」满足。"""
+    a = _manifest()
+    b = _manifest(outputs=[{"artifact_type": "synthetic_output", "sha256": "c" * 64,
+                            "record_count": 1882}])
+    r = compare(a, b)
+    assert "same_contract_different_output" in r.flags
+
+
+def test_determinism_flag_requires_the_whole_code_object_to_match():
+    """谓词看的是整个 `code` 对象，不只是 `git_commit`。
+
+    `code` 将来会增加字段（构建标识、依赖锁 SHA）。只比 commit 的话，新增
+    字段一变就会被当成「代码没变」。
+    """
+    a = _manifest()
+    b = _manifest(
+        code={"git_commit": "1" * 16, "dirty": False, "build_id": "x2"},
+        outputs=[{"artifact_type": "synthetic_output", "sha256": "c" * 64,
+                  "record_count": 1882}],
+    )
+    r = compare(a, b)
+    assert "same_contract_different_output" not in r.flags
+
+
+def test_determinism_flag_not_raised_across_mismatched_stages():
+    """`--allow-stage-mismatch` 下比较两个不同阶段时不得报确定性破坏。
+
+    不同阶段的输出本来就该不同，这个告警在那里毫无意义。
+    """
+    a = _manifest()
+    b = _manifest(stage="a3_mc",
+                  outputs=[{"artifact_type": "synthetic_output", "sha256": "c" * 64,
+                            "record_count": 1882}])
+    r = compare(a, b, allow_stage_mismatch=True)
+    assert "same_contract_different_output" not in r.flags
+
+
+def test_parent_run_ids_do_not_affect_run_identity():
+    """`parent_run_ids` 与 `run_id` 的身份语义必须一致。
+
+    `run_id` 已经是 non-identity，而父 ID 本质上就是别人的 `run_id`——同样是
+    运行定位符，不是业务产物身份。两次业务完全相同的运行，只因各自父运行 ID
+    不同就被判定不同，会让「相同」这个结论在实际链路上几乎不可能出现。
+
+    二阶段沿 `parent_run_ids` 遍历 lineage；真正比较父阶段时比较父 manifest 的
+    输入 / 输出 SHA 与合同，而不是比较随机 run ID。
+    """
+    a = _manifest(parent_run_ids=["synthetic-parent-1"])
+    b = _manifest(parent_run_ids=["synthetic-parent-2", "synthetic-parent-3"])
+    r = compare(a, b)
+    assert r.exit_code == EXIT_SAME, [d.path for d in r.differences]
+
+
+def test_parent_run_ids_are_still_validated_even_though_not_compared():
+    """排除出身份比较，不等于不再校验形状。"""
+    from evaluation.characterbench.observability.run_manifest import (
+        RunManifestError,
+        validate_run_manifest,
+    )
+
+    m = _manifest(parent_run_ids="not-a-list")
+    try:
+        validate_run_manifest(m)
+    except RunManifestError as e:
+        assert e.error_code == "field_not_list"
+    else:
+        raise AssertionError("parent_run_ids 形状非法却通过了校验")
+
+
+def test_two_dirty_runs_with_identical_code_do_not_get_the_determinism_flag():
+    """两边**都**脏且 `code` 对象完全相同时，仍然不得报确定性破坏。
+
+    这条是补出来的，原因值得写下来：上一条 dirty 测试里 a 的 `dirty=True`、
+    b 的 `dirty=False`，于是 `code` 对象本来就不相等，`same_code` 先把 flag
+    拦住了——**把 `both_clean` 整个删掉，那条测试照样全绿**（已实测）。
+
+    真正只由 `both_clean` 守住的是这里：同一个脏工作区跑两次，代码记录完全
+    一致，输出却不同。未提交的改动完全可以解释它，此时报「确定性合同可能已
+    被破坏」是纯误导。
+    """
+    dirty_code = {"git_commit": "1" * 16, "dirty": True}
+    a = _manifest(code=dict(dirty_code))
+    b = _manifest(code=dict(dirty_code),
+                  outputs=[{"artifact_type": "synthetic_output", "sha256": "c" * 64,
+                            "record_count": 1882}])
+    r = compare(a, b)
+    assert r.warnings == ["not_release_eligible"]
+    assert "same_contract_different_output" not in r.flags

@@ -25,11 +25,21 @@
 「存在差异」不是工具失败，所以不能与解析错误共用退出码——否则
 `compare-runs || handle_error` 会把正常的差异报告当成崩溃。
 
-## 输出隐私
+## 输出隐私：两层，且渲染层是承重的
 
-本工具的输出会被贴进 issue 和聊天记录。只打印字段路径与标量值，不打印
-输入文件的绝对路径，也不回显 manifest 里的自由文本。manifest 本身已经
-禁止携带角色名 / persona ID / candidate ID / 正文。
+本工具的输出会被贴进 issue 和聊天记录，所以「什么内容可以离开本机」由代码
+执行，不靠调用者自觉。
+
+    validator（run_manifest.py）  收紧**结构**：哪些键允许出现、值是什么类型
+    投影（redaction.py）          收紧**值**：只有判定安全的才原样打印
+
+两层不是冗余。validator 只作用于走 `compare()` 这条路的输入，而白名单键仍然
+可以承载任意值；手工构造的 `ComparisonResult`、将来放松的校验规则、二阶段
+新增的调用方，都绕不过渲染器却绕得过 validator。
+
+`render_text` / `render_json` 因此是**公开**函数——投影必须能被单独测试。原来
+它们是私有的，隐私测试只能走 `compare()`，而那条路上 validator 先拒绝，渲染
+层从未被真正验证过：那种测试证明的是 fixture 干净，不是工具安全。
 """
 from __future__ import annotations
 
@@ -41,6 +51,12 @@ from pathlib import Path
 from typing import Any
 
 from .non_identity import NON_IDENTITY_FIELDS_VERSION, strip_non_identity
+from .redaction import (
+    MISSING as _MISSING,
+    PROJECTION_VERSION,
+    project_path,
+    project_value,
+)
 from .run_manifest import RunManifestError, validate_run_manifest
 
 EXIT_SAME = 0
@@ -99,17 +115,6 @@ def _walk(a: Any, b: Any, path: str, out: list[tuple[str, Any, Any]]) -> None:
         out.append((path, a, b))
 
 
-class _Missing:
-    def __repr__(self) -> str:
-        return "<absent>"
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, _Missing)
-
-
-_MISSING = _Missing()
-
-
 def _layer_for(path: str) -> str:
     root = path[2:].split(".")[0].split("[")[0] if path.startswith("$.") else ""
     return _LAYER_BY_ROOT.get(root, "OTHER")
@@ -141,14 +146,37 @@ def compare(a: dict[str, Any], b: dict[str, Any],
     changed_paths = {d.path for d in result.differences}
     contracts_changed = any(p.startswith("$.contracts") for p in changed_paths)
     outputs_changed = any(p.startswith("$.outputs") for p in changed_paths)
-    inputs_changed = any(p.startswith("$.inputs") for p in changed_paths)
-    commit_changed = "$.code.git_commit" in changed_paths
 
-    if outputs_changed and not (contracts_changed or inputs_changed or commit_changed):
-        # 相同输入、相同代码、相同合同版本，输出却不同：确定性合同可能已被破坏。
+    # `same_contract_different_output` 的语义是「确定性合同可能已被破坏，优先
+    # 排查」。它是本工具最强的一条断言，误报的代价是把人送去查一个不存在的
+    # 确定性 bug，所以谓词按**全部条件都成立**来写，不是「几个路径没变」。
+    #
+    # 原谓词只看 contracts / inputs / git_commit 三个路径有没有变，漏了两种：
+    #
+    #   dirty = true    未提交的改动完全可以解释输出差异，commit 相同不代表
+    #                   代码相同。原实现会同时给出 not_release_eligible（对）
+    #                   与 same_contract_different_output（错）。
+    #   跨阶段比较      --allow-stage-mismatch 下两个阶段的输出本来就该不同，
+    #                   这个告警在那里没有意义。
+    #
+    # 代码相等改成比**整个 `code` 对象**：该对象将来会加构建标识、依赖锁 SHA，
+    # 只比 commit 的话新增字段一变就会被当成「代码没变」。
+    same_stage = a["stage"] == b["stage"]
+    same_code = a["code"] == b["code"]
+    both_clean = a["code"].get("dirty") is False and b["code"].get("dirty") is False
+    same_inputs = a["inputs"] == b["inputs"]
+    same_contracts = a["contracts"] == b["contracts"]
+
+    if (outputs_changed and same_stage and same_code and both_clean
+            and same_inputs and same_contracts):
         result.flags.append("same_contract_different_output")
     if contracts_changed and not outputs_changed:
-        # 不一定是错误——#35 就是合同升级而业务统计不变——但必须显式展示。
+        # 不一定是错误，但必须显式展示：合同版本变了而产物字节没变，要么升级
+        # 确实是纯元数据，要么产物没被重新生成。
+        #
+        # **`#35` 不是这一档的例子。** 它改的正是序列化字节，产物 SHA 随之改变；
+        # 它「没变」的是业务统计（1899/34/1865），那属于下面的 UNCHANGED KEY
+        # METRICS。把 #35 写成本 flag 的例子会让人以为「合同升级不该改 SHA」。
         result.flags.append("contract_changed_output_unchanged")
 
     payload_a = a["stage_summary"].get("payload") or {}
@@ -163,7 +191,13 @@ def compare(a: dict[str, Any], b: dict[str, Any],
     return result
 
 
-def _render_text(r: ComparisonResult) -> str:
+def render_text(r: ComparisonResult) -> str:
+    """人读格式。**所有值与路径都过投影**，见 `redaction.py`。
+
+    公开（不带下划线）是刻意的：投影是承重防线，必须能被单独测试。原来它是
+    私有函数，于是隐私测试只能走 `compare()`——而那条路上 validator 先拒绝，
+    渲染层从未被真正验证过。
+    """
     if r.exit_code == EXIT_INVALID:
         return f"INVALID\n  error_code: {r.error_code}\n  path: {r.error_path}\n"
 
@@ -183,15 +217,17 @@ def _render_text(r: ComparisonResult) -> str:
             continue
         lines.append(layer)
         for d in by_layer[layer]:
-            lines.append(f"  {d.path}:")
-            lines.append(f"    a: {d.a}")
-            lines.append(f"    b: {d.b}")
+            lines.append(f"  {project_path(d.path)}:")
+            lines.append(f"    a: {project_value(d.path, d.a)}")
+            lines.append(f"    b: {project_value(d.path, d.b)}")
         lines.append("")
 
     if r.unchanged:
         lines.append("UNCHANGED KEY METRICS")
         for k, v in r.unchanged.items():
-            lines.append(f"  {k} = {v}")
+            path = f"$.stage_summary.payload.{k}"
+            lines.append(f"  {project_path(path).rsplit('.', 1)[-1]} = "
+                         f"{project_value(path, v)}")
         lines.append("")
 
     if not r.differences:
@@ -199,24 +235,36 @@ def _render_text(r: ComparisonResult) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _render_json(r: ComparisonResult) -> str:
+def render_json(r: ComparisonResult) -> str:
+    """机器读格式。与 `render_text` 走同一套投影。
+
+    原实现对非标量用 `repr(v)`——那会把整个嵌套 dict 连同其中的字符串一起
+    打印出来，正好是文本格式那条防线之外的一个缺口。两种格式必须共用投影，
+    否则「哪种格式安全」会变成调用方要记住的知识。
+    """
     return json.dumps({
         "exit_code": r.exit_code,
         "non_identity_fields_version": NON_IDENTITY_FIELDS_VERSION,
+        "output_projection_version": PROJECTION_VERSION,
         "error_code": r.error_code,
         "error_path": r.error_path,
         "flags": r.flags,
         "warnings": r.warnings,
         "differences": [
-            {"layer": d.layer, "path": d.path, "a": _safe(d.a), "b": _safe(d.b)}
+            {
+                "layer": d.layer,
+                "path": project_path(d.path),
+                "a": project_value(d.path, d.a),
+                "b": project_value(d.path, d.b),
+            }
             for d in r.differences
         ],
-        "unchanged": r.unchanged,
+        "unchanged": {
+            project_path(f"$.stage_summary.payload.{k}").rsplit(".", 1)[-1]:
+                project_value(f"$.stage_summary.payload.{k}", v)
+            for k, v in r.unchanged.items()
+        },
     }, ensure_ascii=False, indent=2)
-
-
-def _safe(v: Any) -> Any:
-    return v if isinstance(v, (str, int, float, bool, type(None))) else repr(v)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -238,16 +286,16 @@ def main(argv: list[str] | None = None) -> int:
             # 只打印文件名不打印绝对路径——本工具输出会被贴进 issue。
             r = ComparisonResult(EXIT_INVALID, error_code="file_not_found",
                                  error_path=Path(name).name)
-            print(_render_text(r) if args.format == "text" else _render_json(r))
+            print(render_text(r) if args.format == "text" else render_json(r))
             return EXIT_INVALID
         except json.JSONDecodeError:
             r = ComparisonResult(EXIT_INVALID, error_code="malformed_json",
                                  error_path=Path(name).name)
-            print(_render_text(r) if args.format == "text" else _render_json(r))
+            print(render_text(r) if args.format == "text" else render_json(r))
             return EXIT_INVALID
 
     result = compare(loaded[0], loaded[1], allow_stage_mismatch=args.allow_stage_mismatch)
-    print(_render_text(result) if args.format == "text" else _render_json(result))
+    print(render_text(result) if args.format == "text" else render_json(result))
     return result.exit_code
 
 

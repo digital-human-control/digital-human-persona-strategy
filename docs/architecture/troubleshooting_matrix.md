@@ -56,10 +56,14 @@ compare-runs → 0  排除 non-identity 字段后完全相同
 
 `1` 不是失败。`compare-runs || handle_error` 会把正常的差异报告当成崩溃。
 
-## 两个值得单独警惕的状态
+## 三个值得单独警惕的状态
 
 | 状态 | 含义 | 该做什么 |
 | --- | --- | --- |
-| `same_contract_different_output` | 输入 SHA、commit、合同版本全部相同，输出却不同 | **确定性合同可能已被破坏**，优先排查 |
-| `contract_changed_output_unchanged` | 合同版本变了但输出字节没变 | 不一定是错误（`#35` 就是如此），但要确认是有意为之 |
+| `same_contract_different_output` | 同一阶段、`code` 对象完全相同、**两边都 `dirty = false`**、输入与合同全部相同，输出却不同 | **确定性合同可能已被破坏**，优先排查 |
+| `contract_changed_output_unchanged` | 合同版本变了但产物字节没变 | 要么升级确实是纯元数据，要么产物没被重新生成——必须确认是哪一种 |
 | `not_release_eligible` | 参与比较的某次运行 `dirty = true` | 可以用于排查，**不得引用为 release evidence** |
+
+第一条的条件写得这么长是有原因的：它是本工具最强的一条断言，误报的代价是把人送去排查一个不存在的确定性 bug。`dirty = true` 时未提交的改动**完全可以解释**输出差异，此时 commit 相同并不意味着代码相同；跨阶段比较（`--allow-stage-mismatch`）下两个阶段的输出本来就该不同。两种情形都不该触发它。
+
+**`#35` 不是第二条的例子。** 它改的正是序列化字节，产物 SHA 随之改变，属于「合同变了 + 产物变了 + 业务统计没变」。它对应的是报告里的 `UNCHANGED KEY METRICS`（1899 / 34 / 1865 一个没变），不是 `contract_changed_output_unchanged`。把它写成后者的例子会让人以为「合同升级不该改 SHA」——那正好是反的。

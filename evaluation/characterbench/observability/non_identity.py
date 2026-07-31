@@ -24,6 +24,7 @@ NON_IDENTITY_FIELDS_VERSION = "run_non_identity_v1"
 #: 否则两台机器用不同排除表比对，"相同"这个结论就不可复现。
 NON_IDENTITY_PATHS = (
     "$.run_id",
+    "$.parent_run_ids",
     "$.started_at",
     "$.finished_at",
     "$.duration_ms",
@@ -31,6 +32,20 @@ NON_IDENTITY_PATHS = (
     "$.environment.working_directory",
     "$.environment.process_id",
 )
+
+# `$.parent_run_ids` 是评审后补的，理由见下：
+#
+# `run_id` 已经是 non-identity，而父 ID 本质上就是别人的 `run_id`——同样是
+# **运行定位符**，不是业务产物身份。两者不一致会直接自相矛盾：两次业务完全
+# 相同的运行，只因各自父运行 ID 不同就被判定不同，于是「相同」这个结论在
+# 实际链路上几乎不可能出现，工具的退出码 0 变成死代码。
+#
+# 二阶段沿 `parent_run_ids` 遍历 lineage；真正比较父阶段时，比较的是父
+# manifest 的输入 / 输出 SHA 与合同，而不是随机 run ID。排除出身份比较不等于
+# 不再校验形状——`validate_run_manifest` 仍然要求它是字符串列表。
+#
+# 版本号仍为 `run_non_identity_v1`：本模块尚未合并，v1 从未发布过，此刻改的
+# 是它的首个定义而不是升级一个已在用的合同。
 
 
 def _split(path: str) -> list[str]:

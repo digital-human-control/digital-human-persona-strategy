@@ -36,6 +36,8 @@ b2_offline_evaluation
 
 `privacy_level` 取值：`private`（含真实角色信息，不出本地）、`private_payload_public_aggregate`（正文私有，聚合计数可公开）、`public`。
 
+**合同冻结 ≠ 实现落地。** 本文件是规范性的，描述的是链路**应该**是什么；其中一部分节点的合同已冻结但生产代码尚未落地。这类节点显式标注 `contract_status` 与 `implementation_status`，否则读者会把「文档里写了」当成「仓库里有了」。未标注的节点即为二者皆已落地。
+
 ---
 
 ### `cb_raw`
@@ -53,13 +55,16 @@ b2_offline_evaluation
 - **owner**：A-line · **privacy**：`private_payload_public_aggregate`
 
 ### `mapping_eligibility`
-- **输入**：`a1_preprocessing` 的 `quality_assessment`
+- **输入**：`a1_preprocessing` 的 processed record —— 具体是 adapter 声明的 profile shape、归一化后的角色名、`cleaned_profile_facts`，以及 mapping 专属校验结果
 - **输出**：每条记录的 `eligible` / `ineligible` + 固定 reason 枚举
 - **合同**：`mapping_eligibility_version`
 - **出错先看**：eligible / ineligible 计数与 reason 分布；确认它**没有**被实现成 `quality_status != "exclude"`
 - **owner**：A-line · **privacy**：`private_payload_public_aggregate`
+- **状态**：`contract_status = frozen` · `implementation_status = planned`（合同已冻结，生产实现属 `#39`）
 
-> 与 `quality_status` **相互独立**：benchmark 可用性与可映射性是两回事。一条缺参考答案的记录不适合做评测样本，但 profile 完好、完全可映射。
+> **输入刻意不是 `quality_assessment`。** 本节曾把输入写成它，那正好与下面这条独立性说明自相矛盾——规范性文件里一旦这么写，就等于暗示 eligibility 是 quality 的派生状态。
+>
+> 与 `quality_status` **相互独立**：benchmark 可用性与可映射性是两回事。一条缺参考答案的记录不适合做评测样本，但 profile 完好、完全可映射。反过来，一条 profile 形状不受支持的记录 quality 可能完全正常，却映射不了。
 
 ### `a3_layer1`
 - **输入**：`mapping_eligibility` 放行的记录
