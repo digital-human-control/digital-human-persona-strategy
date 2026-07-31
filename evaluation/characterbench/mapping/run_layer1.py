@@ -37,6 +37,7 @@ from typing import Any
 
 from persona_schema.loader import save_persona
 
+from ..artifact_io import write_characterbench_pipeline_json_v1
 from .layer1_mapper import (
     _AUTO_MAPPED_THRESHOLD,
     _RISK_TIERS,
@@ -223,8 +224,8 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
     ))
 
     candidates_json = [c.to_dict() for c in all_candidates]
-    (output_dir / "layer1_candidates.json").write_text(
-        json.dumps(candidates_json, ensure_ascii=False, indent=2), encoding="utf-8"
+    write_characterbench_pipeline_json_v1(
+        output_dir / "layer1_candidates.json", candidates_json
     )
     csv_path = output_dir / "layer1_candidates.csv"
     fieldnames = list(candidates_json[0].keys()) if candidates_json else []
@@ -315,8 +316,8 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
     promotion_failures_file = None
     if promotion_failures:
         promotion_failures_file = "promotion_failures.json"
-        (output_dir / promotion_failures_file).write_text(
-            json.dumps(promotion_failures, ensure_ascii=False, indent=2), encoding="utf-8"
+        write_characterbench_pipeline_json_v1(
+            output_dir / promotion_failures_file, promotion_failures
         )
 
     summary = {
@@ -348,9 +349,7 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
         "promotion_failures_file": promotion_failures_file,
         "persona_resolution": collision_report,
     }
-    (output_dir / "layer1_summary.json").write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    write_characterbench_pipeline_json_v1(output_dir / "layer1_summary.json", summary)
 
     if promotion_failures:
         raise PromotionError(

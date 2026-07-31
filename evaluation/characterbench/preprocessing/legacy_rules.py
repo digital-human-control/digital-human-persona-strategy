@@ -29,6 +29,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
+# 绝对导入，不能用相对导入：characterbench_pipeline.py:35 通过
+# spec_from_file_location("legacy_rules", ...) 按文件路径加载本模块，
+# 加载出来的模块没有包上下文，`from ..artifact_io import ...` 会直接
+# ImportError: attempted relative import with no known parent package。
+from evaluation.characterbench.artifact_io import write_characterbench_pipeline_json_v1
+
 
 # -----------------------------
 # 可调整配置
@@ -661,7 +667,9 @@ def summarize_subset(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def write_json(path: Path, payload: Any) -> None:
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 同 characterbench_pipeline.write_json，走 artifact_io 的字节合同。
+    # 两份实现刻意不合并：这一份不建父目录，调用方依赖这个差异。
+    write_characterbench_pipeline_json_v1(path, payload)
 
 
 def main() -> None:
