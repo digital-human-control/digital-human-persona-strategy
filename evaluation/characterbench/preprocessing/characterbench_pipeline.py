@@ -28,6 +28,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..artifact_io import write_characterbench_pipeline_json_v1
+
 HERE = Path(__file__).resolve().parent
 LEGACY_PATH = HERE / "legacy_rules.py"
 spec = importlib.util.spec_from_file_location("legacy_rules", LEGACY_PATH)
@@ -699,8 +701,12 @@ def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]], seed: int = 
 
 
 def write_json(path: Path, payload: Any) -> None:
+    # 走 artifact_io 的字节合同，不用 write_text：文本模式在 Windows 上会把 \n
+    # 翻成 \r\n，同一份 payload 在两个平台落盘得到不同 SHA。这里产出的
+    # all_processed_records.json 正是 A3-L1 的固定输入，其 sha256=e24c9256…
+    # 被 #9/#24/#35/#37 共同引用为基线锚点。详见 #35 与 artifact_io 模块 docstring。
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_characterbench_pipeline_json_v1(path, payload)
 
 
 def write_review_csv(path: Path, rows: list[dict[str, Any]], decisions: bool = False) -> None:

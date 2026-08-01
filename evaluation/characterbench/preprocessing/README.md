@@ -12,6 +12,16 @@ data/characterbench/raw/attribute_consistency_bot_test.json
 
 ## 运行清洗
 
+**官方入口是 `python -m ...`，从仓库根目录执行。不承诺直接文件路径执行**
+（`python evaluation/characterbench/preprocessing/xxx.py`）。
+
+原因：本包的模块会从仓库根导入共享组件（如 `evaluation.characterbench.artifact_io`
+的字节序列化合同，见 `#35`）。以文件路径直接执行时 `sys.path[0]` 是脚本所在目录、
+不含仓库根，导入会失败。`-m` 形式没有这个问题。
+
+这条约定由 `tests/evaluation/characterbench/test_module_entrypoints.py` 钉住——
+导入方式将来若再变动，唯一被承诺的入口会立刻转红。
+
 从仓库根目录执行：
 
 ```bash
