@@ -61,6 +61,11 @@ jobs:
               'tests/',
               'docs/',
               '.github/',
+              // 字节敏感验收环境的依赖约束（#26 剩余范围、#41 前置项）。
+              // 与 requirements.txt 分工：后者是项目允许的范围，这里是精确约束。
+              // 不登记的话它既不是 publicDirectory 也不在 publicRootFiles 精确
+              // 匹配集合里，会落进 unknownPaths 直接拦掉 PR。
+              'constraints/',
             ];
 
             const publicRootFiles = new Set([

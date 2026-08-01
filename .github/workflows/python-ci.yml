@@ -50,17 +50,42 @@ jobs:
           # 正是这条 CI 要暴露的东西之一。
           python-version: '3.13'
           cache: pip
-          cache-dependency-path: requirements.txt
+          # 两个文件都进缓存键。注意这是**效率与一致性**约束，不是正确性约束：
+          # cache: pip 缓存的是 pip 的下载/构建缓存，不是已安装环境，所以缓存键
+          # 陈旧不会让约束失效——pip 每次仍会重新求解。保证版本正确的是下面那条
+          # 读 yaml.__version__ 的断言。
+          cache-dependency-path: |
+            requirements.txt
+            constraints/serialization-py313.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements.txt -c constraints/serialization-py313.txt
 
       - name: Show environment
         run: |
           python --version
           python -m pytest --version
+          python -c "import yaml; print('PyYAML', yaml.__version__)"
+
+      # 只写 -c 不够：constraints 文件名写错、路径打错，或 pip 出于任何原因没有
+      # 应用它，pip install 都不会失败。必须有一步真的去读 yaml.__version__。
+      # PyYAML 的 emitter 输出没有跨版本稳定性承诺，而 #41 的 golden bytes 依赖它。
+      # 运行时核验补的是 constraints 内容与预期不一致、workflow 命令被改动、
+      # resolver 结果异常，以及本地同名 yaml 模块遮蔽真实 PyYAML 分发包这几类情况。
+      #
+      # （更正：早先这里写的是「constraints 文件名写错、路径打错时 pip install
+      # 不会失败」——那是错的，路径不存在时 pip 会直接失败。原措辞保留在 git
+      # 历史里。）
+      #
+      # 同时核对 yaml.__version__ 与 importlib.metadata：前者验证「实际导入到的
+      # 实现」，后者验证「装进环境的分发包」。两者不一致说明有同名本地模块遮蔽了
+      # 真正的 PyYAML——只查其中一个都发现不了。
+      - name: Verify byte-sensitive dependency pins
+        run: |
+          python -c "import yaml, sys; from importlib.metadata import version; i, d = yaml.__version__, version('PyYAML'); sys.exit(0) if i == d == '6.0.3' else sys.exit(f'PyYAML 版本不符：期望 6.0.3，导入到 {i}，分发包 {d}')"
+          python -m pip check
 
       - name: Compile all sources
         run: python -m compileall -q .
