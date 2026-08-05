@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""CharacterBench 当前 attribute_consistency_bot 文件的 v0.2/v1.0 处理流程。
+"""CharacterBench 当前 attribute_consistency_bot 文件的 v0.3/v1.1 处理流程。
 
 v0.2:
 - 保持 v0.1 三套角色类型子集基线；正式输出仅包含自动 pass 记录。
@@ -10,8 +10,17 @@ v0.2:
 - 对 250 条记录进行互斥、无遗漏的去向核算。
 - 输出 artifact_manifest.json。
 
+v0.3（#39）:
+- processing_metadata 新增正式合同字段 mapping_eligibility，A3 据它决定映射准入。
+- 版本必须随之递增：产物结构与语义都变了，继续冒用 0.2.0 会让两份不同的产物
+  共用同一个版本号和同一个 v0.2 路径，仅靠 SHA 和嵌套的
+  mapping_eligibility.schema_version 无法表达"这是不同的 A1 产物"。
+
 v1.0:
 - 应用本文件中内置的一轮逐条人工审核结论。
+
+v1.1（#39）:
+- 同样承载 mapping_eligibility，因此与 v0.3 一起递增。
 - 对低置信度角色完成类别修正，对质量疑点作 approve/reject 判断。
 - 重新构建三套子集并冻结输出。
 """
@@ -359,7 +368,7 @@ def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> 
     records, base_report = legacy.process_records(raw_data)
     for record in records:
         meta = record["processing_metadata"]
-        meta["processing_version"] = "0.2.0"
+        meta["processing_version"] = "0.3.0"
         meta["automatic_character_classification"] = copy.deepcopy(meta["character_classification"])
         meta["classification_provenance"] = classification_provenance(record, meta["normalized_character_profile"], meta["character_classification"])
         raw_domain = ((record.get("messages") or {}).get("output") or {}).get("domain")
@@ -430,7 +439,7 @@ def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> 
         meta["manual_review"] = {"status": "pending" if any(q["record_uid"] == rid for q in review_queue) else "not_required"}
 
     report = {
-        "processing_version": "0.2.0",
+        "processing_version": "0.3.0",
         "source_file_scope": "attribute_consistency_bot_test only",
         "input_records": len(records),
         "automatic_processing": base_report,
@@ -631,7 +640,7 @@ def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]], seed: int = 
         meta["quality_assessment"]["automatic_quality_status"] = meta["automatic_quality_assessment"]["quality_status"]
         meta["quality_assessment"]["quality_status"] = effective_quality
         meta["quality_assessment"]["manual_review_resolved"] = bool(decision)
-        meta["processing_version"] = "1.0.0"
+        meta["processing_version"] = "1.1.0"
         meta["eligible_subsets"] = eligible_subsets(record, use_effective=True)
         meta["candidate_subsets"] = []
         meta["final_subsets"] = []
@@ -661,7 +670,7 @@ def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]], seed: int = 
     assert excluded_ids.isdisjoint(not_selected_ids)
     assert final_unique_ids | excluded_ids | not_selected_ids == {uid(r) for r in records}
     report = {
-        "processing_version": "1.0.0",
+        "processing_version": "1.1.0",
         "source_file_scope": "attribute_consistency_bot_test only",
         "input_records": len(records),
         "manual_review": {
@@ -805,7 +814,7 @@ def export_v02(result: dict[str, Any], output_dir: Path, source_path: Path) -> N
         "characterbench_mixed_generalization.json", "characterbench_review_queue.json",
         "characterbench_review_queue.csv", "processing_report.json", "all_processed_records.json",
     ]
-    write_manifest(output_dir, source_path, names, "0.2.0")
+    write_manifest(output_dir, source_path, names, "0.3.0")
 
 
 def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path) -> None:
@@ -822,7 +831,7 @@ def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path) -> N
         "characterbench_mixed_generalization.json", "manual_review_decisions.json",
         "manual_review_decisions.csv", "processing_report.json", "all_reviewed_records.json",
     ]
-    write_manifest(output_dir, source_path, names, "1.0.0")
+    write_manifest(output_dir, source_path, names, "1.1.0")
 
 
 def main() -> None:
@@ -835,11 +844,11 @@ def main() -> None:
     root = Path(args.output_root)
     raw = json.loads(source.read_text(encoding="utf-8"))
     v02 = build_v02(raw, args.seed)
-    export_v02(v02, root / "v0.2", source)
+    export_v02(v02, root / "v0.3", source)
     decisions = default_manual_review_decisions(v02["review_queue"])
     v10 = build_v10(v02, decisions, args.seed)
-    export_v10(v10, root / "v1.0", source)
-    print(json.dumps({"v0.2": v02["report"], "v1.0": v10["report"]}, ensure_ascii=False, indent=2))
+    export_v10(v10, root / "v1.1", source)
+    print(json.dumps({"v0.3": v02["report"], "v1.1": v10["report"]}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

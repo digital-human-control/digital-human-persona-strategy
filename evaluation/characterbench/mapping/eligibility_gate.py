@@ -93,11 +93,15 @@ def validate_mapping_eligibility(record: dict[str, Any], position: int) -> dict[
     return block
 
 
-def gate_records(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def gate_records(records: list[dict[str, Any]]) -> tuple[tuple[dict[str, Any], ...], dict[str, Any]]:
     """返回 (可进入映射的记录, 纯聚合统计)。
 
-    统计里只有计数，没有 UID、candidate ID、角色名或正文——门禁的报告会进
-    layer1_summary.json 这类可公开产物，逐记录信息一旦漏进去就再也收不回来。
+    **本子报告**里只有计数，没有 UID、candidate ID、角色名或正文。
+
+    只声明到子报告为止，不声明整个 layer1_summary.json：后者已经含有
+    persona_resolution（collision report 的 character_name 与 record_uids）
+    与 records_without_any_candidate（一串 record_uid）。把整份 summary 说成
+    可公开是错的，真要公开需要先给 collision report 做脱敏，那不属于本次范围。
     """
     eligible: list[dict[str, Any]] = []
     quality_counts: Counter[str] = Counter()
@@ -128,4 +132,4 @@ def gate_records(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], d
         "mapping_ineligible_records": status_counts.get("ineligible", 0),
         "mapping_ineligible_reasons": dict(sorted(reason_counts.items())),
     }
-    return eligible, report
+    return tuple(eligible), report

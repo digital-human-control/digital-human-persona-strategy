@@ -625,9 +625,36 @@ def _dedup(candidates: list[MappingCandidate]) -> list[MappingCandidate]:
     return result
 
 
-def map_dataset_with_eligibility_report(
-    records: list[dict[str, Any]],
-) -> tuple[dict[str, list[MappingCandidate]], dict[str, Any]]:
+@dataclass(frozen=True)
+class MappingDatasetResult:
+    """一次带门禁的映射结果。
+
+    `eligible_records` 必须随候选一起交出去，不能让下游自己再按 status 过滤
+    一遍：#39 的整改目标是"门禁只有一处"，下游每多写一处过滤，就多一处可能
+    与门禁口径漂开的地方。实测过一个真实后果——persona 同名冲突检测如果拿到
+    全量 records，一条 profile_too_short 的不可映射记录会因为 profile 极短而
+    与同名 eligible 记录的重叠率必然低于阈值，把对方整个 persona 拖进 MR0。
+    """
+
+    grouped_candidates: dict[str, list[MappingCandidate]]
+    eligible_records: tuple[dict[str, Any], ...]
+    eligibility_report: dict[str, Any]
+
+
+def _map_eligible_records(
+    eligible_records: tuple[dict[str, Any], ...],
+) -> dict[str, list[MappingCandidate]]:
+    grouped: dict[str, list[MappingCandidate]] = {}
+    for record in eligible_records:
+        candidates = map_record_facts(record)
+        if not candidates:
+            continue
+        persona_id = candidates[0].persona_id
+        grouped.setdefault(persona_id, []).extend(candidates)
+    return {pid: _dedup(candidates) for pid, candidates in grouped.items()}
+
+
+def map_dataset_gated(records: list[dict[str, Any]]) -> MappingDatasetResult:
     """映射入口，先过 A1→A3 输入门禁再抽取候选（#39）。
 
     门禁放在这里而不是放在prepare_risk_calibrated_candidates()里：map_dataset
@@ -637,21 +664,15 @@ def map_dataset_with_eligibility_report(
     调用方也不需要记得自己补一道。
     """
     eligible_records, eligibility_report = gate_records(records)
-
-    grouped: dict[str, list[MappingCandidate]] = {}
-    for record in eligible_records:
-        candidates = map_record_facts(record)
-        if not candidates:
-            continue
-        persona_id = candidates[0].persona_id
-        grouped.setdefault(persona_id, []).extend(candidates)
-    deduped = {pid: _dedup(candidates) for pid, candidates in grouped.items()}
-    return deduped, eligibility_report
+    return MappingDatasetResult(
+        grouped_candidates=_map_eligible_records(eligible_records),
+        eligible_records=eligible_records,
+        eligibility_report=eligibility_report,
+    )
 
 
 def map_dataset(records: list[dict[str, Any]]) -> dict[str, list[MappingCandidate]]:
-    grouped, _ = map_dataset_with_eligibility_report(records)
-    return grouped
+    return map_dataset_gated(records).grouped_candidates
 
 
 def apply_mapping_risk(grouped: dict[str, list["MappingCandidate"]]) -> None:

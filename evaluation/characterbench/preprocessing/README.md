@@ -33,13 +33,13 @@ python -m evaluation.characterbench.preprocessing.characterbench_pipeline \
 清洗后的 A3-L1 输入位于：
 
 ```text
-layer1_output/characterbench_cleaning/v0.2/all_processed_records.json
+layer1_output/characterbench_cleaning/v0.3/all_processed_records.json
 ```
 
 其当前冻结 SHA-256 为：
 
 ```text
-e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f
+08044c9c956d6bf8e193a06ae469406e2858e72501be1fc40827a49465c6d3a1
 ```
 
 ## 回归验证
@@ -77,4 +77,6 @@ A1 不负责：
 - decision 匹配应使用 `record_uid + task_type`，不能继续依赖 `source_index`；
 - 词面弱支持只属于 A2/A6 数据质量诊断，不得参与 A3 映射风险定级。
 
-A3-L1 必须读取 v0.2 的 `all_processed_records.json`，不得读取历史内置人工审核输出。
+A3-L1 必须读取 v0.3 的 `all_processed_records.json`，不得读取历史内置人工审核输出。
+
+v0.3 相对 v0.2 的唯一结构变化是 `processing_metadata.mapping_eligibility`（#39）——A3 据它决定映射准入，缺失即 fail-fast，不得当作 eligible 放行。旧冻结 SHA `e24c9256…` 对应 v0.2，属 4.16 及之前的历史身份，不再是当前输入。

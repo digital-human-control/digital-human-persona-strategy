@@ -29,7 +29,7 @@ from evaluation.characterbench.mapping.layer1_mapper import (
     MappingCandidate,
     _dedup,
     map_dataset,
-    map_dataset_with_eligibility_report,
+    map_dataset_gated,
 )
 from evaluation.characterbench.mapping.run_layer1 import (
     prepare_risk_calibrated_candidates,
@@ -90,7 +90,8 @@ def test_quality_pass_but_ineligible_is_blocked():
     """质量合格不代表可映射。偷偷回读 quality_status 会让这条放行。"""
     records = [_record(quality_status="pass", eligibility_status="ineligible",
                        eligibility_reasons=["profile_too_short"])]
-    grouped, report = map_dataset_with_eligibility_report(records)
+    result = map_dataset_gated(records)
+    grouped, report = result.grouped_candidates, result.eligibility_report
     assert grouped == {}
     assert report["mapping_eligible_records"] == 0
     assert report["quality_pass"] == 1
@@ -99,7 +100,8 @@ def test_quality_pass_but_ineligible_is_blocked():
 def test_quality_review_but_ineligible_is_blocked():
     records = [_record(quality_status="review", eligibility_status="ineligible",
                        eligibility_reasons=["no_cleaned_profile_facts"])]
-    grouped, report = map_dataset_with_eligibility_report(records)
+    result = map_dataset_gated(records)
+    grouped, report = result.grouped_candidates, result.eligibility_report
     assert grouped == {}
     assert report["quality_review"] == 1
 
@@ -113,7 +115,8 @@ def test_quality_exclude_but_eligible_still_enters_mapping():
     一处 "exclude 就不映射"，它就会变红。
     """
     records = [_record(quality_status="exclude", eligibility_status="eligible")]
-    grouped, report = map_dataset_with_eligibility_report(records)
+    result = map_dataset_gated(records)
+    grouped, report = result.grouped_candidates, result.eligibility_report
 
     assert grouped, "quality_status=exclude 的记录只要 eligible 就必须进入映射"
     assert sum(len(v) for v in grouped.values()) > 0
@@ -393,3 +396,98 @@ def test_gate_error_message_carries_position_not_identity():
 def test_validate_returns_the_block_for_valid_records():
     block = validate_mapping_eligibility(_record(), 0)
     assert block["status"] == "eligible"
+
+
+# ---------------------------------------------------------------------------
+# 七、ineligible 记录不得通过 persona 同名冲突这条侧路影响 A3
+# ---------------------------------------------------------------------------
+#
+# 门禁只挡住"生成候选"是不够的。同名冲突检测如果拿到全量 records，一条从未
+# 产出任何候选的 ineligible 记录仍会：进 collision_report、把同名的 eligible
+# persona 标成 persona_resolution_pending、把它的候选整体推进 MR0、改变校准
+# 分组。而 profile_too_short 那类记录 profile 极短，与正常 profile 的重叠率
+# 几乎必然低于 0.3 阈值——所以这不是偶发碰撞，是系统性污染。
+
+def _named_record(uid_: str, name: str, profile: str, *, eligible: bool) -> dict:
+    r = _record(
+        record_uid=uid_,
+        character_name=name,
+        eligibility_status="eligible" if eligible else "ineligible",
+        eligibility_reasons=None if eligible else ["profile_too_short"],
+    )
+    r["character_profile"] = profile
+    return r
+
+
+def test_ineligible_record_does_not_trigger_persona_collision():
+    """同名、profile 完全不同，但其中一条 ineligible。
+
+    ineligible 那条根本没进映射链，不该让对方背上 persona_resolution_pending。
+    """
+    a = _named_record("uid_a", "同名角色", _LONG_PROFILE, eligible=True)
+    b = _named_record("uid_b", "同名角色", "短", eligible=False)
+
+    ctx = prepare_risk_calibrated_candidates([a, b])
+
+    assert ctx.eligibility_report["mapping_eligible_records"] == 1
+    assert ctx.collision_report["duplicate_character_names"] == 0
+    assert ctx.collision_report["profiles_needing_merge_review_count"] == 0
+    assert ctx.pending_persona_ids == set()
+    assert ctx.all_candidates, "eligible 那条必须正常产出候选"
+    assert all(not c.persona_resolution_pending for c in ctx.all_candidates)
+    assert all(c.mapping_risk_tier != "MR0" for c in ctx.all_candidates)
+    assert all(c.source_record_uid != "uid_b" for c in ctx.all_candidates)
+
+
+def test_collision_is_computed_over_eligible_records_only():
+    """两个 eligible + 一个 ineligible 同名：冲突只基于两个 eligible 计算。"""
+    a = _named_record("uid_a", "同名角色", "甲的完整简介：机械工程师，喜欢修复老式钟表，性格沉稳。", eligible=True)
+    b = _named_record("uid_b", "同名角色", "乙的完整简介：远洋船长，热爱航海与天文观测，脾气火爆。", eligible=True)
+    c = _named_record("uid_c", "同名角色", "短", eligible=False)
+
+    ctx = prepare_risk_calibrated_candidates([a, b, c])
+    review = ctx.collision_report["profiles_needing_merge_review"]
+
+    assert ctx.collision_report["duplicate_character_names"] == 1
+    assert len(review) == 1
+    # 只有两个 eligible 进入这份报告，ineligible 的 uid_c 不在其中
+    assert review[0]["record_count"] == 2
+    assert review[0]["record_uids"] == ["uid_a", "uid_b"]
+
+
+# ---------------------------------------------------------------------------
+# 八、门禁失败不得留下上一轮的正式产物
+# ---------------------------------------------------------------------------
+
+def test_gate_failure_clears_previous_owned_outputs(tmp_path):
+    """失败后目录里若还留着上一轮完整产物，自动化和人都会当成本次结果。
+
+    宁可失败后什么都没有，也不能留下一套看起来完整、实则版本不明的产物。
+    """
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+    stale = {
+        "layer1_candidates.json": '[{"stale": true}]',
+        "layer1_summary.json": '{"stale": true}',
+        "layer1_candidates.csv": "stale\n",
+    }
+    for name, content in stale.items():
+        (out / name).write_text(content, encoding="utf-8")
+    preview = out / "personas_preview"
+    preview.mkdir()
+    (preview / "persona_stale.yaml").write_text("stale: true\n", encoding="utf-8")
+    # 本工具不拥有的文件必须原样保留
+    (out / "README_local.md").write_text("人写的说明，不该被删\n", encoding="utf-8")
+
+    bad_input = tmp_path / "records.json"
+    bad_input.write_text(json.dumps(_bad_records(), ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(MappingEligibilityContractError):
+        run(bad_input, out)
+
+    for name in stale:
+        assert not (out / name).exists(), f"{name} 属于本工具产物，门禁失败后必须已清除"
+    assert not preview.exists(), "personas_preview/ 必须已清除"
+    assert (out / "README_local.md").read_text(encoding="utf-8") == "人写的说明，不该被删\n"

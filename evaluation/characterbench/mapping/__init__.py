@@ -7,9 +7,10 @@ from .eligibility_gate import (
 from .layer1_mapper import (
     DuplicateSourceOccurrenceError,
     MappingCandidate,
+    MappingDatasetResult,
     apply_mapping_risk,
     map_dataset,
-    map_dataset_with_eligibility_report,
+    map_dataset_gated,
     map_record_facts,
     mapping_risk_tier,
     validate_mapping_risk_assignment,
@@ -17,7 +18,7 @@ from .layer1_mapper import (
 from .promote import PromotionError, promote_auto_mapped
 
 __all__ = [
-    "MappingCandidate", "map_dataset", "map_dataset_with_eligibility_report",
+    "MappingCandidate", "MappingDatasetResult", "map_dataset", "map_dataset_gated",
     "map_record_facts",
     "apply_mapping_risk", "mapping_risk_tier", "validate_mapping_risk_assignment",
     "promote_auto_mapped", "PromotionError",
