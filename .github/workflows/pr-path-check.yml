@@ -3,6 +3,9 @@ name: PR Path Check
 on:
   pull_request:
     branches:
+      # main 是集成分支。原先不监听它，于是唯一打向 main 的 PR 类型
+      # ——整支集成——反而是全仓库唯一不受这两道检查保护的。
+      - main
       - dev-persona
       - dev-dialogue
       - dev-llm
@@ -30,30 +33,42 @@ jobs:
 
             const branchModules = {
               'dev-persona': {
-                directory: 'persona_consistency/',
-                label: '人设一致性',
+                  directories: [
+                    'persona_consistency/',
+                    'persona_schema/',
+                    'personas/',
+                    'evaluation/',
+                  ],
+                  label: '人设一致性',
               },
               'dev-dialogue': {
-                directory: 'dialogue_strategy/',
+                directories: ['dialogue_strategy/'],
                 label: '对话策略',
               },
               'dev-llm': {
-                directory: 'llm_clients/',
+                directories: ['llm_clients/'],
                 label: '大模型接口',
               },
             };
 
             const moduleDirectories = Object.fromEntries(
-              Object.entries(branchModules).map(([branch, module]) => [
-                module.directory,
-                { branch, label: module.label },
-              ]),
+              Object.entries(branchModules).flatMap(([branch, module]) =>
+                module.directories.map((directory) => [
+                  directory,
+                  { branch, label: module.label },
+                ]),
+              ),
             );
 
             const publicDirectories = [
               'tests/',
               'docs/',
               '.github/',
+              // 字节敏感验收环境的依赖约束（#26 剩余范围、#41 前置项）。
+              // 与 requirements.txt 分工：后者是项目允许的范围，这里是精确约束。
+              // 不登记的话它既不是 publicDirectory 也不在 publicRootFiles 精确
+              // 匹配集合里，会落进 unknownPaths 直接拦掉 PR。
+              'constraints/',
             ];
 
             const publicRootFiles = new Set([
@@ -61,7 +76,13 @@ jobs:
               'pipeline.py',
               'requirements.txt',
               '.gitignore',
+              '.gitattributes',
               'LICENSE',
+              // 编码 agent 的执行约定。必须放仓库根目录：Codex CLI 只自动读取
+              // 根目录的 AGENTS.md，Claude Code 只自动读取根目录的 CLAUDE.md，
+              // 挪进 docs/ 就不会被自动加载，等于没写。
+              'AGENTS.md',
+              'CLAUDE.md',
             ]);
 
             const changedFiles = await github.paginate(
@@ -99,13 +120,36 @@ jobs:
               }
             }
 
-            const expectedModule = branchModules[targetBranch];
-            const mismatchedModules = [...detectedModules.entries()].filter(
-              ([directory]) => directory !== expectedModule.directory,
-            );
+            // main 是集成分支，不属于任何单一业务模块，所以不能沿用
+            // branchModules[targetBranch] 那套判断——对 main 查表结果是
+            // undefined，业务目录会被整体判成"不允许修改"。
+            //
+            // 集成 PR 的正确口径是按 head 判：main 只接受来自某个开发分支的
+            // 整支集成，并且带进来的业务目录必须属于那个分支。
+            //
+            // 但"head 必须是 dev-*"只在 PR 真的动了业务目录时才成立。写成
+            // 无条件规则的话，第一个安装这道门禁的 PR 自己就会被它拦下
+            // （head 是 ci/...），后续纯 CI 修复、README 与公共架构文档 PR
+            // 同样进不来。只碰公共路径的 PR 仍受 unknownPaths 约束，
+            // 该管的没有放松。
+            const sourceBranch = context.payload.pull_request.head.ref;
+            const isIntegrationTarget = targetBranch === 'main';
+            const touchesBusinessModules = detectedModules.size > 0;
+
+            const mismatchedModules = isIntegrationTarget
+              ? [...detectedModules.entries()].filter(
+                  ([, module]) => module.branch !== sourceBranch,
+                )
+              : [...detectedModules.entries()].filter(
+                  ([, module]) => module.branch !== targetBranch,
+                );
 
             const moduleSummary = detectedModules.size > 0
-              ? [...detectedModules.values()].map((module) => module.label).join('、')
+              ? [
+                  ...new Set(
+                    [...detectedModules.values()].map((module) => module.label),
+                  ),
+                ].join('、')
               : '仅公共路径';
 
             await core.summary
@@ -123,12 +167,26 @@ jobs:
 
             const errors = [];
 
+            if (
+              isIntegrationTarget &&
+              touchesBusinessModules &&
+              !branchModules[sourceBranch]
+            ) {
+              errors.push(
+                `main 的业务集成只接受来自 ${Object.keys(branchModules).join('、')} 的 PR，` +
+                `当前 head 是 ${sourceBranch}。只修改公共路径的 PR 不受此限制。`,
+              );
+            }
+
             if (mismatchedModules.length > 0) {
               const details = mismatchedModules.map(([directory, module]) =>
-                `${directory}（应提交到 ${module.branch}）`,
+                `${directory}（属于 ${module.branch}）`,
               );
+              const scope = isIntegrationTarget
+                ? `集成来源 ${sourceBranch} 不应带入`
+                : `目标分支 ${targetBranch} 不允许修改`;
               errors.push(
-                `目标分支 ${targetBranch} 不允许修改：${details.join('；')}。` +
+                `${scope}：${details.join('；')}。` +
                 '请更换目标分支，或将跨模块改动拆分为不同 PR。',
               );
             }

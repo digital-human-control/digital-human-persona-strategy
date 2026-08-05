@@ -3,6 +3,9 @@
 on:
   pull_request_target:
     branches:
+      # main 是集成分支。原先不监听它，于是唯一打向 main 的 PR 类型
+      # ——整支集成——反而是全仓库唯一不受这两道检查保护的。
+      - main
       - dev-persona
       - dev-dialogue
       - dev-llm
