@@ -148,6 +148,7 @@ class MappingRunContext:
     all_candidates: list[MappingCandidate]
     collision_report: dict[str, Any]
     pending_persona_ids: set[str]
+    eligible_records: tuple[dict[str, Any], ...]
     eligibility_report: dict[str, Any]
 
 
@@ -203,6 +204,7 @@ def prepare_risk_calibrated_candidates(records: list[dict[str, Any]]) -> Mapping
         all_candidates=all_candidates,
         collision_report=collision_report,
         pending_persona_ids=pending_persona_ids,
+        eligible_records=result.eligible_records,
         eligibility_report=eligibility_report,
     )
 
@@ -292,10 +294,12 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
     # 只统计进了映射却没抽出候选的记录。被门禁挡住的记录压根没进映射，把它们
     # 混进来会让这个数从"抽取规则没命中"变成"抽取没命中 + 门禁挡掉"两件事的和，
     # 而这两件事的处理方式完全不同。
+    #
+    # 直接用 ctx.eligible_records，不在这里重读 mapping_eligibility 字段：那会
+    # 形成第二个门禁消费点，将来准入规则一调整，候选链和 summary 可能静默分叉。
     eligible_record_uids = {
-        r["processing_metadata"]["record_uid"]
-        for r in records
-        if r["processing_metadata"]["mapping_eligibility"]["status"] == "eligible"
+        record["processing_metadata"]["record_uid"]
+        for record in ctx.eligible_records
     }
     records_without_candidates = eligible_record_uids - records_with_any_candidate
     total_occurrences_before_dedup = sum(c.occurrence_count for c in all_candidates)

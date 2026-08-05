@@ -579,7 +579,12 @@ def process_records(data: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], d
 
         review_required = quality["quality_status"] == "review" or classification["confidence"] < 0.75
         metadata = {
-            "processing_version": "1.0.0",
+            # 刻意不带 processing_version：这是未发布的中间结构，字段集合小于
+            # 任何一个正式产物（domain_metadata / score_semantics /
+            # classification_provenance 都由 build_v02() 之后才补齐）。
+            # processing_version 的含义是"当前这条完整记录符合哪个正式发布合同"，
+            # 给中间结构填一个发布版本号，会让两种形状不同的对象共享同一个身份。
+            # 由 build_v02() / build_v10() 各自显式赋值，发布出口再断言一次。
             "record_uid": stable_id(item, index),
             "source_index": index,
             "normalized_character_name": normalize_text(item.get("character_name")),

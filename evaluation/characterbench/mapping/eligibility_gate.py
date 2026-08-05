@@ -85,6 +85,13 @@ def validate_mapping_eligibility(record: dict[str, Any], position: int) -> dict[
         duplicated = sorted({r for r in reasons if reasons.count(r) > 1})
         _fail(position, f"reasons 存在重复项：{duplicated}")
 
+    # 顺序也是合同的一部分。生产侧按冻结顺序输出，消费侧必须同样校验：只查
+    # 集合的话，一份手写或被"整理"过的乱序 reasons 能一路通过，而它序列化出来
+    # 的字节与生产侧不同——同一条记录因此有了两种合法字节表示。
+    canonical = [r for r in MAPPING_ELIGIBILITY_REASONS if r in reasons]
+    if reasons != canonical:
+        _fail(position, f"reasons 未按冻结顺序排列：期望 {canonical}，实际 {reasons}")
+
     if status == "eligible" and reasons:
         _fail(position, f"status=eligible 但 reasons 非空：{sorted(reasons)}")
     if status == "ineligible" and not reasons:

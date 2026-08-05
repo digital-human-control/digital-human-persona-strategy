@@ -364,11 +364,31 @@ def _review_record(record: dict[str, Any], priority_sets: dict[str, set[str]]) -
     }
 
 
+# 两条正式发布链的版本与导出目录。版本号和目录名必须成对抽出来——只抽版本号
+# 会留下 processing_version = 0.3.0 却导出到 v0.2/ 这种半同步状态，而那种目录
+# 名和内容不符的产物，事后几乎无法判断哪一边才是对的。
+#
+# processing_version 的含义是"当前这条完整记录符合哪个正式发布合同"，不是
+# "最早由哪段代码产生"。所以 process_records() 产出的中间结构刻意不带这个字段：
+# 它字段集合小于 v0.3，标成 0.3.0 会让两种不同形状的对象共享同一个发布版本。
+A1_RULE_BASELINE_VERSION = "0.3.0"
+A1_RULE_BASELINE_DIRNAME = "v0.3"
+A1_REVIEWED_VERSION = "1.1.0"
+A1_REVIEWED_DIRNAME = "v1.1"
+
+
 def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> dict[str, Any]:
     records, base_report = legacy.process_records(raw_data)
     for record in records:
         meta = record["processing_metadata"]
-        meta["processing_version"] = "0.3.0"
+        # 重建而不是直接赋值：process_records() 不再产出 processing_version，
+        # 直接赋值会把它追加到 metadata 末尾。v0.2 起它一直是首个键，而
+        # sort_keys=False 让键序进入字节——挪位置会让 SHA 变化里混进一次
+        # 与本次语义改动无关的键位移动，两个版本的产物也不再可逐键对比。
+        meta = record["processing_metadata"] = {
+            "processing_version": A1_RULE_BASELINE_VERSION,
+            **meta,
+        }
         meta["automatic_character_classification"] = copy.deepcopy(meta["character_classification"])
         meta["classification_provenance"] = classification_provenance(record, meta["normalized_character_profile"], meta["character_classification"])
         raw_domain = ((record.get("messages") or {}).get("output") or {}).get("domain")
@@ -439,7 +459,7 @@ def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> 
         meta["manual_review"] = {"status": "pending" if any(q["record_uid"] == rid for q in review_queue) else "not_required"}
 
     report = {
-        "processing_version": "0.3.0",
+        "processing_version": A1_RULE_BASELINE_VERSION,
         "source_file_scope": "attribute_consistency_bot_test only",
         "input_records": len(records),
         "automatic_processing": base_report,
@@ -640,7 +660,7 @@ def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]], seed: int = 
         meta["quality_assessment"]["automatic_quality_status"] = meta["automatic_quality_assessment"]["quality_status"]
         meta["quality_assessment"]["quality_status"] = effective_quality
         meta["quality_assessment"]["manual_review_resolved"] = bool(decision)
-        meta["processing_version"] = "1.1.0"
+        meta["processing_version"] = A1_REVIEWED_VERSION
         meta["eligible_subsets"] = eligible_subsets(record, use_effective=True)
         meta["candidate_subsets"] = []
         meta["final_subsets"] = []
@@ -670,7 +690,7 @@ def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]], seed: int = 
     assert excluded_ids.isdisjoint(not_selected_ids)
     assert final_unique_ids | excluded_ids | not_selected_ids == {uid(r) for r in records}
     report = {
-        "processing_version": "1.1.0",
+        "processing_version": A1_REVIEWED_VERSION,
         "source_file_scope": "attribute_consistency_bot_test only",
         "input_records": len(records),
         "manual_review": {
@@ -800,7 +820,24 @@ def write_manifest(directory: Path, source_path: Path, artifact_names: list[str]
     return path
 
 
+def _assert_processing_version(records: list[dict[str, Any]], expected_version: str) -> None:
+    """发布出口的版本断言。
+
+    只靠"某个读取方将来会 KeyError"不够稳：那要等到某次不确定的访问才炸，
+    而产物那时已经写出去了。放在写任何文件之前，未来第三个 builder 漏设版本
+    会在发布这一刻立刻失败，不会先产出一份版本不明的文件。
+    """
+    for index, record in enumerate(records):
+        actual = record.get("processing_metadata", {}).get("processing_version")
+        if actual != expected_version:
+            raise ValueError(
+                f"record #{index} processing_version mismatch: "
+                f"expected={expected_version!r}, actual={actual!r}"
+            )
+
+
 def export_v02(result: dict[str, Any], output_dir: Path, source_path: Path) -> None:
+    _assert_processing_version(result["records"], A1_RULE_BASELINE_VERSION)
     output_dir.mkdir(parents=True, exist_ok=True)
     write_json(output_dir / "characterbench_daily_core.json", result["daily_core"])
     write_json(output_dir / "characterbench_fictional_stress.json", result["fictional_stress"])
@@ -814,10 +851,11 @@ def export_v02(result: dict[str, Any], output_dir: Path, source_path: Path) -> N
         "characterbench_mixed_generalization.json", "characterbench_review_queue.json",
         "characterbench_review_queue.csv", "processing_report.json", "all_processed_records.json",
     ]
-    write_manifest(output_dir, source_path, names, "0.3.0")
+    write_manifest(output_dir, source_path, names, A1_RULE_BASELINE_VERSION)
 
 
 def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path) -> None:
+    _assert_processing_version(result["records"], A1_REVIEWED_VERSION)
     output_dir.mkdir(parents=True, exist_ok=True)
     write_json(output_dir / "characterbench_daily_core.json", result["daily_core"])
     write_json(output_dir / "characterbench_fictional_stress.json", result["fictional_stress"])
@@ -831,7 +869,7 @@ def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path) -> N
         "characterbench_mixed_generalization.json", "manual_review_decisions.json",
         "manual_review_decisions.csv", "processing_report.json", "all_reviewed_records.json",
     ]
-    write_manifest(output_dir, source_path, names, "1.1.0")
+    write_manifest(output_dir, source_path, names, A1_REVIEWED_VERSION)
 
 
 def main() -> None:
@@ -844,11 +882,12 @@ def main() -> None:
     root = Path(args.output_root)
     raw = json.loads(source.read_text(encoding="utf-8"))
     v02 = build_v02(raw, args.seed)
-    export_v02(v02, root / "v0.3", source)
+    export_v02(v02, root / A1_RULE_BASELINE_DIRNAME, source)
     decisions = default_manual_review_decisions(v02["review_queue"])
     v10 = build_v10(v02, decisions, args.seed)
-    export_v10(v10, root / "v1.1", source)
-    print(json.dumps({"v0.3": v02["report"], "v1.1": v10["report"]}, ensure_ascii=False, indent=2))
+    export_v10(v10, root / A1_REVIEWED_DIRNAME, source)
+    print(json.dumps({A1_RULE_BASELINE_DIRNAME: v02["report"],
+                      A1_REVIEWED_DIRNAME: v10["report"]}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

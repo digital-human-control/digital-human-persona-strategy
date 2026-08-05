@@ -491,3 +491,49 @@ def test_gate_failure_clears_previous_owned_outputs(tmp_path):
         assert not (out / name).exists(), f"{name} 属于本工具产物，门禁失败后必须已清除"
     assert not preview.exists(), "personas_preview/ 必须已清除"
     assert (out / "README_local.md").read_text(encoding="utf-8") == "人写的说明，不该被删\n"
+
+
+# ---------------------------------------------------------------------------
+# 九、reasons 的冻结顺序是合同的一部分，消费侧也要校验
+# ---------------------------------------------------------------------------
+
+def test_reasons_out_of_frozen_order_fail_fast():
+    """只查集合的话，乱序 reasons 能一路通过。
+
+    但它序列化出来的字节与生产侧不同——同一条记录于是有了两种合法字节表示，
+    而本轮刚为此在生产侧钉死了输出顺序。消费侧不跟上，那道约束就只是单边的。
+    """
+    records = [_record(
+        eligibility_status="ineligible",
+        eligibility_reasons=["no_cleaned_profile_facts", "profile_too_short"],
+    )]
+    with pytest.raises(MappingEligibilityContractError, match="未按冻结顺序排列"):
+        map_dataset(records)
+
+
+def test_reasons_in_frozen_order_pass():
+    records = [_record(
+        eligibility_status="ineligible",
+        eligibility_reasons=["profile_too_short", "no_cleaned_profile_facts"],
+    )]
+    _, report = gate_records(records)
+    assert report["mapping_ineligible_records"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 十、枚举与 schema 版本绑定
+# ---------------------------------------------------------------------------
+
+def test_schema_version_is_bound_to_the_reason_enum():
+    """两侧共享同一个常量，所以"枚举变了但版本没变"对两侧同时隐形。
+
+    把字面量钉在测试里，是让这件事必须被显式决定：加第五个 reason 时这条会红，
+    改测试的人不得不同时回答"schema_version 要不要升"。
+    """
+    assert MAPPING_ELIGIBILITY_SCHEMA_VERSION == "a1_mapping_eligibility_v0.1"
+    assert MAPPING_ELIGIBILITY_REASONS == (
+        "profile_too_short",
+        "missing_character_name",
+        "no_cleaned_profile_facts",
+        "unsupported_profile_shape",
+    )

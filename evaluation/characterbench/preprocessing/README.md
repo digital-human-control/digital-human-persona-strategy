@@ -42,7 +42,7 @@ python -m evaluation.characterbench.preprocessing.characterbench_pipeline \
 data/characterbench/processed/all_processed_records.json
 ```
 
-导出目录里的文件必须**提升**到这个路径才生效，同目录的 `manifest.json` 记录被提升那一份的身份。提升后三处 SHA-256 必须相等，否则说明有一份没跟上：
+导出目录里的文件必须**提升**到这个路径才生效，同目录的 `manifest.json` 记录被提升那一份的身份。提升后以下**四个** SHA-256 锚必须相等，否则说明有一份没跟上：
 
 ```text
 <output-root>/v0.3/all_processed_records.json     导出产物
@@ -51,7 +51,7 @@ data/characterbench/processed/manifest.json 的 sha256 字段  canonical 登记
 evaluation/characterbench/audits/layer1_v4_17/manifest.json 的 input_sha256  发布合同
 ```
 
-当前冻结值（v0.3 / `processing_version = 0.3.0`）：
+**4.17 目标冻结值**（v0.3 / `processing_version = 0.3.0`）：
 
 ```text
 sha256 = 08044c9c956d6bf8e193a06ae469406e2858e72501be1fc40827a49465c6d3a1
@@ -98,6 +98,8 @@ A1 不负责：
 - decision 匹配应使用 `record_uid + task_type`，不能继续依赖 `source_index`；
 - 词面弱支持只属于 A2/A6 数据质量诊断，不得参与 A3 映射风险定级。
 
-A3-L1 必须读取 canonical 路径 `data/characterbench/processed/all_processed_records.json`（当前为 v0.3 产物），不得读取历史内置人工审核输出。
+A3-L1 必须读取 canonical 路径 `data/characterbench/processed/all_processed_records.json`，不得读取历史内置人工审核输出。
+
+4.17 正式运行**要求**该 canonical 路径在部署后承载 v0.3 产物。**在部署提升完成前，该路径可能仍是 v0.2**；此时 4.17 的输入门禁会 fail-fast，**不得把这种门禁失败解释为代码回归**——它恰恰说明门禁在起作用。提升是一个本地受控部署动作，仓库无法证明它已完成，因此这里描述的是要求与部署状态边界，不是既成事实。
 
 v0.3 相对 v0.2 的唯一结构变化是 `processing_metadata.mapping_eligibility`（#39）——A3 据它决定映射准入，缺失即 fail-fast，不得当作 eligible 放行。旧冻结 SHA `e24c9256…` 对应 v0.2，属 4.16 及之前的历史身份，不再是当前输入。

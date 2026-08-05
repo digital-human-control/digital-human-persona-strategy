@@ -201,7 +201,7 @@ def synthetic_context(make_candidate, reverse=False):
     grouped = {}
     for candidate in candidates:
         grouped.setdefault(candidate.persona_id, []).append(candidate)
-    return MappingRunContext(grouped, candidates, {}, {"persona_collision"}, {})
+    return MappingRunContext(grouped, candidates, {}, {"persona_collision"}, (), {})
 
 
 def patch_context(monkeypatch, context):
@@ -485,6 +485,7 @@ def test_invariant_rejects_batch2_core_diverging_from_pending_minus_context(make
         [*context.all_candidates, drifted],
         {},
         set(),
+        (),
         {},
     ))
     with pytest.raises(AssertionError, match="Batch 2 core 必须等于 pending - context"):
