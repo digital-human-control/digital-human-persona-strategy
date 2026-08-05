@@ -82,13 +82,14 @@ decision 统计不暴露 CharacterBench 原文。
 本文全部数量绑定以下输入：
 
 ```text
-input_sha256   = e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f
+input_sha256   = 08044c9c956d6bf8e193a06ae469406e2858e72501be1fc40827a49465c6d3a1
 input_records  = 250
-candidates     = 1899
+mapping_eligible_records = 241
+candidates     = 1882
 auto_mapped    = 34
-needs_review   = 1865
+needs_review   = 1848
 
-MR0=92  MR1=247  MR2=994  MR3=472  MR4=60  MR5=34
+MR0=92  MR1=244  MR2=983  MR3=469  MR4=60  MR5=34
 persona_resolution_pending = 35
 context_dependent          = 58
 两者同时                    = 1
@@ -235,22 +236,27 @@ segment_indices     source_annotation_scores
 实测数据：
 
 ```text
-occurrence 数分布   {1: 1820, 2: 79}     最大值 2
-occurrence 总条数   1978
-五个扁平列表可由 source_occurrences 完全推导   True（1899 条零不一致）
+occurrence 数分布   {1: 1803, 2: 79}     最大值 2
+occurrence 总条数   1961
+五个扁平列表可由 source_occurrences 完全推导   True（1882 条零不一致）
 
-candidates.json  当前 3,337,622 B
-                 全量加字段后 4,424,281 B  (+33%)
+candidates.json  当前 3,310,230 B
+                 全量加字段后 4,771,587 B  (+44%)
 ```
 
-**1820/1899 = 95.8% 的候选只有一个 occurrence**，其 `source_occurrences` 会是单元素数组，逐字重复顶层已有字段。为一个消费方让主产物涨 33%、其中绝大部分是冗余复制，不划算。
+**1803/1882 = 95.8% 的候选只有一个 occurrence**，其 `source_occurrences` 会是单元素数组，逐字重复顶层已有字段。为一个消费方让主产物涨 33%、其中绝大部分是冗余复制，不划算。
+
+> 膨胀值的测量口径：把 `{"occurrence_id": ..., **canonical_payload()}`（12 字段）
+> 逐条挂到 `layer1_candidates.json` 的每一行后重新序列化。**4.17 复算得 +44%，
+> 高于 4.15 时记录的 +33%**——差异来自当时挂的 payload 形状与此处不同，不是候选
+> 集合变化所致（候选只从 1899 降到 1882）。这里连同口径一并写出，下次复算才能对上。
 
 因此：**`source_occurrences` 只存在于 `MappingCandidate` 的内存对象中，不进入 `to_dict()`，不进入 A3-L1 主产物。**
 
 后果：
 
 - `layer1_candidates.json` / `.csv` 契约不变；
-- v4.15 manifest、34 条冻结审计记录、已有 SHA 全部不需要重算；
+- v4.17 manifest、34 条冻结审计记录、已有 SHA 全部不需要重算；
 - 发布门禁不受影响（`_verify_auto_mapped_against_audit()` 只读 `mapping_candidate_id` 和 `mapping_status`）；
 - 校准 builder 在内存中获得完整来源对应关系。
 
@@ -827,9 +833,11 @@ PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游�
 
   "github_issues": [24],
 
-  "input_sha256": "e24c9256...4899f",
+  "input_sha256": "08044c9c...d3a1",
   "layer1_rule_version": "4.1",
-  "mapping_pipeline_version": "4.15",
+  "mapping_pipeline_version": "4.17",
+  "mapping_eligibility_version": "a3_in_v1",
+  "mapping_eligibility_record_schema_version": "a1_mapping_eligibility_v0.1",
   "mapping_risk_schema_version": "a3_mc_v0.1",
 
   "selection_algorithm_version": "semantic_group_round_robin_v1",
@@ -849,7 +857,7 @@ PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游�
 
   "selection_groups": { /* 见下方统一结构，七组字段完全一致 */ },
 
-  "occurrence_count_distribution": {"1": 1820, "2": 79},
+  "occurrence_count_distribution": {"1": 1803, "2": 79},
   "max_occurrence_count": 2,
 
   "contains_source_text": false,
@@ -882,7 +890,7 @@ PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游�
   cand:persona_SAMPLE_bbbbbb:1111111111111111
   ```
 
-  因此公开这批 candidate ID **等于公开 CharacterBench 的角色名单**，与 5.2 的许可判断直接冲突。这一条不需要「对方持有原始数据」这个前提，前两条需要——所以它是三条里门槛最低、最先生效的。也不能靠改 ID 方案绕开：那会让 34 条冻结审计记录和整个 v4.15 基线失效，是明确的非目标。
+  因此公开这批 candidate ID **等于公开 CharacterBench 的角色名单**，与 5.2 的许可判断直接冲突。这一条不需要「对方持有原始数据」这个前提，前两条需要——所以它是三条里门槛最低、最先生效的。也不能靠改 ID 方案绕开：那会让 34 条冻结审计记录和整个 v4.17 基线失效，是明确的非目标。
 
 **聚合摘要**则不同：它是对整组 ID 集合的一次哈希，要匹配就必须先猜中完整子集，组合空间上不可行；而持有私有批次的人可以直接重算并比对，完整性验证能力不受影响。
 
@@ -920,9 +928,9 @@ def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `batch1_context_dependent` | `batch1` | `null` | `all` | 58 | `null` | 58 | **29** | false |
 | `batch2_persona_resolution_pending` | `batch2` | `null` | `all_remaining_mr0` | 34 | `null` | 34 | **3** | false |
-| `batch2_mr1` | `batch2` | `relation` | `one_per_group` | 247 | 17 | 17 | **17** | false |
-| `batch2_mr2` | `batch2` | `source_domain` | `one_per_group` | 994 | 10 | 10 | **10** | false |
-| `batch2_mr3` | `batch2` | `subtype_candidate` | `two_per_group` | 472 | 5 | 10 | **5** | true |
+| `batch2_mr1` | `batch2` | `relation` | `one_per_group` | 244 | 17 | 17 | **17** | false |
+| `batch2_mr2` | `batch2` | `source_domain` | `one_per_group` | 983 | 10 | 10 | **10** | false |
+| `batch2_mr3` | `batch2` | `subtype_candidate` | `two_per_group` | 469 | 5 | 10 | **5** | true |
 | `batch2_mr4` | `batch2` | `source_domain` | `one_per_group_then_fill_to(10)` | 60 | 7 | 10 | **10** | true |
 | `auto_control` | `batch2` | `relation` | `one_per_group` | 34 | 10 | 10 | **8** | false |
 
@@ -1055,7 +1063,7 @@ assert counts == {
 | 6 | `MappingCandidate.to_dict()` 不包含 `source_occurrences` |
 | 7 | `layer1_candidates.json` / `.csv` 字段集合不变 |
 | 8 | `candidate_id` 与 `dedup_key()` 不变 |
-| 9 | 固定输入下主产物仍与 v4.15 基线一致 |
+| 9 | 固定输入下主产物仍与 v4.17 基线一致 |
 | 10 | 每层抽样覆盖全部语义组（MR1 全 17 种 relation、MR2 全 10 个 domain、auto 全 10 种 relation） |
 | 11 | 语义组内 persona 全被占用时仍出样本（组覆盖优先于 persona 多样性） |
 | 12 | 第二轮补齐按组内剩余数降序，不按键字典序 |
@@ -1083,7 +1091,7 @@ assert counts == {
 | 34 | 任意修改 `batch1.json` 或 `batch2.json`，`private_batch_bundle_sha256` 均必须变化，且旧 decision 文件摄入必须失败 |
 | 35 | `private_batch_bundle_sha256` 与 bundle 内文件的枚举顺序无关 |
 
-第 4 条把已实测的「1899 条零不一致」固化为通用单元测试：
+第 4 条把已实测的「1882 条零不一致」固化为通用单元测试：
 
 ```python
 assert sorted({o.record_uid for o in occ}) == c.source_record_uids

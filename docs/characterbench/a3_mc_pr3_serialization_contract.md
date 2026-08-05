@@ -181,6 +181,8 @@ def calibration_artifact_json_bytes_v1(value: object) -> bytes:
 | JSON 缩进、键序、LF、尾随换行等文件字节规则变化 | `artifact_serialization_version` + `calibration_batch_version` |
 | bundle 摘要算法变化 | `batch_bundle_digest_version` + `calibration_batch_version` |
 | candidate 集合摘要算法变化 | `candidate_id_digest_version` + `calibration_batch_version` |
+| mapping eligibility 判据、reason 枚举或 A3 输入纳入规则变化 | `mapping_pipeline_version`；若对应批次已发布，或导致任一批次 / manifest 产物变化，同时递增 `calibration_batch_version` |
+| A1 产物字段集合变化（如新增 `mapping_eligibility`） | A1 产物版本（`processing_version`）+ 新的 `input_sha256`；A3 侧按上一行判断 |
 | 只改错误信息文字，不改变接受/拒绝集合 | 不递增 |
 | 纯重构，算法、语义与全部产物字节均不变 | 不递增 |
 
@@ -287,9 +289,11 @@ serializer 必须接收完整的 `CalibrationCoreBuild`，**不能只接收 `rec
 
   "github_issues": [24],
 
-  "input_sha256": "e24c9256…4899f",
+  "input_sha256": "08044c9c…d3a1",
   "layer1_rule_version": "4.1",
-  "mapping_pipeline_version": "4.15",
+  "mapping_pipeline_version": "4.17",
+  "mapping_eligibility_version": "a3_in_v1",
+  "mapping_eligibility_record_schema_version": "a1_mapping_eligibility_v0.1",
   "mapping_risk_schema_version": "a3_mc_v0.1",
 
   "selection_algorithm_version": "semantic_group_round_robin_v1",
@@ -309,7 +313,7 @@ serializer 必须接收完整的 `CalibrationCoreBuild`，**不能只接收 `rec
 
   "selection_groups": { "…见第 4 节…" },
 
-  "occurrence_count_distribution": { "1": 1820, "2": 79 },
+  "occurrence_count_distribution": { "1": 1803, "2": 79 },
   "max_occurrence_count": 2,
 
   "contains_source_text": false,
@@ -392,7 +396,7 @@ candidate_id_digest
     "batch": "batch2",
     "diversity_key": "relation",
     "target_rule": "one_per_group",
-    "population_count": 247,
+    "population_count": 244,
     "semantic_group_count": 17,
     "selected_count": 17,
     "selected_unique_persona_count": 17,
@@ -403,7 +407,7 @@ candidate_id_digest
     "batch": "batch2",
     "diversity_key": "source_domain",
     "target_rule": "one_per_group",
-    "population_count": 994,
+    "population_count": 983,
     "semantic_group_count": 10,
     "selected_count": 10,
     "selected_unique_persona_count": 10,
@@ -414,7 +418,7 @@ candidate_id_digest
     "batch": "batch2",
     "diversity_key": "subtype_candidate",
     "target_rule": "two_per_group",
-    "population_count": 472,
+    "population_count": 469,
     "semantic_group_count": 5,
     "selected_count": 10,
     "selected_unique_persona_count": 5,
@@ -673,7 +677,7 @@ def validate_mapping_candidate_id(cid: str, record_persona_id: str) -> None:
 3. **不得含 CR、LF、冒号或其他生成器不可能产生的字符。** 角色名先经 `re.sub(r"\s+", "", ...)` 去掉全部空白，因此 CR/LF 在合法 ID 中不可能出现；`fullmatch` 天然拒绝尾随换行。
 4. `safe_name` 允许为空（角色名全空白时 `persona__<6hex>`），故用 `*` 而非 `+`。
 
-**实测**（项目 uv 环境，仅记聚合计数，不输出任何 ID）：真实候选全集 1899 条、校准集 149 条**全部通过**；12 条反向构造（缺段、多段、digest 大小写与长度错误、短哈希非法、内嵌换行、形状合法但属于另一个 persona）**全部被拒**。
+**实测**（项目 uv 环境，仅记聚合计数，不输出任何 ID）：真实候选全集 1882 条、校准集 149 条**全部通过**；12 条反向构造（缺段、多段、digest 大小写与长度错误、短哈希非法、内嵌换行、形状合法但属于另一个 persona）**全部被拒**。
 
 该 validator 同时是 `candidate_id_digest_v1` 的前置条件（见 1.3），因此 `["a","b"]` 与 `["a\nb"]` 的换行拼接碰撞不可能进入摘要函数。
 
