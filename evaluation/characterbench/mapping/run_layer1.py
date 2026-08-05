@@ -43,7 +43,7 @@ from .layer1_mapper import (
     _RISK_TIERS,
     MappingCandidate,
     apply_mapping_risk,
-    map_dataset,
+    map_dataset_with_eligibility_report,
     validate_mapping_risk_assignment,
 )
 from .promote import PromotionError, promote_auto_mapped
@@ -148,6 +148,7 @@ class MappingRunContext:
     all_candidates: list[MappingCandidate]
     collision_report: dict[str, Any]
     pending_persona_ids: set[str]
+    eligibility_report: dict[str, Any]
 
 
 def prepare_risk_calibrated_candidates(records: list[dict[str, Any]]) -> MappingRunContext:
@@ -167,7 +168,9 @@ def prepare_risk_calibrated_candidates(records: list[dict[str, Any]]) -> Mapping
     audit_sample_selected恒为False——未来如果有校准builder直接读这个
     标记来筛审计样本，会静默拿到空集。
     """
-    grouped = map_dataset(records)  # 已经去重，candidate_id已经是顺序无关的稳定ID
+    # 门禁在map_dataset内部执行：ineligible记录不进入候选生成，非法/缺失的
+    # mapping_eligibility直接fail-fast。已经去重，candidate_id顺序无关。
+    grouped, eligibility_report = map_dataset_with_eligibility_report(records)
 
     # ---- persona同名冲突：先判定，再传播成候选级别的pending标记 ----
     collision_report = _detect_persona_name_collisions(records)
@@ -193,6 +196,7 @@ def prepare_risk_calibrated_candidates(records: list[dict[str, Any]]) -> Mapping
         all_candidates=all_candidates,
         collision_report=collision_report,
         pending_persona_ids=pending_persona_ids,
+        eligibility_report=eligibility_report,
     )
 
 
@@ -274,8 +278,15 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
     records_with_any_candidate = {c.source_record_uid for c in all_candidates} | {
         uid for c in all_candidates for uid in c.source_record_uids
     }
-    all_record_uids = {r["processing_metadata"]["record_uid"] for r in records}
-    records_without_candidates = all_record_uids - records_with_any_candidate
+    # 只统计进了映射却没抽出候选的记录。被门禁挡住的记录压根没进映射，把它们
+    # 混进来会让这个数从"抽取规则没命中"变成"抽取没命中 + 门禁挡掉"两件事的和，
+    # 而这两件事的处理方式完全不同。
+    eligible_record_uids = {
+        r["processing_metadata"]["record_uid"]
+        for r in records
+        if r["processing_metadata"]["mapping_eligibility"]["status"] == "eligible"
+    }
+    records_without_candidates = eligible_record_uids - records_with_any_candidate
     total_occurrences_before_dedup = sum(c.occurrence_count for c in all_candidates)
 
     # ---- 预览：只用auto_mapped候选；persona_resolution待定的角色整个跳过，
@@ -322,6 +333,7 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
 
     summary = {
         "input_records": len(records),
+        "mapping_eligibility_gate": ctx.eligibility_report,
         "unique_personas": len(grouped),
         "total_candidates_after_dedup": len(all_candidates),
         "total_occurrences_before_dedup": total_occurrences_before_dedup,

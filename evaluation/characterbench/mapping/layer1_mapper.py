@@ -29,8 +29,30 @@ from typing import Any, Optional
 
 from persona_schema import IdentitySubtype
 
+from .eligibility_gate import gate_records
 from .relation_keywords import match_relation, starts_with_relation_keyword
 from .source_occurrence import SourceOccurrence
+
+
+class DuplicateSourceOccurrenceError(ValueError):
+    """同一逻辑候选内出现了重复的occurrence身份（#39）。
+
+    刻意做成异常而不是第五个mapping_eligibility原因：eligibility描述的是
+    "这条记录的profile能不能抽取人设事实"，是正常的数据判断；occurrence身份
+    重复描述的是"同一个来源被数了两遍"，是结构错误。把它包装成正常业务状态，
+    运行报告上只会多出一条ineligible，真正的摄入错误被藏起来了。
+    """
+
+
+def _candidate_locator(dedup_key: tuple) -> str:
+    """给异常消息用的稳定候选摘要，不是mapping_candidate_id本身。
+
+    candidate ID会出现在校准产物里，本项目一律不写进日志和异常（#39 数据边界）。
+    这里输出它的二次摘要：同一条候选每次都得到同一个值，足够把两条报错关联到
+    同一个候选；要定位到具体哪条，在受控环境里对候选全集重算本函数即可。
+    """
+    return hashlib.sha256(_stable_candidate_id(dedup_key).encode("utf-8")).hexdigest()[:12]
+
 
 _AUTO_MAPPED_THRESHOLD = 0.8
 # MR3（中置信度规则命中）的下界。上界直接引用_AUTO_MAPPED_THRESHOLD，
@@ -552,6 +574,23 @@ def _dedup(candidates: list[MappingCandidate]) -> list[MappingCandidate]:
             key=lambda o: o.sort_key(),
         )
 
+        # 同一occurrence身份在一组里出现两次，意味着同一个来源对象被摄入或
+        # 拼接了两遍——这是流水线不变式被破坏，不是"内容相似"的脏数据。
+        # 折叠掉它会让occurrence_count看起来正常，而"这条候选有多少独立来源
+        # 支持"正是人工校准判断可信度的主要依据；静默折叠等于掩盖上游bug。
+        # 刻意不先set()再计数：那个写法本身就是折叠。
+        occurrence_ids = [o.occurrence_id() for o in occurrences]
+        unique_ids = set(occurrence_ids)
+        if len(occurrence_ids) != len(unique_ids):
+            duplicated = sorted({i for i in occurrence_ids if occurrence_ids.count(i) > 1})
+            raise DuplicateSourceOccurrenceError(
+                "同一逻辑候选内出现重复的occurrence身份："
+                f"error_code=duplicate_source_occurrence "
+                f"candidate_digest={_candidate_locator(key)} "
+                f"duplicate_occurrence_ids={duplicated} "
+                f"duplicate_count={len(occurrence_ids) - len(unique_ids)}"
+            )
+
         representative = min(group, key=lambda c: c.source_record_uid)
         representative.source_occurrences = occurrences
         representative.occurrence_count = len(group)
@@ -586,15 +625,33 @@ def _dedup(candidates: list[MappingCandidate]) -> list[MappingCandidate]:
     return result
 
 
-def map_dataset(records: list[dict[str, Any]]) -> dict[str, list[MappingCandidate]]:
+def map_dataset_with_eligibility_report(
+    records: list[dict[str, Any]],
+) -> tuple[dict[str, list[MappingCandidate]], dict[str, Any]]:
+    """映射入口，先过 A1→A3 输入门禁再抽取候选（#39）。
+
+    门禁放在这里而不是放在prepare_risk_calibrated_candidates()里：map_dataset
+    由mapping/__init__.py导出为公开API，任何直接调用它的路径都会绕过更外层的
+    门禁。放在这一层，四条已知路径（run_layer1.run、verify_release_csv、
+    prepare_risk_calibrated_candidates、A3-MC builder）全部覆盖，将来新增的
+    调用方也不需要记得自己补一道。
+    """
+    eligible_records, eligibility_report = gate_records(records)
+
     grouped: dict[str, list[MappingCandidate]] = {}
-    for record in records:
+    for record in eligible_records:
         candidates = map_record_facts(record)
         if not candidates:
             continue
         persona_id = candidates[0].persona_id
         grouped.setdefault(persona_id, []).extend(candidates)
-    return {pid: _dedup(candidates) for pid, candidates in grouped.items()}
+    deduped = {pid: _dedup(candidates) for pid, candidates in grouped.items()}
+    return deduped, eligibility_report
+
+
+def map_dataset(records: list[dict[str, Any]]) -> dict[str, list[MappingCandidate]]:
+    grouped, _ = map_dataset_with_eligibility_report(records)
+    return grouped
 
 
 def apply_mapping_risk(grouped: dict[str, list["MappingCandidate"]]) -> None:
