@@ -8,6 +8,9 @@ import pytest
 
 from evaluation.characterbench.mapping.layer1_mapper import MappingCandidate
 from evaluation.characterbench.mapping.source_occurrence import SourceOccurrence
+from evaluation.characterbench.preprocessing.legacy_rules import (
+    MAPPING_ELIGIBILITY_SCHEMA_VERSION,
+)
 
 
 @pytest.fixture
@@ -181,6 +184,8 @@ def make_processed_record():
         annotation_score: int = 3,
         profile_text: str | None = None,
         semantic_support_review_pending: bool = False,
+        eligibility_status: str = "eligible",
+        eligibility_reasons: list[str] | None = None,
     ) -> dict[str, Any]:
         return {
             "character_profile": profile_text or f"{character_name}的简介",
@@ -192,6 +197,11 @@ def make_processed_record():
                 "cleaned_profile_facts": list(facts),
                 "quality_assessment": {
                     "semantic_support_review_pending": semantic_support_review_pending,
+                },
+                "mapping_eligibility": {
+                    "schema_version": MAPPING_ELIGIBILITY_SCHEMA_VERSION,
+                    "status": eligibility_status,
+                    "reasons": list(eligibility_reasons or []),
                 },
             },
         }

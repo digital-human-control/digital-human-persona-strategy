@@ -21,6 +21,9 @@ from evaluation.characterbench.mapping.layer1_mapper import (
     map_record_facts,
 )
 from evaluation.characterbench.mapping.relation_keywords import match_relation
+from evaluation.characterbench.preprocessing.legacy_rules import (
+    MAPPING_ELIGIBILITY_SCHEMA_VERSION,
+)
 
 
 def _fake_record(raw_domain: str, facts: list[str], character_name: str = "测试角色",
@@ -32,6 +35,13 @@ def _fake_record(raw_domain: str, facts: list[str], character_name: str = "测�
             "domain_metadata": {"raw_domain": raw_domain},
             "cleaned_profile_facts": facts,
             "quality_assessment": {"semantic_support_review_pending": False},
+            # 版本号从生产代码导入，不在测试里抄一份字面量——抄了就会在升版时
+            # 变成"测试自己造了一份过期合同却依然全绿"。
+            "mapping_eligibility": {
+                "schema_version": MAPPING_ELIGIBILITY_SCHEMA_VERSION,
+                "status": "eligible",
+                "reasons": [],
+            },
         },
         "annotation_score": None,
     }

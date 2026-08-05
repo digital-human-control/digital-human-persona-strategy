@@ -1,0 +1,72 @@
+{
+  "artifact_version": "layer1_v4.17",
+  "artifact_type": "mapping_pipeline_release_manifest",
+  "github_issues": [9, 24, 39],
+  "input_file": "data/characterbench/processed/all_processed_records.json",
+  "input_sha256": "08044c9c956d6bf8e193a06ae469406e2858e72501be1fc40827a49465c6d3a1",
+  "previous_input_sha256": "e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f",
+  "layer1_rule_version": "4.1",
+  "mapping_pipeline_version": "4.17",
+  "mapping_risk_schema_version": "a3_mc_v0.1",
+  "mapping_eligibility_version": "a3_in_v1",
+  "mapping_eligibility_record_schema_version": "a1_mapping_eligibility_v0.1",
+  "artifact_serialization_version": "characterbench_pipeline_json_bytes_v1",
+  "persona_schema_version": "0.1",
+  "a1_artifact_version": "0.3.0",
+  "previous_a1_artifact_version": "0.2.0",
+  "input_records": 250,
+  "mapping_eligible_records": 241,
+  "mapping_ineligible_records": 9,
+  "mapping_ineligible_reason_counts": {
+    "profile_too_short": 9
+  },
+  "total_candidates": 1882,
+  "auto_mapped": 34,
+  "needs_review": 1848,
+  "mapping_risk_tier_counts": {
+    "MR0": 92,
+    "MR1": 244,
+    "MR2": 983,
+    "MR3": 469,
+    "MR4": 60,
+    "MR5": 34
+  },
+  "mapping_risk_flag_counts": {
+    "persona_resolution_pending": 35,
+    "context_dependent": 58,
+    "both": 1
+  },
+  "occurrence_count_distribution": {
+    "1": 1803,
+    "2": 79
+  },
+  "auto_mapped_audit_pool_size": 34,
+  "reused_audit_artifact": "../layer1_v4_14/auto_mapped_audit.json",
+  "reused_audit_artifact_sha256": "ecbcf795f038a54511f8eeb7ff9c342ddfc460f0eab8cd49b1225f500d012756",
+  "audit_type": "rule_and_code_release_audit",
+  "audit_is_human_confirmed_mapping": false,
+  "audit_record_count": 34,
+  "version_notes": {
+    "scope": "本 manifest 只描述 4.17 流水线发布，不描述审计过程本身。审计产物仍是 layer1_v4_14/auto_mapped_audit.json。",
+    "mapping_pipeline_version": "4.16 -> 4.17：A1 为每条记录落盘 mapping_eligibility，A3 按它决定映射准入，不再对 quality_status 视而不见（#39）。4.16 manifest 的 not_covered 已预告本次范围（241 记录 / 1882 候选 / 1848 needs_review），实测逐格对上。",
+    "input_sha256": "**本次变的就是它。** A1 产物版本同步升到 0.3.0（见 a1_artifact_version）。 A1 产物新增了决定下游可映射性的正式合同字段，产物语义已经改变；继续沿用旧 SHA 会让两份语义不同的产物冒用同一个身份，这正是内容寻址要防的事。旧值 e24c9256… 保留在 previous_input_sha256，作为 4.16 及之前产物的历史身份，不再是 4.17 的当前输入。字节从 4,425,537 增至 4,463,156，CRLF=0、无结尾 LF 均不变——序列化合同没动，动的是内容。",
+    "mapping_eligibility_version": "a3_in_v1 描述 A3 门禁的消费与校验行为；记录内的 a1_mapping_eligibility_v0.1 描述字段 schema。两者职责不同：字段结构不变而校验口径变了，该升的是前者。",
+    "why_not_quality_status": "quality_status 混合了 benchmark 可用性与可映射性两件事。一条 missing_reference_answer 的记录 profile 可能完好无损、完全可映射；反过来 profile 太短的记录即使 query / response / annotation 齐全也不该进 A3。当前 bot 输入的 9 条 exclude 恰好全是 profile_too_short，两种口径重合、看不出区别——但 attribute-human adapter 落地后就会误伤。实测「只允许 benchmark pass」会把候选砍到 1679、MR0 砍到 69、校准集砍到 120，那不是更严格，是跨职责误过滤。",
+    "eligibility_blockers": "四个，且各自独立计算，不从 quality_assessment 的 hard_errors 里筛子集——复制 hard_error 正是本次要修的耦合：profile_too_short / missing_character_name / no_cleaned_profile_facts / unsupported_profile_shape。第四个在当前 parse_profile() 的四种模式下结构上不可触发，是刻意的 fail-closed 占位，防止将来新增形态被默认放行。",
+    "duplicate_handling": "两种重复刻意分开：A1 的 duplicate_character_query_answer_record 判的是 character_name + query + reference_answer 相同，属 benchmark 内容重复，只影响 quality_status，**不影响 mapping_eligibility**；A3 聚合层的同一 occurrence 身份重复属流水线不变式被破坏，直接 fail-fast，不折叠、不增加 occurrence_count。固定 bot 输入下两者实测均为 0。",
+    "unchanged_and_proven": "34 条 auto_mapped 的 ID 集合与逐字段 payload、149 条校准候选的 ID 与顺序、七组 selection group 的 candidate ID 摘要、两个私有 batch 的预期字节与 bundle 摘要，全部与 4.16 逐字节相同——由改动前后双跑指纹对照实测得出，不是「candidate ID 不读取整个 record」的推定。auto_mapped=34、MR0=92、MR4=60、MR5=34、occurrence_count=2 的 79 条、total=149=58+91 亦全部不变。",
+    "changed_by_design": "六个统计值与三组 population_count：total_candidates 1899->1882、needs_review 1865->1848、MR1 247->244、MR2 994->983、MR3 472->469、occurrence_count=1 1820->1803；batch2_mr1/mr2/mr3 的 population_count 同步为 244/983/469。这九处正是 9 条不可映射记录退出候选全集的后果。",
+    "a1_artifact_version": "0.2.0 -> 0.3.0（记录级 processing_version 与 artifact_manifest 同步，导出目录 v0.2 -> v0.3；人工审核链 1.0.0 -> 1.1.0 / v1.0 -> v1.1）。产物新增正式合同字段属于结构与语义变化，只改 SHA 不改版本号会让两份不同的 A1 产物共用同一个版本与同一个 v0.2 路径——嵌套的 mapping_eligibility.schema_version 描述的是字段本身，替代不了整份产物的版本。",
+    "reasons_order_is_contract": "reasons 的冻结顺序（profile_too_short / missing_character_name / no_cleaned_profile_facts / unsupported_profile_shape）是合同的一部分，生产侧按此输出、消费侧同样校验。只查集合的话，一份乱序 reasons 能通过校验，但它序列化出的字节与生产侧不同——同一条记录于是有两种合法字节表示，而本轮刚为此在生产侧钉死了输出顺序。枚举与 schema_version 另有绑定测试：两侧共享同一个常量，「枚举变了但版本没变」对两侧同时隐形。",
+    "known_limits": "已知且刻意不在本次覆盖：validate_mapping_eligibility() 假定记录与 quality_assessment 是 dict，遇到非 dict 输入会抛原始 AttributeError 而不是 MappingEligibilityContractError。正式 A1 产物不会出现这种形状，真正的 schema 级形态校验属于 #6 的 adapter 重构范围，不在本次扩大改动面。",
+    "gate_scope": "门禁不只挡住候选生成，persona 同名冲突检测也只接收 eligible 记录。若喂全量，一条从未产出候选的 ineligible 记录仍会通过侧路影响 A3：profile_too_short 那类记录 profile 极短，与同名 eligible 记录的 profile 重叠率几乎必然低于 0.3 阈值，于是把对方整个 persona 标成 persona_resolution_pending 并推进 MR0，进而改变校准分组。固定 bot 输入下实测影响为 0——9 条 ineligible 记录各自独占一个 normalized_character_name，无一与 eligible 记录同名，所以本次修正未改变任何基线数字；但该缺陷在其他输入上是系统性的，不是偶发碰撞。",
+    "run_failure_semantics": "_prepare_output_dir() 移到读输入与门禁之前。原顺序下门禁 fail-fast 会让命令失败却把上一轮成功运行的 layer1_candidates.json / layer1_summary.json / personas_preview/ 原样留在目录里，自动化和人都会把那套旧产物当成本次结果。宁可失败后什么都没有。该函数只删本工具自己产出的文件，目录中的无关文件不受影响。",
+    "layer1_rule_version": "保持 4.1。抽取规则、dedup_key、candidate ID 与 mapping_status 均未改动，因此 v4.14 的 34 条审计记录逐条仍然有效，直接复用而不重新生成。",
+    "mapping_risk_schema_version": "保持 a3_mc_v0.1。风险 schema 未改动。",
+    "artifact_serialization_version": "保持 characterbench_pipeline_json_bytes_v1。内容变化不是序列化合同变化，不得因为 SHA 变了就顺手升它。",
+    "mapping_risk_flag_counts": "前两项各自是总数（都含交集），不是互斥计数：35 + 58 - 1 = 92 = MR0。",
+    "audit_type": "规则与代码层面的发布审计，不等于 A3-L2 的人工确认映射，不得直接作为正式 P 约束发布依据。audit_is_human_confirmed_mapping 显式记为 false。",
+    "downstream_anchors_to_update": "新 input_sha256 会让多处旧锚点失配，需同步：#37 第 4.1 节固定输入锚与六个统计值、#24 的固定数据基线说明、#6 后续回归基线、#9 进入 main 前的版本锚。本次 PR 只更新本 manifest 并登记清单，其余按既定顺序在各自 PR 里处理。",
+    "not_covered": "本次不含 A1 的 adapter registry 与形态 fail-fast（属 #6），也不含 A3-MC PR3 的批次写盘器——私有 batch 的字节验证因此比对的是「将要被序列化的内容」，写盘器落地后应换成直接比对文件。"
+  }
+}

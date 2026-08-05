@@ -43,7 +43,7 @@ from .layer1_mapper import (
     _RISK_TIERS,
     MappingCandidate,
     apply_mapping_risk,
-    map_dataset,
+    map_dataset_gated,
     validate_mapping_risk_assignment,
 )
 from .promote import PromotionError, promote_auto_mapped
@@ -148,6 +148,8 @@ class MappingRunContext:
     all_candidates: list[MappingCandidate]
     collision_report: dict[str, Any]
     pending_persona_ids: set[str]
+    eligible_records: tuple[dict[str, Any], ...]
+    eligibility_report: dict[str, Any]
 
 
 def prepare_risk_calibrated_candidates(records: list[dict[str, Any]]) -> MappingRunContext:
@@ -167,10 +169,19 @@ def prepare_risk_calibrated_candidates(records: list[dict[str, Any]]) -> Mapping
     audit_sample_selected恒为False——未来如果有校准builder直接读这个
     标记来筛审计样本，会静默拿到空集。
     """
-    grouped = map_dataset(records)  # 已经去重，candidate_id已经是顺序无关的稳定ID
+    # 门禁在map_dataset内部执行：ineligible记录不进入候选生成，非法/缺失的
+    # mapping_eligibility直接fail-fast。已经去重，candidate_id顺序无关。
+    result = map_dataset_gated(records)
+    grouped = result.grouped_candidates
+    eligibility_report = result.eligibility_report
 
     # ---- persona同名冲突：先判定，再传播成候选级别的pending标记 ----
-    collision_report = _detect_persona_name_collisions(records)
+    # 只喂eligible记录，不是全量records。喂全量会让门禁形同虚设：同名检测按
+    # character_profile算重叠率，profile_too_short那类记录profile极短，与同名
+    # eligible记录的重叠率必然低于0.3阈值，于是一条从未产出任何候选的记录，
+    # 反而把对方整个persona标成persona_resolution_pending并推进MR0。
+    # 不在这里另写一遍status过滤——eligible集合由门禁一处产出，取用即可。
+    collision_report = _detect_persona_name_collisions(list(result.eligible_records))
     pending_names = {item["character_name"] for item in collision_report["profiles_needing_merge_review"]}
     # persona_id是名字+hash生成的，同名的两条record会产出同一个persona_id，
     # 所以按名字判定出的pending状态可以直接对应到persona_id粒度
@@ -193,18 +204,24 @@ def prepare_risk_calibrated_candidates(records: list[dict[str, Any]]) -> Mapping
         all_candidates=all_candidates,
         collision_report=collision_report,
         pending_persona_ids=pending_persona_ids,
+        eligible_records=result.eligible_records,
+        eligibility_report=eligibility_report,
     )
 
 
 def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
+    # 先清目录再算。放在门禁之后的话，门禁fail-fast会让本次命令失败却把上一轮
+    # 成功运行的layer1_candidates.json / layer1_summary.json / personas_preview/
+    # 原样留在目录里——自动化和人都会把那套旧产物当成本次的结果。宁可失败后
+    # 什么都没有，也不能留下一套看起来完整、实则版本不明的产物。
+    # _prepare_output_dir()只删本工具自己产出的文件，目录里的无关文件不受影响。
+    _prepare_output_dir(output_dir)
     records = json.loads(input_path.read_text(encoding="utf-8"))
     ctx = prepare_risk_calibrated_candidates(records)
     grouped = ctx.grouped_candidates
     all_candidates = ctx.all_candidates
     collision_report = ctx.collision_report
     pending_persona_ids = ctx.pending_persona_ids
-
-    _prepare_output_dir(output_dir)
 
     # ---- 审计抽样：池子口径是mapping_status==auto_mapped，跟mapping_risk_tier
     # 正交。不能用MR5推导——auto_mapped且persona_resolution_pending的候选会落
@@ -274,8 +291,17 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
     records_with_any_candidate = {c.source_record_uid for c in all_candidates} | {
         uid for c in all_candidates for uid in c.source_record_uids
     }
-    all_record_uids = {r["processing_metadata"]["record_uid"] for r in records}
-    records_without_candidates = all_record_uids - records_with_any_candidate
+    # 只统计进了映射却没抽出候选的记录。被门禁挡住的记录压根没进映射，把它们
+    # 混进来会让这个数从"抽取规则没命中"变成"抽取没命中 + 门禁挡掉"两件事的和，
+    # 而这两件事的处理方式完全不同。
+    #
+    # 直接用 ctx.eligible_records，不在这里重读 mapping_eligibility 字段：那会
+    # 形成第二个门禁消费点，将来准入规则一调整，候选链和 summary 可能静默分叉。
+    eligible_record_uids = {
+        record["processing_metadata"]["record_uid"]
+        for record in ctx.eligible_records
+    }
+    records_without_candidates = eligible_record_uids - records_with_any_candidate
     total_occurrences_before_dedup = sum(c.occurrence_count for c in all_candidates)
 
     # ---- 预览：只用auto_mapped候选；persona_resolution待定的角色整个跳过，
@@ -322,6 +348,7 @@ def run(input_path: Path, output_dir: Path) -> dict[str, Any]:
 
     summary = {
         "input_records": len(records),
+        "mapping_eligibility_gate": ctx.eligibility_report,
         "unique_personas": len(grouped),
         "total_candidates_after_dedup": len(all_candidates),
         "total_occurrences_before_dedup": total_occurrences_before_dedup,

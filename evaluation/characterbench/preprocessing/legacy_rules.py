@@ -475,6 +475,59 @@ def quality_assessment(item: dict[str, Any], profile_text: str, facts: list[str]
     }
 
 
+MAPPING_ELIGIBILITY_SCHEMA_VERSION = "a1_mapping_eligibility_v0.1"
+
+# 冻结顺序。一条记录同时命中多项时，reasons 必须按这个次序输出——直接从
+# set 取会让字节随哈希顺序漂移，产物就不再是确定的。
+MAPPING_ELIGIBILITY_REASONS = (
+    "profile_too_short",
+    "missing_character_name",
+    "no_cleaned_profile_facts",
+    "unsupported_profile_shape",
+)
+
+# parse_profile() 当前只会返回这四种。第四个 blocker 因此在结构上不可触发，
+# 这是刻意的 fail-closed 占位：真正的 adapter 形态合同属于 #6，本轮不实现
+# adapter，但枚举必须完整——否则将来新增一种 parse_mode 时，未登记的形态会
+# 按 eligible 静默放行。
+SUPPORTED_PROFILE_PARSE_MODES = frozenset(
+    {"dictionary_object", "json_string", "python_literal_string", "sentence_text"}
+)
+
+
+def mapping_eligibility(
+    item: dict[str, Any], profile_text: str, facts: list[str], parse_mode: str
+) -> dict[str, Any]:
+    """判断这条记录的 profile 能不能用于抽取人设事实，与 benchmark 可用性无关。
+
+    刻意不读 quality_assessment() 的返回值，四个判据各自独立算。#39 的根因
+    正是"把 benchmark hard error 直接复制成 mapping blocker"——共享
+    hard_errors（哪怕只是筛一个子集）会把同一个耦合原样复刻回来：
+    missing_reference_answer 这类记录的 character_profile 可能完好无损，
+    profile facts 完全可映射，不该因为缺参考答案就被挡在 A3 之外。
+
+    反方向同样成立：profile 太短的记录即使 query / response / annotation
+    齐全，也不该进入 A3。所以两个判断必须各算各的，不是一个筛另一个。
+    """
+    blockers: set[str] = set()
+
+    if len(compact_key(profile_text)) < MIN_PROFILE_CHARS:
+        blockers.add("profile_too_short")
+    if not normalize_text(item.get("character_name")):
+        blockers.add("missing_character_name")
+    if not facts:
+        blockers.add("no_cleaned_profile_facts")
+    if parse_mode not in SUPPORTED_PROFILE_PARSE_MODES:
+        blockers.add("unsupported_profile_shape")
+
+    reasons = [r for r in MAPPING_ELIGIBILITY_REASONS if r in blockers]
+    return {
+        "schema_version": MAPPING_ELIGIBILITY_SCHEMA_VERSION,
+        "status": "ineligible" if reasons else "eligible",
+        "reasons": reasons,
+    }
+
+
 def score_polarity(item: dict[str, Any]) -> str:
     score = item.get("annotation_score", item.get("gold"))
     if score in POSITIVE_SCORES:
@@ -497,6 +550,8 @@ def process_records(data: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], d
         "profile_parse_modes": Counter(),
         "categories": Counter(),
         "quality_statuses": Counter(),
+        "mapping_eligibility_statuses": Counter(),
+        "mapping_ineligible_reasons": Counter(),
         "score_polarity": Counter(),
         "removed_fact_reasons": Counter(),
         "duplicate_records_excluded": 0,
@@ -508,6 +563,10 @@ def process_records(data: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], d
         facts, removed_facts = split_profile_facts(profile_text)
         classification = classify_character(item, profile_text)
         quality = quality_assessment(item, profile_text, facts, removed_facts)
+        # 和 quality 平行，从同一批输入各算各的。刻意放在下面的重复判定之前：
+        # 那段会改写 quality，放在它之前，"benchmark 内容重复不影响映射资格"
+        # 就是结构性的，不依赖谁记得别去改。
+        eligibility = mapping_eligibility(item, profile_text, facts, parse_mode)
         query, answer, _ = get_query_answer_response(item)
 
         dedup_key = f"{compact_key(item.get('character_name'))}|{compact_key(query)}|{compact_key(answer)}"
@@ -520,7 +579,12 @@ def process_records(data: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], d
 
         review_required = quality["quality_status"] == "review" or classification["confidence"] < 0.75
         metadata = {
-            "processing_version": "1.0.0",
+            # 刻意不带 processing_version：这是未发布的中间结构，字段集合小于
+            # 任何一个正式产物（domain_metadata / score_semantics /
+            # classification_provenance 都由 build_v02() 之后才补齐）。
+            # processing_version 的含义是"当前这条完整记录符合哪个正式发布合同"，
+            # 给中间结构填一个发布版本号，会让两种形状不同的对象共享同一个身份。
+            # 由 build_v02() / build_v10() 各自显式赋值，发布出口再断言一次。
             "record_uid": stable_id(item, index),
             "source_index": index,
             "normalized_character_name": normalize_text(item.get("character_name")),
@@ -530,6 +594,7 @@ def process_records(data: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], d
             "removed_profile_fragments": removed_facts,
             "character_classification": classification,
             "quality_assessment": quality,
+            "mapping_eligibility": eligibility,
             "score_polarity": score_polarity(item),
             "review_required": review_required,
         }
@@ -539,12 +604,17 @@ def process_records(data: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], d
         report["profile_parse_modes"][parse_mode] += 1
         report["categories"][classification["main_category"]] += 1
         report["quality_statuses"][quality["quality_status"]] += 1
+        report["mapping_eligibility_statuses"][eligibility["status"]] += 1
+        for reason in eligibility["reasons"]:
+            report["mapping_ineligible_reasons"][reason] += 1
         report["score_polarity"][metadata["score_polarity"]] += 1
         for removed in removed_facts:
             report["removed_fact_reasons"][removed["reason"]] += 1
 
     # Counter 转普通 dict，便于 JSON 序列化。
-    for key in ("profile_parse_modes", "categories", "quality_statuses", "score_polarity", "removed_fact_reasons"):
+    for key in ("profile_parse_modes", "categories", "quality_statuses",
+                "mapping_eligibility_statuses", "mapping_ineligible_reasons",
+                "score_polarity", "removed_fact_reasons"):
         report[key] = dict(sorted(report[key].items()))
     return processed, report
 

@@ -10,11 +10,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from evaluation.characterbench.mapping.run_layer1 import run
+from evaluation.characterbench.preprocessing.legacy_rules import (
+    MAPPING_ELIGIBILITY_SCHEMA_VERSION,
+)
 
 
 def _fake_full_record(character_name: str, record_uid: str, facts: list[str],
                        raw_domain: str = "身份背景", annotation_score: int = 3,
-                       profile_text: str = "") -> dict:
+                       profile_text: str = "",
+                       eligibility_status: str = "eligible",
+                       eligibility_reasons: list[str] | None = None) -> dict:
     return {
         "character_profile": profile_text or f"{character_name}的简介文本占位",
         "annotation_score": annotation_score,
@@ -24,6 +29,11 @@ def _fake_full_record(character_name: str, record_uid: str, facts: list[str],
             "domain_metadata": {"raw_domain": raw_domain},
             "cleaned_profile_facts": facts,
             "quality_assessment": {"semantic_support_review_pending": False},
+            "mapping_eligibility": {
+                "schema_version": MAPPING_ELIGIBILITY_SCHEMA_VERSION,
+                "status": eligibility_status,
+                "reasons": eligibility_reasons or [],
+            },
         },
     }
 
