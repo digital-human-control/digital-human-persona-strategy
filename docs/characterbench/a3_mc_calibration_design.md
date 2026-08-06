@@ -37,7 +37,7 @@
 3. 全部记录完成审核，不再存在 `pending`；
 4. `completed_decisions.json` 通过 schema 与集合完整性校验，覆盖集合**严格等于**该批次版本的候选全集（见 6.5）；
 5. 批次 manifest 的计数、版本与聚合摘要和私有结果一致；
-6. 存在 `calibration_annotation_v0.1-final.json`，其 `covers_full_batch = true`、`source_annotation_complete = true`、`pending = 0`（见 7.2）。
+6. 存在 `calibration_annotation_v0.1-final.json`，其 `source_annotation_complete = true`、`source_decision_counts.pending = 0`，且 `source_decision_artifact.covers_full_batch = true`、`source_decision_artifact.covered_candidate_count = 149`（见 7.2）。
 
 第 5 条**不再包含逐条 candidate ID 比对**——公开 manifest 不保存 ID 列表，见第 7 节。第 4 条的集合相等校验因此只能在持有私有批次的一侧执行。
 
@@ -73,7 +73,9 @@ decision 统计不暴露 CharacterBench 原文。
 }
 ```
 
-把这两个字段读成「已摄入记录的统计」会让 `sum(...) == total_count` 与阶段性摄入直接冲突：前者要求 149，后者只有 58。**完整批次覆盖由 `covers_full_batch` 单独表达，不由计数之和表达**，见 6.5。
+把这两个字段读成「已摄入记录的统计」会让 `sum(...) == total_count` 与阶段性摄入直接冲突：前者要求 149，后者只有 58。**完整批次覆盖由 decision 文件的 `decisions.covers_full_batch` 单独表达，不由计数之和表达**，见 6.5。
+
+**`covers_full_batch` 与 `covered_candidate_count` 是 `completed_decisions.json` 的字段，不是 annotation 状态产物的顶层字段。** annotation 状态产物只在嵌套的 `source_decision_artifact` 中镜像它们，用来记录「本次状态由哪一份 decision 文件推进」。annotation 顶层描述的是**整批**的当前状态，把某一份输入文件的覆盖范围提到顶层会让两种语义共用一个名字——批次总是 149 条，而单份 decision 文件可以只覆盖 58 条。字节级归属见序列化合同 §5。
 
 ## 2. 固定数据基线
 
@@ -802,7 +804,7 @@ assert all(
 
 这组断言需要**私有批次在手**（candidate ID 集合不在公开 manifest 里，见 7.0），因此它属于 PR4 的摄入路径和持有私有批次的回归测试，不是公开可复算的检查。
 
-**阶段性摄入是合法状态，不是错误。** `covers_full_batch = false` 时摄入照常成功，`source_annotation_complete` 保持 `false`；只有 `covers_full_batch = true` 且 `pending` 归零，才允许 `source_annotation_complete = true`。原设计只描述了「149 条全部审核完成后统一校验」这一条路径，实际标注会分多次进行，那条路径下中途没有任何可校验的中间状态。
+**阶段性摄入是合法状态，不是错误。** `decisions.covers_full_batch = false` 时摄入照常成功，`source_annotation_complete` 保持 `false`；只有 `decisions.covers_full_batch = true` 且 `source_decision_counts.pending` 归零，才允许 `source_annotation_complete = true`。此处的 `covers_full_batch` **始终指 `completed_decisions.json` 的字段**，不是 annotation 顶层字段——annotation 产物只在 `source_decision_artifact` 里镜像它（见 7.2）。原设计只描述了「149 条全部审核完成后统一校验」这一条路径，实际标注会分多次进行，那条路径下中途没有任何可校验的中间状态。
 
 ### 6.6 `human_confirmed` 由谁产生
 
@@ -1002,16 +1004,18 @@ manifests/
 ├── calibration_annotation_v0.1-preview.0.json    # PR3 生成，全部 pending 的 t=0 状态
 ├── calibration_annotation_v0.1-preview.1.json    # PR4 第一次摄入
 ├── calibration_annotation_v0.1-preview.2.json    # PR4 第二次摄入
-└── calibration_annotation_v0.1-final.json        # covers_full_batch=true 且 pending=0
+└── calibration_annotation_v0.1-final.json        # source_decision_artifact.covers_full_batch=true
+                                                  # 且 source_decision_counts.pending=0
 ```
 
 规则：
 
 - **批次 manifest 不含任何标注状态字段**，只描述选择结构（第 7 节全部内容）。把语义会随时间变化的字段放进一个声称冻结的产物，正是本节要消除的缺陷本身。
-- **`source_annotation_complete` / `source_decision_counts` / `covers_full_batch` / `covered_candidate_count` 只出现在 annotation 状态产物里**，每份顶层携带 `calibration_batch_version` 与 `private_batch_bundle_sha256` 与私有批次绑定，绑定方式与 `completed_decisions.json` 完全一致（见 6.5）。
+- **annotation 状态产物顶层只保存 `source_annotation_complete` 与 `source_decision_counts`**，每份顶层携带 `calibration_batch_version` 与 `private_batch_bundle_sha256` 与私有批次绑定，绑定方式与 `completed_decisions.json` 完全一致（见 6.5）。
+- **`covers_full_batch` 与 `covered_candidate_count` 属于 `completed_decisions.json`**（见 6.5 的六字段绑定表），在 annotation 状态产物里**只以嵌套的 `source_decision_artifact` 形式镜像**，preview.0 该字段为 `null`（尚未摄入任何 decision）。两者不得提到 annotation 顶层：顶层描述整批状态（恒为 149 条），`covers_full_batch` 描述单份输入文件的覆盖范围（可以只有 58 条），共用一个顶层名字会让这两种语义无法区分。字节级 schema 与键序见 [`a3_mc_pr3_serialization_contract.md`](a3_mc_pr3_serialization_contract.md) 第 5 章。
 - **每次摄入产出新的一份，不修改任何已存在的一份。** 已发布的 preview 与批次 manifest 一样是冻结产物。
 - **当前状态一律以最新一份 annotation 状态产物为准**，批次 manifest 不表达标注进度，不存在「读到旧数字」的歧义。
-- **`-final` 唯一**，且只能在 `covers_full_batch = true` 且 `pending == 0` 时产生。
+- **`-final` 唯一**，且只能在 `source_decision_artifact.covers_full_batch = true` 且 `source_decision_counts.pending == 0` 时产生。
 - 批次内容若需变化（重新抽样、输入更新），**递增批次版本号到 `v0.2`，不覆盖 `v0.1`**。
 - 每一份产物的 SHA 由外部载体记录，见 `#32`——产物自身不保存自己的哈希。
 
@@ -1084,8 +1088,8 @@ assert counts == {
 | 25 | `evidence.occurrence_id` 在当前候选的 `source_occurrences` 中唯一命中；候选内出现重复 `occurrence_id` 时直接 fail-fast，不存在「取第一条」兜底 |
 | 26 | `candidate_id_digest` 与 ID 插入顺序无关，且任一 ID 变动都会使摘要改变 |
 | 27 | `completed_decisions.json` 的 `calibration_batch_version` / `private_batch_bundle_sha256` 与目标批次不符时摄入必须失败 |
-| 28 | `covers_full_batch = false` 的阶段性摄入成功，且 `source_annotation_complete` 保持 `false`，未覆盖候选计为 `pending` |
-| 29 | `covered_candidate_count` 与实际唯一 candidate 数不符时摄入必须失败 |
+| 28 | `decisions.covers_full_batch = false` 的阶段性摄入成功，且 `source_annotation_complete` 保持 `false`，未覆盖候选计为 `pending`；该值只镜像进 `source_decision_artifact`，annotation 顶层不得出现 |
+| 29 | `decisions.covered_candidate_count` 与实际唯一 candidate 数不符时摄入必须失败 |
 | 30 | decision 文件中同一 `mapping_candidate_id` 出现两次时摄入必须失败 |
 | 31 | decision 文件混入不属于该批次的 `mapping_candidate_id` 时摄入必须失败 |
 | 32 | 条数等于批次总数、但 ID 集合不等于批次全集时摄入必须失败（漏一条 + 补一条错的） |

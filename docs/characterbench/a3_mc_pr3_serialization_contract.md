@@ -56,7 +56,7 @@ def candidate_id_digest_v1(candidate_ids: Collection[str]) -> str:
         raise ValueError("candidate IDs must be unique")
 
     for candidate_id in ids:
-        validate_mapping_candidate_id(candidate_id)      # 见 7.3，是本合同的组成部分
+        parse_mapping_candidate_id(candidate_id)         # 见 7.3，形状层，是本合同的组成部分
 
     payload = "\n".join(sorted(ids))                     # Unicode 码位升序
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -66,7 +66,7 @@ def candidate_id_digest_v1(candidate_ids: Collection[str]) -> str:
 
 - **允许空集合。** `candidate_id_digest_v1([])` 固定为 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`（即 `sha256(b"")`），冻结为 golden vector。理由：抽样核心自己把空结果定义为合法（`sampling.py` 中空池且 `target_total == 0` 返回空结果），摘要原语不应比它更严格。
 - **拒绝重复，不静默去重。** 签名刻意不用 `AbstractSet[str]`：调用方先执行 `set(list_with_duplicates)` 会把上游 selection group 构建错误吞掉，而那正是最该炸出来的缺陷。实测重复输入确实改变摘要（`["a","b"]` 与 `["a","b","a"]` 结果不同），所以静默去重等于让错误输入产出一个看起来正常的值。
-- **ID 格式校验是本合同的组成部分，不是额外检查。** 不做校验时存在真实碰撞：`["a", "b"]` 与 `["a\nb"]` 的 payload 都是 `b"a\nb"`，摘要完全相同。已实测。
+- **ID 格式校验是本合同的组成部分，不是额外检查。** 不做校验时存在真实碰撞：`["a", "b"]` 与 `["a\nb"]` 的 payload 都是 `b"a\nb"`，摘要完全相同。已实测。摘要路径**只调用形状层** `parse_mapping_candidate_id()`——它没有 `record_persona_id` 可传（输入只是一组 ID，不是记录）。形状层的三段 `fullmatch` 已经拒绝换行，因此上述碰撞防护在拆层后完整保留；跨字段绑定由 `validate_mapping_candidate_binding()` 在记录校验路径承担，见 7.3。
 - 不做 NFC/NFKC 或大小写归一化，按现有 code point 原样排序、UTF-8 原样编码。
 
 **「当前七组必须非空」不属于本合同**，那是 `a3_mc_batch_v0.1` 的发布验收（第 14 章），两者分层。
@@ -114,14 +114,23 @@ private_batch_bundle_sha256 = hashlib.sha256(
 
 ```python
 BATCH_BUNDLE_PATHS_V1 = ("batch1.json", "batch2.json")
+SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 
 def validate_batch_bundle_entries_v1(entries: Collection[dict]) -> None:
     if len(entries) != 2:
         raise ValueError("batch bundle must contain exactly two entries")
 
     for entry in entries:
+        if type(entry) is not dict:                      # 见下：list 能骗过键集合检查
+            raise TypeError("batch bundle entry must be a dict")
         if set(entry) != {"path", "sha256", "record_count"}:
             raise ValueError("batch bundle entry keys must be exactly path/sha256/record_count")
+        if type(entry["path"]) is not str:
+            raise TypeError("path must be str")
+        if type(entry["sha256"]) is not str:
+            raise TypeError("sha256 must be str")
+        if not SHA256_HEX_RE.fullmatch(entry["sha256"]):  # 64 位小写十六进制
+            raise ValueError("sha256 must be 64 lowercase hex characters")
         if type(entry["record_count"]) is not int:       # bool 是 int 子类，必须排除
             raise TypeError("record_count must be int, not bool")
         if entry["record_count"] < 0:
@@ -133,6 +142,18 @@ def validate_batch_bundle_entries_v1(entries: Collection[dict]) -> None:
     if set(paths) != set(BATCH_BUNDLE_PATHS_V1):
         raise ValueError("batch bundle paths must be exactly {'batch1.json', 'batch2.json'}")
 ```
+
+**`sha256` 的类型与格式检查不是形式主义，缺了它是静默错值而不是异常。** 实测三种非法输入的实际行为：
+
+| `sha256` 取值 | 没有该检查时的行为 |
+| --- | --- |
+| 64 位**大写**十六进制 | `json.dumps` 正常，产出**不同的 bundle 摘要**，无异常 |
+| `123`（int） | 序列化成 `"sha256":123`，合法 JSON，无异常 |
+| `null` | 序列化成 `null`，合法 JSON，无异常 |
+
+三者都不会在序列化阶段抛错，而是产出一个**看起来正常的错误 `private_batch_bundle_sha256`**——那个值要写进公开 manifest 当作承诺，并且是全部 `completed_decisions.json` 的绑定锚。这正是本合同存在的理由。
+
+**`type(entry) is not dict` 同样必要。** `entry = ["path", "sha256", "record_count"]` 能通过 `set(entry) != {...}` 那道检查（`set()` 接受任意可迭代对象），要到下一行索引时才炸成 `TypeError: list indices must be integers`——错误信息指向错误的位置。
 
 另外强制 `record_count == len(decoded_batch["records"])`——否则从错误来源取计数仍能通过上述全部检查，却产出不同 bundle 摘要。
 
@@ -167,6 +188,14 @@ def calibration_artifact_json_bytes_v1(value: object) -> bytes:
 
 **这张表是本合同最重要的部分。** 没有它，五份版本只是五个名字。
 
+#### 先冻结总原则：`calibration_batch_version` 只对**已发布**的批次身份递增
+
+**首个 `a3_mc_batch_v0.1` 产物生成之前，合同修订与冻结基线修正仍归入待发布的 v0.1，不预先递增。** 首批真实批次发布之后，任何会改变私有批次字节、公开 manifest 或 bundle 摘要的修改才递增批次版本。
+
+没有这条原则，下表最后几行会立刻自相矛盾。实际已经发生过一次：`#39` 收紧 mapping eligibility 后，第 4 章三组 `population_count` 由 247 / 994 / 472 变为 **244 / 983 / 469**，而这三个数直接出现在公开 manifest 的 `selection_groups` 里；按「导致 manifest 产物变化即递增」的字面读法，`calibration_batch_version` 当时就该升到 v0.2。实际裁决是保持 `a3_mc_batch_v0.1`——因为第一份真实批次尚未生成，没有任何已发布身份会被这次修改破坏（第 3 章已按同一理由说明 `calibration_schema_version` 升到 v0.2 而批次版本不动）。
+
+判据是**「有没有已发布的身份被破坏」**，不是「数字有没有变」。发布前改数字改的是尚未生效的基线；发布后改数字会让已产出的 decision 文件失配，两者不是同一件事。
+
 | 变化 | 必须递增 |
 | --- | --- |
 | occurrence 身份载荷、编码或 `occurrence_id` 算法变化 | `mapping_pipeline_version` + `calibration_batch_version` |
@@ -181,7 +210,7 @@ def calibration_artifact_json_bytes_v1(value: object) -> bytes:
 | JSON 缩进、键序、LF、尾随换行等文件字节规则变化 | `artifact_serialization_version` + `calibration_batch_version` |
 | bundle 摘要算法变化 | `batch_bundle_digest_version` + `calibration_batch_version` |
 | candidate 集合摘要算法变化 | `candidate_id_digest_version` + `calibration_batch_version` |
-| mapping eligibility 判据、reason 枚举或 A3 输入纳入规则变化 | `mapping_pipeline_version`；若对应批次已发布，或导致任一批次 / manifest 产物变化，同时递增 `calibration_batch_version` |
+| mapping eligibility 判据、reason 枚举或 A3 输入纳入规则变化 | `mapping_pipeline_version`；**当且仅当**所绑定的 calibration batch 已经发布、且重新生成会改变其私有批次或公开产物时，同时递增 `calibration_batch_version` |
 | A1 产物字段集合变化（如新增 `mapping_eligibility`） | A1 产物版本（`processing_version`）+ 新的 `input_sha256`；A3 侧按上一行判断 |
 | 只改错误信息文字，不改变接受/拒绝集合 | 不递增 |
 | 纯重构，算法、语义与全部产物字节均不变 | 不递增 |
@@ -586,9 +615,47 @@ SELECTION_GROUP_KEYS = [
     "semantic_group_count", "selected_count", "selected_unique_persona_count",
     "second_round_used", "candidate_id_digest",
 ]                                                                        # 9
+
+PUBLIC_MANIFEST_KEYS = [
+    "calibration_schema_version", "calibration_batch_version",
+    "github_issues",
+    "input_sha256", "layer1_rule_version", "mapping_pipeline_version",
+    "mapping_eligibility_version", "mapping_eligibility_record_schema_version",
+    "mapping_risk_schema_version",
+    "selection_algorithm_version", "candidate_id_digest_version",
+    "artifact_serialization_version", "batch_bundle_digest_version",
+    "all_mr0_count", "total_count",
+    "batch_files", "private_batch_bundle_sha256", "selection_groups",
+    "occurrence_count_distribution", "max_occurrence_count",
+    "contains_source_text", "private_payload_location",
+]                                                                        # 22
+
+OCCURRENCE_COUNT_DISTRIBUTION_KEYS = ["1", "2"]                          # 见下
+
+ANNOTATION_STATE_PREVIEW0_KEYS = [
+    "annotation_state_schema_version", "annotation_state_version",
+    "calibration_batch_version", "artifact_serialization_version",
+    "batch_bundle_digest_version", "private_batch_bundle_sha256",
+    "batch_total_candidate_count",
+    "source_decision_artifact", "source_decision_counts",
+    "source_annotation_complete",
+]                                                                        # 10
+
+SOURCE_DECISION_COUNTS_KEYS = [
+    "human_confirmed", "rejected", "unsupported", "pending",
+]                                                                        # 4
+
+SOURCE_DECISION_ARTIFACT_KEYS = [                    # preview.1 起非 null
+    "decision_schema_version", "sha256",
+    "covers_full_batch", "covered_candidate_count",
+]                                                                        # 4
 ```
 
-公开 manifest 与 preview.0 的顶层键序按第 3、5 章的 JSON 书写顺序冻结。
+**不写成「按第 3、5 章的 JSON 书写顺序冻结」。** 6.1 已经要求期望值必须是字面量、不得从被测对象动态生成；把这几层留给「照示例抄」等于让实现者人工重建合同，而消除这种隐式合同正是第 6 章存在的理由。
+
+`OCCURRENCE_COUNT_DISTRIBUTION_KEYS` 单列的原因：它的键是**数字字符串**，`sort_keys=False` 下顺序取决于插入顺序。从 `Counter` 直接迭代得到的顺序是首次出现顺序，不是数值升序——两者在当前固定输入下恰好都是 `["1", "2"]`，因此这个缺陷在本批次上不可见。冻结为**按整数值升序**插入，并对键序做字面量断言；键集合随输入的 `max_occurrence_count` 变化，断言应按实际分布生成期望列表后再逐项比较，不得跳过顺序检查。
+
+`SOURCE_DECISION_ARTIFACT_KEYS` 属于 PR4 范围（preview.0 中该字段为 `null`），但本合同适用范围含 PR4，且它的键序同样进最终字节，因此在此一并冻结。
 
 ### 6.3 冻结数组顺序
 
@@ -634,11 +701,22 @@ type(value) is int          # 不是 isinstance(value, int)
 
 顺序取自生产实现：`mapping_risk_tier()` 先 append `persona_resolution_pending`、后 append `context_dependent`。拒绝重复、逆序、未知值、非字符串成员。当前实现只检查未知集合，实测接受 `("context_dependent", "context_dependent")`。
 
-### 7.3 `mapping_candidate_id` 必须走统一 validator
+### 7.3 `mapping_candidate_id` 校验分两层，签名不同
 
-与生成器合同一致的单一 `validate_mapping_candidate_id`，不能只检查非空或 `cand:` 前缀。当前实现只要求非空，实测接受任意字符串。
+与生成器合同一致的校验，不能只检查非空或 `cand:` 前缀。当前实现只要求非空，实测接受任意字符串。
 
 **只写「与生成器一致」不够，必须冻结跨字段关系。** 否则实现者会写一个宽松正则，它仍然接受「结构看起来像 ID、但属于另一个 persona」的记录——那正是最危险的一类，因为它能一路通过摘要与覆盖检查。
+
+**但跨字段关系不能塞进同一个函数。** 摘要函数 `candidate_id_digest_v1()` 的输入是一组 ID，没有、也不应该有 `record_persona_id`；如果只冻结一个两参数的 `validate_mapping_candidate_id(cid, record_persona_id)`，实现者只能四选一：改摘要函数签名、给 validator 加可选参数、让摘要路径绕开校验、或者写两个同名不同行为的函数。四条路都会让「统一 validator」名存实亡。
+
+因此冻结**两个名字不同、职责不同**的函数：
+
+| 函数 | 输入 | 校验范围 | 调用方 |
+| --- | --- | --- | --- |
+| `parse_mapping_candidate_id(cid)` | 单个 ID | **形状**：三段结构、合法 persona ID、16 位小写 digest、无换行 | `candidate_id_digest_v1()`（见 1.3） |
+| `validate_mapping_candidate_binding(cid, record_persona_id)` | ID + 记录顶层 persona | 形状 **＋** 跨字段：ID 内嵌 persona == 记录顶层 persona | `CalibrationRecord` 校验 |
+
+绑定层内部调用形状层，不复制正则——两套正则各自演化正是本节要防的事。
 
 生成器的确定结构（`layer1_mapper.py` 的 `_slugify_persona_id()` 与 `_stable_candidate_id()`）：
 
@@ -653,8 +731,15 @@ mapping_candidate_id = f"cand:{persona_id}:{digest}"         # digest    = sha25
 PERSONA_ID_RE = re.compile(r"^persona_[\w一-鿿]*_[0-9a-f]{6}$")
 DIGEST_RE     = re.compile(r"^[0-9a-f]{16}$")
 
-def validate_mapping_candidate_id(cid: str, record_persona_id: str) -> None:
-    if not isinstance(cid, str):
+
+class ParsedCandidateId(NamedTuple):
+    persona_id: str
+    digest: str
+
+
+def parse_mapping_candidate_id(cid: str) -> ParsedCandidateId:
+    """形状层。不接触记录，因此摘要路径可以调用。"""
+    if type(cid) is not str:
         raise TypeError(...)
     parts = cid.split(":")
     if len(parts) != 3:                          # 恰好三段，不多不少
@@ -666,20 +751,27 @@ def validate_mapping_candidate_id(cid: str, record_persona_id: str) -> None:
         raise ValueError(...)
     if not DIGEST_RE.fullmatch(digest):          # 16 位小写十六进制
         raise ValueError(...)
-    if persona_id != record_persona_id:          # 跨字段：必须与记录顶层完全一致
+    return ParsedCandidateId(persona_id, digest)
+
+
+def validate_mapping_candidate_binding(cid: str, record_persona_id: str) -> None:
+    """绑定层。形状层 + 跨字段一致性，供 CalibrationRecord 校验调用。"""
+    parsed = parse_mapping_candidate_id(cid)
+    if parsed.persona_id != record_persona_id:   # 跨字段：必须与记录顶层完全一致
         raise ValueError(...)
 ```
 
-四条要点：
+五条要点：
 
 1. **恰好三段。** `persona_id` 不可能含 `:`——`safe_name` 由 `re.sub(r"[^\w一-鿿]", "_", ...)` 产生，冒号会被替换成 `_`，所以按 `:` 切分无歧义。
-2. **内嵌 `persona_id` 必须等于记录顶层 `persona_id`**，用 `fullmatch` 而不是 `search`。
+2. **内嵌 `persona_id` 必须等于记录顶层 `persona_id`**，用 `fullmatch` 而不是 `search`。这一条**只在绑定层**，形状层不做。
 3. **不得含 CR、LF、冒号或其他生成器不可能产生的字符。** 角色名先经 `re.sub(r"\s+", "", ...)` 去掉全部空白，因此 CR/LF 在合法 ID 中不可能出现；`fullmatch` 天然拒绝尾随换行。
 4. `safe_name` 允许为空（角色名全空白时 `persona__<6hex>`），故用 `*` 而非 `+`。
+5. **`record.persona_id` 与 `record.character_name` 的一致性不属于本节范围。** 绑定层锁的是「ID 内嵌 persona == 记录顶层 persona」，它挡不住「两者一致但共同错误」——即 `persona_id != _slugify_persona_id(character_name)` 的记录。该关系由 builder 在生成时保证（两个字段同源产出），PR3 的 serializer 不重复验证；**如果将来出现 builder 之外的记录构造路径，必须在那条路径上补这条校验，不得默认继承本节的保证。**
 
-**实测**（项目 uv 环境，仅记聚合计数，不输出任何 ID）：真实候选全集 1882 条、校准集 149 条**全部通过**；12 条反向构造（缺段、多段、digest 大小写与长度错误、短哈希非法、内嵌换行、形状合法但属于另一个 persona）**全部被拒**。
+**实测**（项目 uv 环境，仅记聚合计数，不输出任何 ID）：真实候选全集 1882 条、校准集 149 条**全部通过**；12 条反向构造（缺段、多段、digest 大小写与长度错误、短哈希非法、内嵌换行、形状合法但属于另一个 persona）**全部被拒**。其中最后一类只有绑定层能拒，形状层按设计放行。
 
-该 validator 同时是 `candidate_id_digest_v1` 的前置条件（见 1.3），因此 `["a","b"]` 与 `["a\nb"]` 的换行拼接碰撞不可能进入摘要函数。
+形状层是 `candidate_id_digest_v1` 的前置条件（见 1.3），因此 `["a","b"]` 与 `["a\nb"]` 的换行拼接碰撞不可能进入摘要函数——**这条保证由形状层单独提供，不依赖跨字段绑定**。
 
 ### 7.4 序列化前拒绝未排序的 occurrences
 
@@ -804,7 +896,7 @@ LEAK_SOURCE_FACT_TEXT
 LEAK_RECORD_UID
 ```
 
-生成公开产物后，直接检查最终 UTF-8 **字节**中四类哨兵均不存在。
+生成公开产物后，直接检查最终 UTF-8 **字节**中五类哨兵均不存在（candidate ID、persona ID、character name、source fact text、record UID）。
 
 **哨兵只能抓原样泄漏。** `.lower()`、截断、拆成多段、base64/hex 编码都能绕过。因此它是第二道门，不是唯一的门。
 
@@ -887,9 +979,11 @@ LEAK_RECORD_UID
 
 `#31` 不约束运行时写文件，因此不能用它关闭 `#35`。
 
-`#35` 与本合同的关系：两者都要求字节级确定性，但**版本独立、实现不共用**。A3-L1 的 `json_artifact_bytes_v1` 与本合同的 `calibration_artifact_json_bytes_v1` 是两份合同，不得为了「统一」而合并——A3-L1 产物已有冻结的发布审计记录，合并会一次性改变两条链的字节。
+`#35` 与本合同的关系：两者都要求字节级确定性，但**版本独立、实现不共用**。A1 / A3 运行时流水线 JSON 的 `characterbench_pipeline_json_bytes_v1` 与本合同的 `calibration_artifact_json_bytes_v1` 是两份合同，不得为了「统一」而合并——前者的产物已有冻结的发布审计记录，合并会一次性改变两条链的字节。两者的**结尾 LF 规则相反**：`characterbench_pipeline_json_bytes_v1` 无尾随 LF，`calibration_artifact_json_bytes_v1` 恰好一个尾随 LF。
 
-`#35` 不阻塞 PR3，但必须在 `#9` 合入 `main` 之前解决。
+**不要写成 `json_artifact_bytes_v1`。** 那个名字在 `#35` 中被显式否决过，理由正是避免与 `calibration_artifact_json_bytes_v1` 混淆；沿用它会让读者以为仓库里存在第三套序列化合同。
+
+`#35` 已于 2026-08-05 关闭（COMPLETED），`characterbench_pipeline_json_bytes_v1` 已冻结并落地，因此它对 PR3 与 `#9` 均不再构成前置条件。本节保留的意义是**责任边界本身**：将来任何"统一两套 serializer"的提议都要先回到这张表。
 
 ---
 
@@ -900,13 +994,16 @@ LEAK_RECORD_UID
 **字节确定性**
 
 - [ ] 三类产物均通过 `calibration_artifact_json_bytes_v1` 单一入口写出
-- [ ] 输出不含 `b"\r\n"`
+- [ ] 输出不含 `b"\r"`（**不是** `b"\r\n"`——合同写的是「仅 LF」，孤立 CR 同样违反。`json.dumps` 会把正文中的 `\r` 转义成 `\\r`，因此合法输出的最终字节里不可能出现裸 `0x0D`）
 - [ ] 输出不以 UTF-8 BOM 开头
 - [ ] 恰好一个尾随 LF
 - [ ] 同一 payload 重复生成字节完全一致
 - [ ] 文件 SHA 等于对 `read_bytes()` 直接计算的 SHA
 - [ ] 门禁禁止受哈希产物使用未指定 `newline` 的文本模式写入
-- [ ] 每层键序有字面量断言；改任一层键序 golden 转红（红绿双证）
+- [ ] 6.2 的 **17 组**键序常量每一组都有字面量断言；改任一层键序 golden 转红（红绿双证）
+- [ ] `occurrence_count_distribution` 的键按整数值升序，且键序被断言（不是只断言键集合）
+- [ ] annotation 状态产物顶层**不含** `covers_full_batch` / `covered_candidate_count`；两者只出现在 `source_decision_artifact` 内
+- [ ] preview.0 的 `source_decision_artifact` 为 `null`
 
 **摘要**
 
@@ -918,6 +1015,9 @@ LEAK_RECORD_UID
 - [ ] 拒绝 `record_count` 为 bool
 - [ ] `record_count != len(records)` 转红
 - [ ] 条目内键序变化不改变摘要（`sort_keys=True` 生效的证明）
+- [ ] **`sha256` 反向门禁四条**：短于 64 位拒绝；64 位大写拒绝；含非十六进制字符的 64 位串拒绝；非 `str`（int / None）拒绝。四条各自必须抛错，**不得只是产出不同摘要**
+- [ ] 条目非 `dict`（如三元素 list）时抛 `TypeError`，且错误信息指向条目类型而非索引失败
+- [ ] `path` 非 `str` 时拒绝
 
 **结构与交叉一致性**
 
@@ -933,7 +1033,10 @@ LEAK_RECORD_UID
 
 - [ ] 全部整数字段拒绝 bool（`type(v) is int`）
 - [ ] `mapping_risk_flags` 只接受四种规范序列
-- [ ] `mapping_candidate_id` 走统一 validator
+- [ ] `candidate_id_digest_v1()` 只调用 `parse_mapping_candidate_id()`，**不接收也不需要** `record_persona_id`
+- [ ] `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()`
+- [ ] 「形状合法但属于另一个 persona」的 ID：绑定层**拒绝**、形状层**放行**——两条各有测试，证明分层生效而非退化成同一个函数
+- [ ] 含换行的 ID 在形状层即被拒（证明 `["a","b"]` / `["a\nb"]` 碰撞防护不依赖绑定层）
 - [ ] 未排序 `source_occurrences` 被拒
 
 **Writer**
