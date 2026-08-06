@@ -19,22 +19,22 @@ from evaluation.characterbench.mapping.layer1_5_types import (
     validate_llm_output,
 )
 
-_SOURCE_FACT_TEXT = "在他的生活中，最为重要的人是他的妻子风惜云，也是他的挚爱，她的大哥是风写月，父亲是风行涛"
+_SOURCE_FACT_TEXT = "在他的生活中，最为重要的人是他的妻子合成乙，也是他的挚爱，她的大哥是合成丙，父亲是合成丁"
 
 
 def _design_doc_example_output() -> Layer15Output:
     """跟docs/characterbench/layer1_5_design.md第5节的例子完全一致。"""
     return Layer15Output(
         entities=(
-            EntityRef("E0", "丰兰息", "persona"),
-            EntityRef("E1", "风惜云", "other"),
-            EntityRef("E2", "风写月", "other"),
-            EntityRef("E3", "风行涛", "other"),
+            EntityRef("E0", "合成甲", "persona"),
+            EntityRef("E1", "合成乙", "other"),
+            EntityRef("E2", "合成丙", "other"),
+            EntityRef("E3", "合成丁", "other"),
         ),
         relations=(
-            RelationProposal("E0", "spouse", "E1", "current", "他的妻子风惜云"),
-            RelationProposal("E1", "sibling", "E2", "current", "她的大哥是风写月"),
-            RelationProposal("E1", "parent", "E3", "current", "父亲是风行涛"),
+            RelationProposal("E0", "spouse", "E1", "current", "他的妻子合成乙"),
+            RelationProposal("E1", "sibling", "E2", "current", "她的大哥是合成丙"),
+            RelationProposal("E1", "parent", "E3", "current", "父亲是合成丁"),
         ),
     )
 
@@ -49,13 +49,13 @@ def test_design_doc_example_passes_its_own_validator():
 
 
 def test_only_persona_owned_relations_are_kept():
-    """"父亲是风行涛"的owner是风惜云(E1)，不是persona丰兰息(E0)——
-    这条relation不应该被当成丰兰息自己的人设约束。"""
+    """"父亲是合成丁"的owner是合成乙(E1)，不是persona合成甲(E0)——
+    这条relation不应该被当成合成甲自己的人设约束。"""
     output = _design_doc_example_output()
     owned = relations_owned_by_persona(output)
     assert len(owned) == 1
     assert owned[0].relation == "spouse"
-    assert owned[0].target_entity_id == "E1"  # 只有"丰兰息的妻子是风惜云"这条真正属于persona
+    assert owned[0].target_entity_id == "E1"  # 只有"合成甲的妻子是合成乙"这条真正属于persona
 
 
 def test_fabricated_evidence_span_is_rejected():

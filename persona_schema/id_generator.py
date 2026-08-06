@@ -53,7 +53,7 @@ def generate_constraint_id(
     constraint_type  五类之一: identity_fact / relationship / value_boundary / prohibited_item / language_style
     subtype          子类型；没有子类型的传空字符串 "" 或 "_"
     payload          决定这条约束"是什么"的结构化字段，例如
-                      {"subject": "佟湘玉", "relation": "spouse", "value": "妻子是佟湘玉"}
+                      {"subject": "合成未", "relation": "spouse", "value": "妻子是合成未"}
                       —— 不要传一个调用方自己拼好的字符串，交给这个函数统一canonical化，
                       否则同一个逻辑约束会因为不同人拼字符串的习惯不同得到不同ID。
     """

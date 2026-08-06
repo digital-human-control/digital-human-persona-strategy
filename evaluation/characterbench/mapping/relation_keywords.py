@@ -141,7 +141,7 @@ def _entity_ok(entity: str) -> bool:
 
 
 def _strip_leading_self_reference(raw: str, self_refs: set[str]) -> str:
-    """"他与宋亚轩、马嘉祺是队友""你和王静是闺蜜"这类，先把开头的"自指+连词"
+    """"他与合成戌、合成亥是队友""你和合成午是闺蜜"这类，先把开头的"自指+连词"
     整体去掉，剩下的部分再决定要不要按顿号继续拆——不能对整串直接按连词无脑
     切，"和珅"里的"和"不是连词，但"他与"里的"与"是。"""
     for ref in sorted(self_refs, key=len, reverse=True):
@@ -283,7 +283,7 @@ def match_relation(
 
 def starts_with_relation_keyword(text: str) -> bool:
     """检测text（连接词已剥离后）是不是紧邻以"关键词+是/叫/名叫"开头——
-    "父亲是风行涛"这种省略主语、承接前文的裸关系陈述。跟match_relation()
+    "父亲是合成丁"这种省略主语、承接前文的裸关系陈述。跟match_relation()
     不同：这里只关心关键词是不是恰好在最前面，不做书名号/别称语境过滤，
     调用方(map_record_facts的风险传播逻辑)自己决定要不要采信，这个函数
     只负责"看起来像不像一个省略主语的关系陈述"。

@@ -302,7 +302,7 @@ def test_canonical_payload_covers_all_eleven_fields():
 def test_sort_key_distinguishes_occurrences_differing_only_in_source_fact_text():
     """这是原三元组键的碰撞场景：record_uid / segment_index / raw_fact_text
     全部相同，只有拆分前的原文不同。"""
-    a = _occ(source_fact_text="妈妈是李红,名叫小葵", segment_index=0,
+    a = _occ(source_fact_text="妈妈是李红,名叫合成寅", segment_index=0,
              raw_fact_text="妈妈是李红")
     b = _occ(source_fact_text="妈妈是李红,爸爸是王强", segment_index=0,
              raw_fact_text="妈妈是李红")

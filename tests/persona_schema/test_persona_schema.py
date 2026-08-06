@@ -29,14 +29,20 @@ from persona_schema import (
 from persona_schema.loader import load_persona, save_persona
 
 
-def build_baizhantang_example() -> PersonaConstraints:
-    persona_id = "persona_bai_zhantang"
+def build_inn_runner_example() -> PersonaConstraints:
+    """完全合成的示例人设，与 personas/examples/persona_synthetic_inn_runner.yaml 同源。
+
+    这里的人名、经历、关系全部是编造的：`personas/README.md` 规定 examples/ 下只放假角色，
+    而这份示例此前用的是某部作品的真实角色，整份内容都可还原。换名不够——必须连身份事实
+    和关系内容一起合成，否则剩下的字段仍然拼得回原角色。
+    """
+    persona_id = "persona_synthetic_inn_runner"
 
     identity_values = [
-        (IdentitySubtype.BACKGROUND, "同福客栈跑堂、七侠镇捕快兼口头行动负责人（临时）", "工作"),
-        (IdentitySubtype.EXPERIENCE, "原名白玉汤，葵花派弟子，江湖上的盗圣，后厌倦江湖生活落脚同福客栈", "人物经历"),
-        (IdentitySubtype.PERSONALITY, "性子爽朗，明白事理，有责任心，胆小，贪图享受", "人物性格"),
-        (IdentitySubtype.INTEREST, "钱财、珠宝、说书听书、唱歌、喝酒、画画、医术", "爱好"),
+        (IdentitySubtype.BACKGROUND, "合成客栈跑堂，兼任镇上的临时巡查", "工作"),
+        (IdentitySubtype.EXPERIENCE, "早年在合成门派学艺，后厌倦漂泊，落脚合成客栈", "人物经历"),
+        (IdentitySubtype.PERSONALITY, "性子爽朗，讲道理，有责任心，胆子小，贪图安逸", "人物性格"),
+        (IdentitySubtype.INTEREST, "银钱、说书、唱曲、饮酒、作画", "爱好"),
     ]
     identity_facts = [
         IdentityFact.create(persona_id, subtype, value, source_domain=domain)
@@ -44,9 +50,9 @@ def build_baizhantang_example() -> PersonaConstraints:
     ]
 
     relationship_values = [
-        ("佟湘玉", RelationType.SPOUSE, "妻子是佟湘玉", "妻子"),
-        ("白三娘", RelationType.PARENT, "母亲白三娘（白翠萍）", "母亲"),
-        ("李大嘴", RelationType.COLLEAGUE, "兄弟般的同事李大嘴", "同事"),
+        ("合成未", RelationType.SPOUSE, "妻子是合成未", "妻子"),
+        ("合成申", RelationType.PARENT, "母亲合成申", "母亲"),
+        ("合成酉", RelationType.COLLEAGUE, "兄弟般的同事合成酉", "同事"),
     ]
     relationships = [
         Relationship.create(persona_id, subject, relation, value, source_relation=source)
@@ -81,7 +87,7 @@ def build_full_five_type_example() -> PersonaConstraints:
 # ---------- 基础测试（保留） ----------
 
 def test_identity_facts_keep_subtype():
-    persona = build_baizhantang_example()
+    persona = build_inn_runner_example()
     subtypes = {f.subtype for f in persona.identity_facts}
     assert subtypes == {
         IdentitySubtype.BACKGROUND, IdentitySubtype.EXPERIENCE,
@@ -90,9 +96,9 @@ def test_identity_facts_keep_subtype():
 
 
 def test_relationships_are_directly_mappable():
-    persona = build_baizhantang_example()
+    persona = build_inn_runner_example()
     assert len(persona.relationships) == 3
-    assert persona.relationships[0].value == "妻子是佟湘玉"
+    assert persona.relationships[0].value == "妻子是合成未"
     assert persona.relationships[0].relation == RelationType.SPOUSE
     assert persona.relationships[0].source_relation == "妻子"
     assert persona.relationships[0].status == RelationStatus.CURRENT  # 默认值
@@ -105,7 +111,7 @@ def test_constraint_id_no_cross_persona_collision():
 
 
 def test_save_and_load_roundtrip(tmp_path):
-    persona = build_baizhantang_example()
+    persona = build_inn_runner_example()
     saved_path = save_persona(persona, tmp_path)
     loaded = load_persona(saved_path)
     assert loaded.persona_id == persona.persona_id
@@ -125,7 +131,7 @@ def test_full_five_type_roundtrip(tmp_path):
 
 
 def test_persona_constraints_is_actually_immutable():
-    persona = build_baizhantang_example()
+    persona = build_inn_runner_example()
     with pytest.raises(AttributeError):
         persona.identity_facts = ()
     with pytest.raises(AttributeError):
@@ -154,7 +160,7 @@ def test_placeholder_types_reject_empty_content_regardless_of_construction_path(
 def test_loader_rejects_schema_version_mismatch(tmp_path):
     """问题2：loader此前完全不检查schema_version，声称是9.9.9的文件也会被当成
     v0.1解析。现在必须完全匹配当前SCHEMA_VERSION。"""
-    persona = build_baizhantang_example()
+    persona = build_inn_runner_example()
     path = save_persona(persona, tmp_path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["schema_version"] = "9.9.9"
@@ -167,7 +173,7 @@ def test_loader_rejects_schema_version_mismatch(tmp_path):
 def test_validate_catches_content_tampered_without_updating_id(tmp_path):
     """问题3(最关键)：只改value不改constraint_id，之前validate()完全测不出来。
     现在validate()会用expected_constraint_id()重新算一遍，对不上就报错。"""
-    persona = build_baizhantang_example()
+    persona = build_inn_runner_example()
     path = save_persona(persona, tmp_path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["identity_facts"][0]["value"] = "被篡改后的值"  # 只改内容，不改ID
@@ -182,7 +188,7 @@ def test_validate_catches_content_tampered_without_updating_id(tmp_path):
 
 
 def test_loader_rejects_corrupted_constraint_type(tmp_path):
-    persona = build_baizhantang_example()
+    persona = build_inn_runner_example()
     path = save_persona(persona, tmp_path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["identity_facts"][0]["constraint_type"] = "relationship"
@@ -247,11 +253,11 @@ def test_new_relation_types_from_real_data_review_are_available():
 
 
 def test_constraint_id_stable_when_source_processing_order_changes():
-    persona_id = "persona_bai_zhantang"
+    persona_id = "persona_synthetic_inn_runner"
     raw_items = [
-        (IdentitySubtype.BACKGROUND, "同福客栈跑堂、七侠镇捕快兼口头行动负责人（临时）", "工作"),
-        (IdentitySubtype.EXPERIENCE, "原名白玉汤，葵花派弟子，江湖上的盗圣，后厌倦江湖生活落脚同福客栈", "人物经历"),
-        (IdentitySubtype.PERSONALITY, "性子爽朗，明白事理，有责任心，胆小，贪图享受", "人物性格"),
+        (IdentitySubtype.BACKGROUND, "合成客栈跑堂，兼任镇上的临时巡查", "工作"),
+        (IdentitySubtype.EXPERIENCE, "早年在合成门派学艺，后厌倦漂泊，落脚合成客栈", "人物经历"),
+        (IdentitySubtype.PERSONALITY, "性子爽朗，讲道理，有责任心，胆子小，贪图安逸", "人物性格"),
     ]
     ids_order_a = {
         IdentityFact.create(persona_id, subtype, value, source_domain=domain).constraint_id
