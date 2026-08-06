@@ -39,7 +39,14 @@ from .models import (
     ValueBoundaryStrength,
 )
 from .id_generator import generate_constraint_id
-from .loader import PersonaSchemaValidationError, load_persona, save_persona
+from .loader import (
+    PERSONA_YAML_BYTES_VERSION,
+    PersonaSchemaValidationError,
+    PersonaSerializationError,
+    load_persona,
+    save_persona,
+    serialize_persona_yaml_v1,
+)
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -58,4 +65,7 @@ __all__ = [
     "load_persona",
     "save_persona",
     "PersonaSchemaValidationError",
+    "PersonaSerializationError",
+    "PERSONA_YAML_BYTES_VERSION",
+    "serialize_persona_yaml_v1",
 ]

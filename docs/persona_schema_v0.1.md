@@ -224,6 +224,50 @@ A5 不得：
 - 用 annotation score 决定约束是否进入 P；
 - 把 A3-L1 自动候选当作正式 P。
 
+## 11bis. 落盘字节合同 `persona_yaml_bytes_v1`（`#41`）
+
+**与 `schema_version` 是两个正交的轴。** schema 版本描述字段含义；字节合同版本描述
+同一份内容如何落成确定的字节。字段没变而字节规则变了，该升的是后者。
+
+| 项 | 规则 |
+| --- | --- |
+| 编码 | UTF-8，**无 BOM** |
+| 行尾 | **只有 LF**，任何位置不得出现 CR |
+| 文件结尾 | **恰好一个 LF** |
+| 字段顺序 | `PersonaConstraints.to_dict()` 的顺序（`sort_keys=False`） |
+| 非 ASCII | `allow_unicode=True`，中文落字面量，不转 `\uXXXX` |
+| PyYAML | 由 `constraints/serialization-py313.txt` 钉死 `6.0.3` |
+| canonical writer | `persona_schema.loader.save_persona()` — **二进制写** |
+
+### 为什么必须二进制写
+
+旧实现用 `path.open("w", encoding="utf-8")`。实测：同一个 persona 在 Windows 上落盘
+**2008 字节**，LF 基准是 **1959 字节**，差值 **49** 恰好等于文件里的 LF 总数——文本模式
+把每个 `\n` 翻成 `\r\n`。内容一模一样，两个平台 SHA-256 完全不同。身份必须以字节为准。
+
+### 尾随换行：仓库里三份字节合同规则不一致，这是刻意的
+
+```
+characterbench_pipeline_json_bytes_v1   无尾随 LF
+calibration_artifact_json_bytes_v1      恰好一个尾随 LF
+persona_yaml_bytes_v1                   恰好一个尾随 LF
+```
+
+第一条那个「不加尾随 LF」是由既有身份锚 `input_sha256` 倒推出来的，persona YAML 没有
+对应锚点，不能照抄。选「恰好一个尾随 LF」的理由是实测：`yaml.dump()` 本来就以单个 LF
+结尾，冻结现状**不改变仓库内既有示例的 SHA-256**，比创造一次无谓的字节迁移好。
+
+### 违规只抛不改
+
+实测 PyYAML 6.0.3 从不吐裸 CR（值里的 `\r` 被转义成双引号标量里的两个字符，round-trip
+相等）。因此出现裸 CR 只可能意味着 emitter 行为变了或 writer 被改坏——两种都必须让人
+看见。静默替换还会在「值本身含 CR」时损坏数据。
+
+### PyYAML 版本与 golden bytes 绑定
+
+`constraints/serialization-py313.txt` 头部已写明：**改动 PyYAML 版本号必须同时重新生成
+`tests/persona_schema/fixtures/persona_full_example_golden.yaml` 并核对差异，不得单独升级。**
+
 ## 12. v0.1 冻结边界
 
 v0.1 不继续承载以下扩展：
