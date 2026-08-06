@@ -119,8 +119,13 @@ def test_multi_entity_relation_is_split_not_truncated():
 
 def test_self_reference_still_filtered_when_splitting():
     """"你和王静是闺蜜"里"你"是角色自指，不能被当成第二个实体拆出来——
-    这里应该还是只剩"王静"一个，不是["你","王静"]两个。"""
-    candidates = _classify_segment("p1", "何宇晴", "uid1", "身份背景", "你和王静是闺蜜")
+    这里应该还是只剩"王静"一个，不是["你","王静"]两个。
+
+    角色名用合成占位符：本例被过滤的自指是代词"你"，角色名不出现在 segment 里，
+    不参与断言。不要换回"看起来真实"的名字。"""
+    candidates = _classify_segment(
+        "p1", "SYNTHETIC_SELF_REF_PERSONA", "uid1", "身份背景", "你和王静是闺蜜"
+    )
     subjects = {c.subject for c in candidates}
     assert subjects == {"王静"}
 
