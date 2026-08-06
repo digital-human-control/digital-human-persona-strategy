@@ -640,20 +640,20 @@ value_boundary   topic + preferred_position
 "annotation": {
   "decision": "human_confirmed",
   "matches_rule_output": false,
-  "owner": {"role": "persona", "entity_name": "风惜云"},
+  "owner": {"role": "persona", "entity_name": "合成乙"},
   "corrected_constraint": {
     "constraint_type": "relationship",
     "subtype": null,
     "relation": "sibling",
     "status": "current",
-    "subject": "风写月",
+    "subject": "合成丙",
     "value": null,
     "topic": null,
     "preferred_position": null
   },
   "evidence": {
     "occurrence_id": "occ:9f2c1a…（64 位 sha256）",
-    "evidence_span": "大哥是风写月"
+    "evidence_span": "大哥是合成丙"
   },
   "reviewer": "jiale",
   "review_timestamp": "2026-08-01T10:30:00+08:00",
@@ -667,11 +667,11 @@ value_boundary   topic + preferred_position
 "annotation": {
   "decision": "rejected",
   "matches_rule_output": null,
-  "owner": {"role": "other", "entity_name": "风行涛"},
+  "owner": {"role": "other", "entity_name": "合成丁"},
   "corrected_constraint": null,
   "evidence": {
     "occurrence_id": "occ:4b7e03…（64 位 sha256）",
-    "evidence_span": "父亲是风行涛"
+    "evidence_span": "父亲是合成丁"
   },
   "reviewer": "jiale",
   "review_timestamp": "2026-08-01T10:31:00+08:00",

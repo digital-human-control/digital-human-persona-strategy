@@ -143,7 +143,7 @@ def validate_llm_output(source_fact_text: str, output: Layer15Output) -> list[st
 
 def relations_owned_by_persona(output: Layer15Output) -> tuple[RelationProposal, ...]:
     """只取owner_entity_id指向role='persona'那个entity的relation——
-    "父亲是风行涛"如果owner其实是风惜云（role='other'），这里会被过滤掉，
+    "父亲是合成丁"如果owner其实是合成乙（role='other'），这里会被过滤掉，
     不会被误当成persona自己的约束。调用前应该先跑validate_llm_output()
     确认输出本身没问题。
 

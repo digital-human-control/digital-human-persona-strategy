@@ -108,29 +108,29 @@ mapping_risk_tier = MR0
 
 ```json
 {
-  "persona_id": "persona_丰兰息_xxxxxx",
-  "persona_name": "丰兰息",
-  "source_fact_text": "在他的生活中，最为重要的人是他的妻子风惜云，也是他的挚爱，她的大哥是风写月，父亲是风行涛",
+  "persona_id": "persona_合成甲_xxxxxx",
+  "persona_name": "合成甲",
+  "source_fact_text": "在他的生活中，最为重要的人是他的妻子合成乙，也是他的挚爱，她的大哥是合成丙，父亲是合成丁",
   "mapping_risk_tier": "MR0",
   "mapping_risk_flags": ["context_dependent"],
   "rule_candidates": [
     {
       "mapping_candidate_id": "cand:...",
       "relation": "spouse",
-      "subject": "风惜云",
+      "subject": "合成乙",
       "mapping_status": "auto_mapped"
     },
     {
       "mapping_candidate_id": "cand:...",
       "relation": "sibling",
-      "subject": "风写月",
+      "subject": "合成丙",
       "mapping_status": "needs_review",
       "context_dependent": true
     },
     {
       "mapping_candidate_id": "cand:...",
       "relation": "parent",
-      "subject": "风行涛",
+      "subject": "合成丁",
       "mapping_status": "needs_review",
       "context_dependent": true
     }
@@ -149,10 +149,10 @@ mapping_risk_tier = MR0
 ```json
 {
   "entities": [
-    {"entity_id": "E0", "name": "丰兰息", "role": "persona"},
-    {"entity_id": "E1", "name": "风惜云", "role": "other"},
-    {"entity_id": "E2", "name": "风写月", "role": "other"},
-    {"entity_id": "E3", "name": "风行涛", "role": "other"}
+    {"entity_id": "E0", "name": "合成甲", "role": "persona"},
+    {"entity_id": "E1", "name": "合成乙", "role": "other"},
+    {"entity_id": "E2", "name": "合成丙", "role": "other"},
+    {"entity_id": "E3", "name": "合成丁", "role": "other"}
   ],
   "relations": [
     {
@@ -160,21 +160,21 @@ mapping_risk_tier = MR0
       "relation": "spouse",
       "target_entity_id": "E1",
       "status": "current",
-      "evidence_span": "他的妻子风惜云"
+      "evidence_span": "他的妻子合成乙"
     },
     {
       "owner_entity_id": "E1",
       "relation": "sibling",
       "target_entity_id": "E2",
       "status": "current",
-      "evidence_span": "她的大哥是风写月"
+      "evidence_span": "她的大哥是合成丙"
     },
     {
       "owner_entity_id": "E1",
       "relation": "parent",
       "target_entity_id": "E3",
       "status": "current",
-      "evidence_span": "父亲是风行涛"
+      "evidence_span": "父亲是合成丁"
     }
   ],
   "unresolved_references": [],

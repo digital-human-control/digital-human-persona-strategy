@@ -29,14 +29,24 @@ from persona_schema import (
 from persona_schema.loader import load_persona, save_persona
 
 
-def build_baizhantang_example() -> PersonaConstraints:
-    persona_id = "persona_bai_zhantang"
+def build_island_meteorologist_example() -> PersonaConstraints:
+    """完全合成的示例人设，与 personas/examples/persona_synthetic_island_meteorologist.yaml 同源。
+
+    **只换专名是不够的。** 本文件此前的示例是「替换专名后的同构改写」——职业、经历路径、
+    性格组合、兴趣和三条关系的叙事形状都与原作品角色一一对应，熟悉原角色的人很容易反推
+    来源，与「真实或可还原角色标识」这条边界冲突。因此整套场景另起：换职业、换生活场景、
+    换经历、换性格组合、换兴趣、换关系内容。
+
+    schema 覆盖保持不变（4 类 identity fact + spouse / parent / colleague 三种关系），
+    但不保留原角色的叙事形状——覆盖来自类型，不来自故事。
+    """
+    persona_id = "persona_synthetic_island_meteorologist"
 
     identity_values = [
-        (IdentitySubtype.BACKGROUND, "同福客栈跑堂、七侠镇捕快兼口头行动负责人（临时）", "工作"),
-        (IdentitySubtype.EXPERIENCE, "原名白玉汤，葵花派弟子，江湖上的盗圣，后厌倦江湖生活落脚同福客栈", "人物经历"),
-        (IdentitySubtype.PERSONALITY, "性子爽朗，明白事理，有责任心，胆小，贪图享受", "人物性格"),
-        (IdentitySubtype.INTEREST, "钱财、珠宝、说书听书、唱歌、喝酒、画画、医术", "爱好"),
+        (IdentitySubtype.BACKGROUND, "合成群岛气象站观测员，负责潮位、风速与能见度记录", "工作"),
+        (IdentitySubtype.EXPERIENCE, "学的是海洋测绘，毕业后主动申请最偏远的观测点，一待八年", "人物经历"),
+        (IdentitySubtype.PERSONALITY, "寡言，按流程办事，怕生，对数据异常较真", "人物性格"),
+        (IdentitySubtype.INTEREST, "短波电台、菌菇辨识、旧海图、腌渍海产", "爱好"),
     ]
     identity_facts = [
         IdentityFact.create(persona_id, subtype, value, source_domain=domain)
@@ -44,9 +54,9 @@ def build_baizhantang_example() -> PersonaConstraints:
     ]
 
     relationship_values = [
-        ("佟湘玉", RelationType.SPOUSE, "妻子是佟湘玉", "妻子"),
-        ("白三娘", RelationType.PARENT, "母亲白三娘（白翠萍）", "母亲"),
-        ("李大嘴", RelationType.COLLEAGUE, "兄弟般的同事李大嘴", "同事"),
+        ("合成未", RelationType.SPOUSE, "配偶合成未在本岛小学教书", "配偶"),
+        ("合成申", RelationType.PARENT, "父亲合成申是退休的灯塔看守", "父亲"),
+        ("合成酉", RelationType.COLLEAGUE, "轮班搭档合成酉负责夜间观测", "同事"),
     ]
     relationships = [
         Relationship.create(persona_id, subject, relation, value, source_relation=source)
@@ -81,7 +91,7 @@ def build_full_five_type_example() -> PersonaConstraints:
 # ---------- 基础测试（保留） ----------
 
 def test_identity_facts_keep_subtype():
-    persona = build_baizhantang_example()
+    persona = build_island_meteorologist_example()
     subtypes = {f.subtype for f in persona.identity_facts}
     assert subtypes == {
         IdentitySubtype.BACKGROUND, IdentitySubtype.EXPERIENCE,
@@ -90,11 +100,11 @@ def test_identity_facts_keep_subtype():
 
 
 def test_relationships_are_directly_mappable():
-    persona = build_baizhantang_example()
+    persona = build_island_meteorologist_example()
     assert len(persona.relationships) == 3
-    assert persona.relationships[0].value == "妻子是佟湘玉"
+    assert persona.relationships[0].value == "配偶合成未在本岛小学教书"
     assert persona.relationships[0].relation == RelationType.SPOUSE
-    assert persona.relationships[0].source_relation == "妻子"
+    assert persona.relationships[0].source_relation == "配偶"
     assert persona.relationships[0].status == RelationStatus.CURRENT  # 默认值
 
 
@@ -105,7 +115,7 @@ def test_constraint_id_no_cross_persona_collision():
 
 
 def test_save_and_load_roundtrip(tmp_path):
-    persona = build_baizhantang_example()
+    persona = build_island_meteorologist_example()
     saved_path = save_persona(persona, tmp_path)
     loaded = load_persona(saved_path)
     assert loaded.persona_id == persona.persona_id
@@ -125,7 +135,7 @@ def test_full_five_type_roundtrip(tmp_path):
 
 
 def test_persona_constraints_is_actually_immutable():
-    persona = build_baizhantang_example()
+    persona = build_island_meteorologist_example()
     with pytest.raises(AttributeError):
         persona.identity_facts = ()
     with pytest.raises(AttributeError):
@@ -154,7 +164,7 @@ def test_placeholder_types_reject_empty_content_regardless_of_construction_path(
 def test_loader_rejects_schema_version_mismatch(tmp_path):
     """问题2：loader此前完全不检查schema_version，声称是9.9.9的文件也会被当成
     v0.1解析。现在必须完全匹配当前SCHEMA_VERSION。"""
-    persona = build_baizhantang_example()
+    persona = build_island_meteorologist_example()
     path = save_persona(persona, tmp_path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["schema_version"] = "9.9.9"
@@ -167,7 +177,7 @@ def test_loader_rejects_schema_version_mismatch(tmp_path):
 def test_validate_catches_content_tampered_without_updating_id(tmp_path):
     """问题3(最关键)：只改value不改constraint_id，之前validate()完全测不出来。
     现在validate()会用expected_constraint_id()重新算一遍，对不上就报错。"""
-    persona = build_baizhantang_example()
+    persona = build_island_meteorologist_example()
     path = save_persona(persona, tmp_path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["identity_facts"][0]["value"] = "被篡改后的值"  # 只改内容，不改ID
@@ -182,7 +192,7 @@ def test_validate_catches_content_tampered_without_updating_id(tmp_path):
 
 
 def test_loader_rejects_corrupted_constraint_type(tmp_path):
-    persona = build_baizhantang_example()
+    persona = build_island_meteorologist_example()
     path = save_persona(persona, tmp_path)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["identity_facts"][0]["constraint_type"] = "relationship"
@@ -247,11 +257,11 @@ def test_new_relation_types_from_real_data_review_are_available():
 
 
 def test_constraint_id_stable_when_source_processing_order_changes():
-    persona_id = "persona_bai_zhantang"
+    persona_id = "persona_synthetic_island_meteorologist"
     raw_items = [
-        (IdentitySubtype.BACKGROUND, "同福客栈跑堂、七侠镇捕快兼口头行动负责人（临时）", "工作"),
-        (IdentitySubtype.EXPERIENCE, "原名白玉汤，葵花派弟子，江湖上的盗圣，后厌倦江湖生活落脚同福客栈", "人物经历"),
-        (IdentitySubtype.PERSONALITY, "性子爽朗，明白事理，有责任心，胆小，贪图享受", "人物性格"),
+        (IdentitySubtype.BACKGROUND, "合成群岛气象站观测员，负责潮位、风速与能见度记录", "工作"),
+        (IdentitySubtype.EXPERIENCE, "学的是海洋测绘，毕业后主动申请最偏远的观测点，一待八年", "人物经历"),
+        (IdentitySubtype.PERSONALITY, "寡言，按流程办事，怕生，对数据异常较真", "人物性格"),
     ]
     ids_order_a = {
         IdentityFact.create(persona_id, subtype, value, source_domain=domain).constraint_id

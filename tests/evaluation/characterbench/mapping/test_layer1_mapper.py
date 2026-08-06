@@ -57,10 +57,10 @@ def test_domain_does_not_override_content_based_classification():
 
 
 def test_legitimate_relationship_still_auto_mapped():
-    c = _classify_segment("p1", "测试角色", "uid1", "社会关系", "妈妈是野原美伢")[0]
+    c = _classify_segment("p1", "测试角色", "uid1", "社会关系", "妈妈是合成子")[0]
     assert c.constraint_type_candidate == "relationship"
     assert c.relation == RelationType.PARENT.value
-    assert c.subject == "野原美伢"
+    assert c.subject == "合成子"
     assert c.mapping_status == "auto_mapped"
 
 
@@ -70,15 +70,15 @@ def test_possessive_marker_confirms_ambiguous_keyword():
     assert c.subject == "张总"
 
 
-# ---------- v4.2：五个真实误判例子 ----------
+# ---------- v4.2：五种误判形状的合成化回归示例 ----------
 
 def test_self_identity_child_word_not_auto_mapped_as_relationship():
-    c = _classify_segment("p1", "测试", "uid1", "身份背景", "你是一个电子女儿,外表可爱乖巧")[0]
+    c = _classify_segment("p1", "测试", "uid1", "身份背景", "你是一个合成型陪伴体,外表可爱乖巧")[0]
     assert c.mapping_status != "auto_mapped"
 
 
 def test_alias_list_keyword_not_treated_as_relationship():
-    text = "虞书欣,又被称呼为宝贝、欣欣、姐姐或小虞,是一位出生于上海的女演员和歌手"
+    text = "合成卯,又被称呼为小卯、卯卯或阿卯,是合成城的一名合成职业者"
     matched = match_relation(text)
     assert matched is None or matched[3] == []
     c = _classify_segment("p1", "测试", "uid1", "身份背景", text)[0]
@@ -86,7 +86,7 @@ def test_alias_list_keyword_not_treated_as_relationship():
 
 
 def test_keyword_inside_title_brackets_not_treated_as_relationship():
-    text = "是由张子枫饰演的2021年电影《我的姐姐》中的女主角"
+    text = "是由合成巳出演的合成剧目《合成作品名》中的主角"
     matched = match_relation(text)
     assert matched is None or matched[3] == []
     c = _classify_segment("p1", "测试", "uid1", "身份背景", text)[0]
@@ -94,7 +94,7 @@ def test_keyword_inside_title_brackets_not_treated_as_relationship():
 
 
 def test_alias_list_spouse_keyword_not_auto_mapped():
-    text = "方一诺也被称为一诺、方老师、老婆或丫头"
+    text = "合成申也被称为小申、申老师、老婆或丫头"
     c = _classify_segment("p1", "测试", "uid1", "身份背景", text)[0]
     assert c.mapping_status != "auto_mapped"
 
@@ -109,41 +109,41 @@ def test_unrelated_clause_not_pulled_in_as_subject():
 # ---------- v4.3：并列实体拆分 ----------
 
 def test_multi_entity_relation_is_split_not_truncated():
-    """"父母是仙乐国主和仙乐王后"之前只保留最后一个实体、静默丢掉第一个。
+    """"父母是合成戌国主和合成戌王后"之前只保留最后一个实体、静默丢掉第一个。
     现在应该拆成两条候选，两个实体都在，谁都不丢。"""
-    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是仙乐国主和仙乐王后")
+    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是合成戌国主和合成戌王后")
     subjects = {c.subject for c in candidates}
-    assert subjects == {"仙乐国主", "仙乐王后"}
+    assert subjects == {"合成戌国主", "合成戌王后"}
     assert all(c.relation == RelationType.PARENT.value for c in candidates)
 
 
 def test_self_reference_still_filtered_when_splitting():
-    """"你和王静是闺蜜"里"你"是角色自指，不能被当成第二个实体拆出来——
-    这里应该还是只剩"王静"一个，不是["你","王静"]两个。
+    """"你和合成午是闺蜜"里"你"是角色自指，不能被当成第二个实体拆出来——
+    这里应该还是只剩"合成午"一个，不是["你","合成午"]两个。
 
     角色名用合成占位符：本例被过滤的自指是代词"你"，角色名不出现在 segment 里，
     不参与断言。不要换回"看起来真实"的名字。"""
     candidates = _classify_segment(
-        "p1", "SYNTHETIC_SELF_REF_PERSONA", "uid1", "身份背景", "你和王静是闺蜜"
+        "p1", "SYNTHETIC_SELF_REF_PERSONA", "uid1", "身份背景", "你和合成午是闺蜜"
     )
     subjects = {c.subject for c in candidates}
-    assert subjects == {"王静"}
+    assert subjects == {"合成午"}
 
 
 def test_character_own_name_filtered_as_self_reference():
-    """"虞书欣与赵小棠是朋友"——如果角色本人就叫虞书欣，这个名字出现在
+    """"合成卯与合成辰是朋友"——如果角色本人就叫合成卯，这个名字出现在
     "与"前面时应该按自指处理，不是当成第二个朋友。"""
-    candidates = _classify_segment("p1", "虞书欣", "uid1", "身份背景", "虞书欣与赵小棠是朋友")
+    candidates = _classify_segment("p1", "合成卯", "uid1", "身份背景", "合成卯与合成辰是朋友")
     subjects = {c.subject for c in candidates}
-    assert subjects == {"赵小棠"}
+    assert subjects == {"合成辰"}
 
 
 # ---------- v4.3：former标记位置绑定 ----------
 
 def test_unrelated_former_marker_does_not_change_relation_status():
-    """"他曾经在北京工作,妻子是小红"——"曾经"修饰的是"在北京工作"，跟"妻子"
+    """"他曾经在合成城工作,妻子是合成酉"——"曾经"修饰的是"在北京工作"，跟"妻子"
     这段关系没关系，不该被判成former。"""
-    c = _classify_segment("p1", "测试", "uid1", "社会关系", "他曾经在北京工作,妻子是小红")[0]
+    c = _classify_segment("p1", "测试", "uid1", "社会关系", "他曾经在合成城工作,妻子是合成酉")[0]
     assert c.status == "current"
 
 
@@ -214,12 +214,12 @@ def test_ji_character_inside_person_name_is_not_split():
 
 
 def test_two_real_entities_joined_by_connector_are_kept_but_not_auto_mapped():
-    """"父母是仙乐国主和仙乐王后"——两侧都是真实实体，两个都要保留（不能只留
+    """"父母是合成戌国主和合成戌王后"——两侧都是真实实体，两个都要保留（不能只留
     最后一个），但也不能直接给auto_mapped置信度，因为没办法确定这一定是
     "两个实体"而不是巧合。"""
-    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是仙乐国主和仙乐王后")
+    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是合成戌国主和合成戌王后")
     subjects = {c.subject for c in candidates}
-    assert subjects == {"仙乐国主", "仙乐王后"}
+    assert subjects == {"合成戌国主", "合成戌王后"}
     assert all(c.mapping_status != "auto_mapped" for c in candidates)
 
 
@@ -296,27 +296,27 @@ def test_value_boundary_topic_participates_in_candidate_id():
 # ---------- 拆分后非首段以代词开头，代词可能指代前一分句的其他实体 ----------
 
 def test_pronoun_in_nonfirst_segment_requires_review():
-    """"他有一个妹妹夏紫薇,她的丈夫是福尔康"——"她"指代的是前一分句的
-    "夏紫薇"，不是persona"五阿哥"本人。第二段单独看关键词和实体抽取都
-    没问题(丈夫->spouse, 福尔康)，但不能因此就auto_mapped成
-    "五阿哥的配偶是福尔康"这种错误结论。"""
-    record = _fake_record("社会关系", ["他有一个妹妹夏紫薇,她的丈夫是福尔康"], character_name="五阿哥")
+    """"他有一个妹妹合成己,她的丈夫是合成庚"——"她"指代的是前一分句的
+    "合成己"，不是persona"合成戊"本人。第二段单独看关键词和实体抽取都
+    没问题(丈夫->spouse, 合成庚)，但不能因此就auto_mapped成
+    "合成戊的配偶是合成庚"这种错误结论。"""
+    record = _fake_record("社会关系", ["他有一个妹妹合成己,她的丈夫是合成庚"], character_name="合成戊")
     candidates = map_record_facts(record)
-    target = next(c for c in candidates if c.subject == "福尔康")
+    target = next(c for c in candidates if c.subject == "合成庚")
     assert target.mapping_status == "needs_review"
     assert target.mapping_confidence < 0.8
     assert target.context_dependent is True
     assert target.segment_index == 1
-    assert target.source_fact_text == "他有一个妹妹夏紫薇,她的丈夫是福尔康"
+    assert target.source_fact_text == "他有一个妹妹合成己,她的丈夫是合成庚"
 
 
 def test_standalone_pronoun_relation_can_still_auto_map():
-    """不能把所有"他的/她的"关系一刀切降级——"她的母亲是杨美妍"本身就是
+    """不能把所有"他的/她的"关系一刀切降级——"她的母亲是合成壬"本身就是
     独立的一条fact，没有经过拆分（segment_index=0），"她"在这种没有前一
     分句可指代的情况下，最合理的理解就是persona本人，应该正常auto_mapped。"""
-    record = _fake_record("社会关系", ["她的母亲是杨美妍"], character_name="千颂伊")
+    record = _fake_record("社会关系", ["她的母亲是合成壬"], character_name="合成辛")
     candidates = map_record_facts(record)
-    target = next(c for c in candidates if c.subject == "杨美妍")
+    target = next(c for c in candidates if c.subject == "合成壬")
     assert target.mapping_status == "auto_mapped"
     assert target.context_dependent is False
 
@@ -325,13 +325,13 @@ def test_standalone_pronoun_relation_can_still_auto_map():
 
 @pytest.mark.parametrize("connector", ["且", "并且", "而", "然后"])
 def test_connector_plus_pronoun_in_nonfirst_segment_requires_review(connector):
-    """"且她的丈夫是福尔康"这类，代词前面挂了个连接词，之前的裸代词检测
+    """"且她的丈夫是合成庚"这类，代词前面挂了个连接词，之前的裸代词检测
     （只看segment是不是直接以"他/她"开头）捕捉不到，会被错误auto_mapped。"""
     record = _fake_record(
-        "社会关系", [f"他有一个妹妹夏紫薇,{connector}她的丈夫是福尔康"], character_name="五阿哥",
+        "社会关系", [f"他有一个妹妹合成己,{connector}她的丈夫是合成庚"], character_name="合成戊",
     )
     candidates = map_record_facts(record)
-    target = next(c for c in candidates if c.subject == "福尔康")
+    target = next(c for c in candidates if c.subject == "合成庚")
     assert target.mapping_status != "auto_mapped"
     assert target.context_dependent is True
 
@@ -344,14 +344,14 @@ def test_dedup_conservatively_merges_context_risk_regardless_of_representative_c
     record_uid字典序更小、被选成"代表候选"，合并后的结论都必须是更谨慎
     的那个，不能因为代表候选恰好是干净的那条就把风险悄悄盖住。"""
     clean_record = _fake_record(
-        "社会关系", ["她的丈夫是福尔康"], character_name="重复角色", record_uid="uid_a_clean",
+        "社会关系", ["她的丈夫是合成庚"], character_name="重复角色", record_uid="uid_a_clean",
     )
     risky_record = _fake_record(
-        "社会关系", ["他有一个妹妹夏紫薇,她的丈夫是福尔康"], character_name="重复角色", record_uid="uid_z_risky",
+        "社会关系", ["他有一个妹妹合成己,她的丈夫是合成庚"], character_name="重复角色", record_uid="uid_z_risky",
     )
     grouped = map_dataset([clean_record, risky_record])
     pid = list(grouped.keys())[0]
-    target = next(c for c in grouped[pid] if c.subject == "福尔康")
+    target = next(c for c in grouped[pid] if c.subject == "合成庚")
     assert target.mapping_status == "needs_review"
     assert target.context_dependent is True
     assert target.mapping_confidence < 0.8
@@ -360,17 +360,17 @@ def test_dedup_conservatively_merges_context_risk_regardless_of_representative_c
 # ---------- v4.11：省略主语的风险传播 + 单关系词句子的拆分门控 ----------
 
 def test_ellipsis_after_context_dependent_segment_inherits_risk():
-    """真实丰兰息案例："她的大哥是风写月,父亲是风行涛"——第二段"父亲是
-    风行涛"没有代词，是省略主语承接前一段，但前一段"她的大哥是风写月"
-    已经被判定为代词风险(指代风惜云，不是persona丰兰息)。"父亲是风行涛"
-    很可能承接的还是风惜云，不是丰兰息，不能因为自己没有代词就漏网。"""
+    """原风险形状的合成化回归案例："她的大哥是合成丙,父亲是合成丁"——第二段"父亲是
+    合成丁"没有代词，是省略主语承接前一段，但前一段"她的大哥是合成丙"
+    已经被判定为代词风险(指代合成乙，不是persona合成甲)。"父亲是合成丁"
+    很可能承接的还是合成乙，不是合成甲，不能因为自己没有代词就漏网。"""
     record = _fake_record(
         "社会关系",
-        ["在他的生活中,最为重要的人是他的妻子风惜云,也是他的挚爱,她的大哥是风写月,父亲是风行涛"],
-        character_name="丰兰息",
+        ["在他的生活中,最为重要的人是他的妻子合成乙,也是他的挚爱,她的大哥是合成丙,父亲是合成丁"],
+        character_name="合成甲",
     )
     candidates = map_record_facts(record)
-    target = next(c for c in candidates if c.subject == "风行涛")
+    target = next(c for c in candidates if c.subject == "合成丁")
     assert target.mapping_status == "needs_review"
     assert target.context_dependent is True
 
@@ -381,8 +381,8 @@ def test_risk_propagation_does_not_affect_clean_family_list():
     地被判定为风险。"""
     record = _fake_record(
         "身份背景",
-        ["野原新之助的身份背景是我的妈妈是野原美伢,爸爸是野原广志,妹妹是小baby"],
-        character_name="野原新之助",
+        ["合成癸的身份背景是我的妈妈是合成子,爸爸是合成丑,妹妹是小baby"],
+        character_name="合成癸",
     )
     candidates = map_record_facts(record)
     named = [c for c in candidates if c.subject not in (None, "（待人工确认）")]
@@ -392,25 +392,25 @@ def test_risk_propagation_does_not_affect_clean_family_list():
 
 
 def test_single_relation_keyword_sentence_still_triggers_split_when_needed():
-    """"他认识夏紫薇,她的丈夫是福尔康"——"认识"不在关系词表，整句只有1个
+    """"他认识合成己,她的丈夫是合成庚"——"认识"不在关系词表，整句只有1个
     关系命中(丈夫)，之前的拆分门槛(至少2个分句命中)导致整句不拆，风险检测
     根本没机会运行。现在非首分句自己是"代词+能命中关系词"也应该触发拆分。"""
-    record = _fake_record("社会关系", ["他认识夏紫薇,她的丈夫是福尔康"], character_name="五阿哥")
+    record = _fake_record("社会关系", ["他认识合成己,她的丈夫是合成庚"], character_name="合成戊")
     candidates = map_record_facts(record)
-    target = next(c for c in candidates if c.subject == "福尔康")
+    target = next(c for c in candidates if c.subject == "合成庚")
     assert target.mapping_status != "auto_mapped"
 
 
 # ---------- v4.12：关系候选后紧跟命名续接分句，实体名可能只是昵称 ----------
 
 def test_relation_followed_by_naming_continuation_is_not_auto_mapped():
-    """真实野原新之助案例："妹妹是小baby,名叫小葵"——"妹妹是小baby"单独抽出
-    实体名"小baby"，但紧接着"名叫小葵"表明真正的名字是"小葵"。"小baby"更像
+    """原风险形状的合成化回归案例："妹妹是小baby,名叫合成寅"——"妹妹是小baby"单独抽出
+    实体名"小baby"，但紧接着"名叫合成寅"表明真正的名字是"合成寅"。"小baby"更像
     昵称/描述，不该直接auto_mapped成正式的关系约束实体名。"""
     record = _fake_record(
         "身份背景",
-        ["野原新之助的身份背景是我的妈妈是野原美伢,爸爸是野原广志,妹妹是小baby,名叫小葵"],
-        character_name="野原新之助",
+        ["合成癸的身份背景是我的妈妈是合成子,爸爸是合成丑,妹妹是小baby,名叫合成寅"],
+        character_name="合成癸",
     )
     candidates = map_record_facts(record)
     target = next(c for c in candidates if c.subject == "小baby")
@@ -428,7 +428,7 @@ def test_naming_continuation_does_not_affect_unrelated_identity_facts():
     没有"额外"把它降得更低、也没有被标记context_dependent，不是它的初始
     状态本来就低。"""
     record = _fake_record(
-        "身份背景", ["妈妈是野原美伢,爸爸是野原广志,性格开朗热情,名叫强强"], character_name="测试角色",
+        "身份背景", ["妈妈是合成子,爸爸是合成丑,性格开朗热情,名叫强强"], character_name="测试角色",
     )
     candidates = map_record_facts(record)
     personality = next(c for c in candidates if c.constraint_type_candidate == "identity_fact")
