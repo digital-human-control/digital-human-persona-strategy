@@ -31,7 +31,7 @@ digital-human-persona-strategy/
 ├─ personas/                        # 版本化人设文件和示例
 │  ├─ README.md
 │  └─ examples/
-│     └─ persona_synthetic_inn_runner.yaml
+│     └─ persona_synthetic_island_meteorologist.yaml
 │
 ├─ evaluation/                      # 离线评测与数据建设
 │  ├─ __init__.py

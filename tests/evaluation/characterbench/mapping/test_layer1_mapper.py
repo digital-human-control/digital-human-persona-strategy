@@ -70,15 +70,15 @@ def test_possessive_marker_confirms_ambiguous_keyword():
     assert c.subject == "张总"
 
 
-# ---------- v4.2：五个真实误判例子 ----------
+# ---------- v4.2：五种误判形状的合成化回归示例 ----------
 
 def test_self_identity_child_word_not_auto_mapped_as_relationship():
-    c = _classify_segment("p1", "测试", "uid1", "身份背景", "你是一个电子女儿,外表可爱乖巧")[0]
+    c = _classify_segment("p1", "测试", "uid1", "身份背景", "你是一个合成型陪伴体,外表可爱乖巧")[0]
     assert c.mapping_status != "auto_mapped"
 
 
 def test_alias_list_keyword_not_treated_as_relationship():
-    text = "合成卯,又被称呼为宝贝、欣欣、姐姐或小虞,是一位出生于上海的女演员和歌手"
+    text = "合成卯,又被称呼为小卯、卯卯或阿卯,是合成城的一名合成职业者"
     matched = match_relation(text)
     assert matched is None or matched[3] == []
     c = _classify_segment("p1", "测试", "uid1", "身份背景", text)[0]
@@ -86,7 +86,7 @@ def test_alias_list_keyword_not_treated_as_relationship():
 
 
 def test_keyword_inside_title_brackets_not_treated_as_relationship():
-    text = "是由合成巳饰演的2021年电影《我的姐姐》中的女主角"
+    text = "是由合成巳出演的合成剧目《合成作品名》中的主角"
     matched = match_relation(text)
     assert matched is None or matched[3] == []
     c = _classify_segment("p1", "测试", "uid1", "身份背景", text)[0]
@@ -94,7 +94,7 @@ def test_keyword_inside_title_brackets_not_treated_as_relationship():
 
 
 def test_alias_list_spouse_keyword_not_auto_mapped():
-    text = "方一诺也被称为一诺、方老师、老婆或丫头"
+    text = "合成申也被称为小申、申老师、老婆或丫头"
     c = _classify_segment("p1", "测试", "uid1", "身份背景", text)[0]
     assert c.mapping_status != "auto_mapped"
 
@@ -109,11 +109,11 @@ def test_unrelated_clause_not_pulled_in_as_subject():
 # ---------- v4.3：并列实体拆分 ----------
 
 def test_multi_entity_relation_is_split_not_truncated():
-    """"父母是仙乐国主和仙乐王后"之前只保留最后一个实体、静默丢掉第一个。
+    """"父母是合成戌国主和合成戌王后"之前只保留最后一个实体、静默丢掉第一个。
     现在应该拆成两条候选，两个实体都在，谁都不丢。"""
-    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是仙乐国主和仙乐王后")
+    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是合成戌国主和合成戌王后")
     subjects = {c.subject for c in candidates}
-    assert subjects == {"仙乐国主", "仙乐王后"}
+    assert subjects == {"合成戌国主", "合成戌王后"}
     assert all(c.relation == RelationType.PARENT.value for c in candidates)
 
 
@@ -141,9 +141,9 @@ def test_character_own_name_filtered_as_self_reference():
 # ---------- v4.3：former标记位置绑定 ----------
 
 def test_unrelated_former_marker_does_not_change_relation_status():
-    """"他曾经在北京工作,妻子是小红"——"曾经"修饰的是"在北京工作"，跟"妻子"
+    """"他曾经在合成城工作,妻子是合成酉"——"曾经"修饰的是"在北京工作"，跟"妻子"
     这段关系没关系，不该被判成former。"""
-    c = _classify_segment("p1", "测试", "uid1", "社会关系", "他曾经在北京工作,妻子是小红")[0]
+    c = _classify_segment("p1", "测试", "uid1", "社会关系", "他曾经在合成城工作,妻子是合成酉")[0]
     assert c.status == "current"
 
 
@@ -214,12 +214,12 @@ def test_ji_character_inside_person_name_is_not_split():
 
 
 def test_two_real_entities_joined_by_connector_are_kept_but_not_auto_mapped():
-    """"父母是仙乐国主和仙乐王后"——两侧都是真实实体，两个都要保留（不能只留
+    """"父母是合成戌国主和合成戌王后"——两侧都是真实实体，两个都要保留（不能只留
     最后一个），但也不能直接给auto_mapped置信度，因为没办法确定这一定是
     "两个实体"而不是巧合。"""
-    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是仙乐国主和仙乐王后")
+    candidates = _classify_segment("p1", "测试", "uid1", "身份背景", "他的父母是合成戌国主和合成戌王后")
     subjects = {c.subject for c in candidates}
-    assert subjects == {"仙乐国主", "仙乐王后"}
+    assert subjects == {"合成戌国主", "合成戌王后"}
     assert all(c.mapping_status != "auto_mapped" for c in candidates)
 
 
@@ -360,7 +360,7 @@ def test_dedup_conservatively_merges_context_risk_regardless_of_representative_c
 # ---------- v4.11：省略主语的风险传播 + 单关系词句子的拆分门控 ----------
 
 def test_ellipsis_after_context_dependent_segment_inherits_risk():
-    """真实合成甲案例："她的大哥是合成丙,父亲是合成丁"——第二段"父亲是
+    """原风险形状的合成化回归案例："她的大哥是合成丙,父亲是合成丁"——第二段"父亲是
     合成丁"没有代词，是省略主语承接前一段，但前一段"她的大哥是合成丙"
     已经被判定为代词风险(指代合成乙，不是persona合成甲)。"父亲是合成丁"
     很可能承接的还是合成乙，不是合成甲，不能因为自己没有代词就漏网。"""
@@ -404,7 +404,7 @@ def test_single_relation_keyword_sentence_still_triggers_split_when_needed():
 # ---------- v4.12：关系候选后紧跟命名续接分句，实体名可能只是昵称 ----------
 
 def test_relation_followed_by_naming_continuation_is_not_auto_mapped():
-    """真实合成癸案例："妹妹是小baby,名叫合成寅"——"妹妹是小baby"单独抽出
+    """原风险形状的合成化回归案例："妹妹是小baby,名叫合成寅"——"妹妹是小baby"单独抽出
     实体名"小baby"，但紧接着"名叫合成寅"表明真正的名字是"合成寅"。"小baby"更像
     昵称/描述，不该直接auto_mapped成正式的关系约束实体名。"""
     record = _fake_record(
