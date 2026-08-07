@@ -140,11 +140,28 @@ def test_baseline_stage_needs_no_decision_asset(tmp_path):
 
 
 def test_reviewed_stage_fails_fast_without_the_asset(tmp_path):
-    """默认阶段是 reviewed；资产缺失即失败，**不得回退到内嵌决定**。"""
-    proc = _run(tmp_path, expect_ok=False)
+    """reviewed 阶段资产缺失即失败，**不得回退到内嵌决定**。
+
+    这里**显式传一个不存在的路径**，不依赖"本机恰好没有 canonical 资产"。
+    早先的写法就是靠后者：在真正持有私有资产的开发机上，它会因为资产存在而
+    直接跑通，测试等于什么都没证明——环境变一下就暴露了。
+    """
+    proc = _run(tmp_path, "--manual-review-decisions", str(tmp_path / "absent.json"),
+                expect_ok=False)
     blob = proc.stderr + proc.stdout
-    assert "manual_review_decisions_asset.json" in blob
+    assert "absent.json" in blob
     assert not (tmp_path / "out" / "v0.3").exists(), "资产缺失时不应留下半套产物"
+
+
+def test_reviewed_is_the_default_stage(tmp_path):
+    """**不传 `--stage` 时默认是 reviewed。**
+
+    行为证明而不是读 help 文本：不给 `--stage`、把决定资产指向一个不存在的文件，
+    若默认是 baseline 这条命令会成功。它失败，才说明默认确实要产出 v1.1。
+    """
+    _run(tmp_path, "--manual-review-decisions", str(tmp_path / "absent.json"),
+         out="defaulted", expect_ok=False)
+    assert not (tmp_path / "defaulted" / "v1.1").exists()
 
 
 def test_reviewed_stage_with_an_injected_asset_produces_both_versions(tmp_path):
