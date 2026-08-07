@@ -84,10 +84,14 @@ def _verify_determinism(input_path: Path) -> list[str]:
         run(forward_in, forward_out)
         run(reversed_in, reversed_out)
 
+        # read_bytes 不是 read_text：**文本模式读会做 universal newlines**，
+        # 把 \r\n 和 \n 都读成 \n，于是两份只差行尾的文件在这里比出「相同」，
+        # 而它们的 SHA-256 不同。这条检查一直自称「字节级一致」，实现却是
+        # 换行不敏感的——正是 #41 要消除的那类盲区，验证器自己也有。
         for flat_file in ("layer1_candidates.json", "layer1_candidates.csv", "layer1_summary.json"):
-            fwd_text = (forward_out / flat_file).read_text(encoding="utf-8")
-            rev_text = (reversed_out / flat_file).read_text(encoding="utf-8")
-            if fwd_text != rev_text:
+            fwd_bytes = (forward_out / flat_file).read_bytes()
+            rev_bytes = (reversed_out / flat_file).read_bytes()
+            if fwd_bytes != rev_bytes:
                 problems.append(f"正序/倒序输入产出的{flat_file}不是字节级一致——确定性保证被破坏了")
 
         fwd_previews = sorted((forward_out / "personas_preview").glob("*.yaml"))
@@ -100,7 +104,7 @@ def _verify_determinism(input_path: Path) -> list[str]:
             )
         else:
             for fwd_p, rev_p in zip(fwd_previews, rev_previews):
-                if fwd_p.read_text(encoding="utf-8") != rev_p.read_text(encoding="utf-8"):
+                if fwd_p.read_bytes() != rev_p.read_bytes():   # 同上，不用 read_text
                     problems.append(f"正序/倒序输入产出的personas_preview/{fwd_p.name}不是字节级一致")
     return problems
 
