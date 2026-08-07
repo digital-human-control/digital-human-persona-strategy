@@ -34,6 +34,12 @@ from typing import Any, Iterable
 # 加载出来的模块没有包上下文，`from ..artifact_io import ...` 会直接
 # ImportError: attempted relative import with no known parent package。
 from evaluation.characterbench.artifact_io import write_characterbench_pipeline_json_v1
+# 同上，必须绝对导入。第一版这里写成 `from .private_assets import ...`，
+# 立刻触发了上面那段注释预警的 ImportError。
+from evaluation.characterbench.preprocessing.private_assets import (
+    ClassificationLexicon,
+    load_classification_lexicon,
+)
 
 
 # -----------------------------
@@ -47,33 +53,6 @@ MIXED_RANDOM_SEED = 20260718
 POSITIVE_SCORES = {4}
 NEGATIVE_SCORES = {1, 2, 3}
 
-# 明确的已知 IP / 虚构角色。该列表用于补充缺少 character_type 和作品描述的记录。
-KNOWN_IP_NAMES = {
-    "野原新之助", "风惜云", "绫波丽", "迪迦奥特曼", "白展堂", "莫凡", "香吉士",
-    "方应看", "长门有希", "明月心", "鹿目圆", "关宏宇", "观音坂独步", "杨过",
-    "丰兰息", "硕风和叶", "柯景腾", "诺顿·坎贝尔", "钟离", "张伟", "曾小贤",
-    "谢怜", "齐天大圣", "甄嬛", "碧瑶", "流浪者", "浅仓南", "工藤新一",
-    "顾廷烨", "佟湘玉", "范若若", "孟宴臣", "小鸟游六花", "吕秀才", "陈美嘉",
-    "宁至谦", "老默", "花木兰",
-    "2B", "叶英", "小希", "墨泽", "竞日孤鸣", "费德里科·吉亚洛", "白子画",
-    "白柳", "千颂伊", "盛明兰", "方一诺", "许红豆", "梁友安", "叶云棠",
-    "五阿哥", "安然", "昭阳", "闵慧", "顾南亭", "许仙", "蛮三刀", "路西法",
-}
-
-# 明确的现实公众人物或历史人物。character_type=real_character 时无需出现在这里。
-KNOWN_REAL_OR_HISTORICAL_NAMES = {
-    "张若昀", "牛顿", "李白", "吕雉", "黄大发", "董明珠", "姚贝娜", "贾玲", "诸葛亮",
-    "张桂梅", "余华", "白鹿", "邓世昌", "司马相如", "孙武", "张士诚", "邓超", "莫言",
-    "谢娜", "丁程鑫", "张泽禹", "王一博", "周星驰", "黄仁俊", "马思纯", "徐志胜",
-    "马斯克", "梁祯元", "周深", "虞书欣", "波提切利", "奥古斯都", "阿育王", "项羽",
-    "屈原", "成吉", "查士丁尼",
-}
-
-# 明确的非人类/AI/物体角色。
-KNOWN_NON_HUMAN_NAMES = {
-    "电子女儿", "丹佛", "解忧杂货店", "Milky", "乔丹妮", "April", "2B", "蛋糕", "音乐",
-    "猕猴桃", "大坏狼", "齐天大圣", "迪迦奥特曼", "路西法",
-}
 
 MEDIA_PATTERNS = [
     r"电视剧《", r"电影《", r"动漫《", r"动画《", r"漫画《", r"游戏《", r"网络小说《",
@@ -310,8 +289,18 @@ def detect_structured_conflicts(item: dict[str, Any], profile_text: str) -> list
     return sorted(set(flags))
 
 
-def classify_character(item: dict[str, Any], profile_text: str) -> dict[str, Any]:
-    """给出 CharacterBench 四类标签和可解释证据。"""
+def classify_character(item: dict[str, Any], profile_text: str, *,
+                       lexicon: ClassificationLexicon) -> dict[str, Any]:
+    """给出 CharacterBench 四类标签和可解释证据。
+
+    `lexicon` 是**必填关键字参数**，刻意不给默认值：给了默认值就等于留了一条
+    embedded fallback 的路，而 `#6A` 的全部目的就是消除它。资产缺失时应当在
+    加载阶段 fail-fast，而不是在这里悄悄用回内嵌常量。
+
+    **优先级仍然由下面的 `if/elif` 控制流决定，不来自 `lexicon`。** 资产只回答
+    「某个名字属于哪些组」；把分支顺序也数据化属于规则引擎重构，不在 `#6A` 范围内，
+    那样三个字节锚也不再能证明等价。
+    """
     name = normalize_text(item.get("character_name"))
     character_type = item.get("character_type")
     evidence: list[str] = []
@@ -333,20 +322,24 @@ def classify_character(item: dict[str, Any], profile_text: str) -> dict[str, Any
         }
 
     # 非人类角色优先于作品来源；这允许在混合集里独立统计非人类。
-    if name in KNOWN_NON_HUMAN_NAMES or NON_HUMAN_IDENTITY_RE.search(profile_text) or re.search(r"母星|物灵星系|由音符构成的存在|拟人角色|拟人物|繁星的化身", profile_text):
+    #
+    # 下面三个子类分支的 `正则 or name in <组>` 是**或**关系，不是 and，也不是只看组。
+    # 外置最容易无意把它改成 and 或只剩 membership——而这三种在真实 250 条上可能给出
+    # 相同结果，靠字节锚发现不了，只能靠合成测试正反两条钉住。
+    if name in lexicon.group("known_non_human_names") or NON_HUMAN_IDENTITY_RE.search(profile_text) or re.search(r"母星|物灵星系|由音符构成的存在|拟人角色|拟人物|繁星的化身", profile_text):
         evidence.append("non_human_identity_marker")
-        if re.search(r"AI|人工智能|机器人|人造人|电子|bot", profile_text, re.I) or name in {"电子女儿", "April", "2B", "解忧杂货店"}:
+        if re.search(r"AI|人工智能|机器人|人造人|电子|bot", profile_text, re.I) or name in lexicon.group("ai_or_artificial_entity"):
             sub = "ai_or_artificial_entity"
-        elif re.search(r"猫|狗|狼|动物|妖", profile_text) or name in {"Milky", "乔丹妮", "大坏狼"}:
+        elif re.search(r"猫|狗|狼|动物|妖", profile_text) or name in lexicon.group("animal_or_hybrid"):
             sub = "animal_or_hybrid"
-        elif re.search(r"星球|行星|卫星", profile_text) or name == "丹佛":
+        elif re.search(r"星球|行星|卫星", profile_text) or name in lexicon.group("object_or_celestial_entity"):
             sub = "object_or_celestial_entity"
         else:
             sub = "supernatural_non_human"
         return {"main_category": "non_human_character", "sub_category": sub, "confidence": 0.96, "evidence": evidence}
 
     # 明确的现实/历史人物姓名优先于泛化的时代词。
-    if name in KNOWN_REAL_OR_HISTORICAL_NAMES:
+    if name in lexicon.group("known_real_or_historical_names"):
         return {
             "main_category": "celebrity",
             "sub_category": "real_or_historical_person",
@@ -355,7 +348,7 @@ def classify_character(item: dict[str, Any], profile_text: str) -> dict[str, Any
         }
 
     # 明确作品来源或已知 IP。
-    if name in KNOWN_IP_NAMES or MEDIA_RE.search(profile_text):
+    if name in lexicon.group("known_ip_names") or MEDIA_RE.search(profile_text):
         return {
             "main_category": "fictional_character",
             "sub_category": "known_ip_or_scripted_character",
@@ -542,7 +535,14 @@ def stable_id(item: dict[str, Any], index: int) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
-def process_records(data: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def process_records(data: list[dict[str, Any]], *,
+                    lexicon: ClassificationLexicon) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """`lexicon` 必填且**只转交**——本函数不碰路径、不加载、不缓存。
+
+    整个 A1 run 只在 `main()` 加载一次词表。让下游各自加载会带来三个问题：同一次 run
+    里可能读到两份不同的资产；provenance 记的是哪一份变得不确定；测试与并行运行都要
+    各自 mock 文件系统。
+    """
     processed: list[dict[str, Any]] = []
     duplicate_keys: set[str] = set()
     report = {
@@ -561,7 +561,7 @@ def process_records(data: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], d
         item = copy.deepcopy(original)
         profile_text, parse_mode = parse_profile(item.get("character_profile"))
         facts, removed_facts = split_profile_facts(profile_text)
-        classification = classify_character(item, profile_text)
+        classification = classify_character(item, profile_text, lexicon=lexicon)
         quality = quality_assessment(item, profile_text, facts, removed_facts)
         # 和 quality 平行，从同一批输入各算各的。刻意放在下面的重复判定之前：
         # 那段会改写 quality，放在它之前，"benchmark 内容重复不影响映射资格"
@@ -747,6 +747,9 @@ def main() -> None:
     parser.add_argument("--input", required=True, help="Input CharacterBench JSON file")
     parser.add_argument("--output-dir", required=True, help="Output directory")
     parser.add_argument("--seed", type=int, default=MIXED_RANDOM_SEED, help="Deterministic seed for mixed set")
+    parser.add_argument("--classification-lexicon", required=True,
+                        help="私有分类词表路径。**必填、无默认值**：本模块是被按文件路径"
+                             "加载的 legacy 入口，给默认值等于在这里再开一条隐式来源。")
     args = parser.parse_args()
 
     input_path = Path(args.input)
@@ -757,7 +760,8 @@ def main() -> None:
     if not isinstance(raw, list) or not all(isinstance(x, dict) for x in raw):
         raise ValueError("Input must be a JSON list of objects")
 
-    records, report = process_records(raw)
+    lexicon = load_classification_lexicon(args.classification_lexicon)
+    records, report = process_records(raw, lexicon=lexicon)
     daily = make_daily_core(records)
     fictional = make_fictional_stress(records)
     mixed, mixed_report = make_mixed_generalization(records, seed=args.seed)

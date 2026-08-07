@@ -1,4 +1,12 @@
-"""验证CharacterBench A1.5清洗结果是否仍匹配冻结统计。"""
+"""验证CharacterBench A1.5清洗结果是否仍匹配冻结统计。
+
+冻结统计里包含 `automatic_processing.categories`，它由分类结果决定，因此本检查
+**必须用真实私有词表**——换成合成词表得到的分类分布与冻结值无关，比对会退化成
+"两个都不对的数字碰巧一样吗"。
+
+与流水线同一条规则：`collect_failures()` 不碰路径，词表由调用方注入；只有 `main()`
+这一层解析路径，并沿用 canonical 默认值。
+"""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import characterbench_pipeline as cbp
+from .private_assets import ClassificationLexicon, load_classification_lexicon
 
 HERE = Path(__file__).resolve().parent
 FIXTURE_PATH = HERE / "fixtures" / "attribute_consistency_bot_expected.json"
@@ -61,10 +70,11 @@ def _get(data: dict[str, Any], path: str) -> Any:
     return current
 
 
-def collect_failures(source_path: Path) -> list[tuple[str, Any, Any]]:
+def collect_failures(source_path: Path, *,
+                     lexicon: ClassificationLexicon) -> list[tuple[str, Any, Any]]:
     raw = json.loads(source_path.read_text(encoding="utf-8"))
     fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
-    report = cbp.build_v02(raw, seed=20260718)["report"]
+    report = cbp.build_v02(raw, seed=20260718, lexicon=lexicon)["report"]
 
     failures: list[tuple[str, Any, Any]] = []
     for path in CHECKED_PATHS:
@@ -78,9 +88,14 @@ def collect_failures(source_path: Path) -> list[tuple[str, Any, Any]]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path, help="原始attribute_consistency_bot_test.json")
+    parser.add_argument("--classification-lexicon",
+                        default=str(cbp.DEFAULT_CLASSIFICATION_LEXICON_PATH),
+                        help="私有分类词表路径；默认指向 canonical gitignored 位置")
     args = parser.parse_args()
 
-    failures = collect_failures(args.source)
+    # 缺失 / schema 不合法 / 摘要不符一律在这里 fail-fast，没有 embedded fallback。
+    lexicon = load_classification_lexicon(args.classification_lexicon)
+    failures = collect_failures(args.source, lexicon=lexicon)
     if failures:
         print(f"REGRESSION DETECTED -- {len(failures)} field(s) mismatched")
         for path, expected, actual in failures:

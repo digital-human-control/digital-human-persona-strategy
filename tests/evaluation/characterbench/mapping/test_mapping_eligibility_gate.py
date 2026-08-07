@@ -42,6 +42,20 @@ from evaluation.characterbench.preprocessing.legacy_rules import (
     process_records,
 )
 
+# 合成空词表。**实测依据**：本文件 fixture 里出现的 character_name 字面量，没有一个
+# 曾在被外置的四组词表中，因此空词表与真实词表对它们的贡献都是零——换成空词表是
+# **行为等价**的，不是「凑合能跑」。关心分类的测试见 test_classification_lexicon.py。
+from evaluation.characterbench.preprocessing.private_assets import (
+    ClassificationLexicon as _Lex,
+    LEXICON_GROUPS as _GROUPS,
+)
+
+EMPTY_LEXICON = _Lex(schema_version="classification_lexicon_v0.1",
+                     artifact_version="synthetic-empty",
+                     payload_sha256="0" * 64,
+                     _groups={g: frozenset() for g in _GROUPS})
+
+
 _LONG_PROFILE = "张三是一名资深的机械工程师，出生于南方沿海城市，性格沉稳内敛，业余时间喜欢修复老式钟表。"
 
 
@@ -143,7 +157,7 @@ def test_benchmark_duplicate_does_not_affect_eligibility():
         "dialogue": [{"speaker": "user", "text": f"第{i}句"} for i in range(6)],
         "annotation_score": 3,
     }
-    processed, report = process_records([dict(raw_item), dict(raw_item)])
+    processed, report = process_records([dict(raw_item), dict(raw_item)], lexicon=EMPTY_LEXICON)
 
     second = processed[1]["processing_metadata"]
     assert "duplicate_character_query_answer_record" in second["quality_assessment"]["hard_errors"]
@@ -215,7 +229,7 @@ def test_every_processed_record_carries_eligibility():
          "messages": {"output": {"query": "q", "answer": "a"}}},
         {"character_name": "", "character_profile": "短", "messages": {}},
     ]
-    processed, report = process_records(raw)
+    processed, report = process_records(raw, lexicon=EMPTY_LEXICON)
     assert all("mapping_eligibility" in r["processing_metadata"] for r in processed)
     assert report["mapping_eligibility_statuses"]["ineligible"] >= 1
 
