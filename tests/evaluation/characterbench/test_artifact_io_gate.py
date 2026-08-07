@@ -43,7 +43,7 @@ from gate_analysis import (
     ALLOWED_WRITER_ORIGINS,
     OpenCallVerdict,
     analyse_module,
-    classify_open_call,
+    scan_module_open_usage,
 )
 
 import evaluation.characterbench as cb_package
@@ -125,21 +125,21 @@ def test_text_mode_open_must_pin_newline(path):
     刻意放行 CSV：`run_layer1.py` 的 `csv_path.open("w", encoding="utf-8",
     newline="")` 与 `characterbench_pipeline.py` 的 `utf-8-sig` CSV 写入都已经
     静态钉住 `newline=""`，是正确写法，不该被本次改动顺手"修"掉。
+
+    `#47` 起改用 `scan_module_open_usage()`：除调用点外还扫**取值点**。
+    `W = {"t": open}` 这类形式的调用节点静态上什么都不是，只有 `open` 离开调用位
+    的那一刻可判定——不扫取值点，B 类五种形式在受控模块里仍然无声穿过。
     """
     tree = _parse(path)
-    ctx = analyse_module(tree)
-    bad: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        v = classify_open_call(node, ctx)
-        if v in (OpenCallVerdict.TEXT_WRITE_UNPINNED,
-                 OpenCallVerdict.UNDECIDABLE,
-                 OpenCallVerdict.FORBIDDEN_FORM):
-            bad.append((node.lineno, v.value))
+    bad = [(f.lineno, f.verdict.value, f.form)
+           for f in scan_module_open_usage(tree, analyse_module(tree))
+           if f.verdict in (OpenCallVerdict.TEXT_WRITE_UNPINNED,
+                            OpenCallVerdict.UNDECIDABLE,
+                            OpenCallVerdict.FORBIDDEN_FORM)]
     assert not bad, (
-        f"{path.name} 存在不合规的 open 调用 {bad}。文本写必须静态钉 "
-        f"newline=\"\" 或 \"\\n\"；模式/换行不可静态判定或使用限定名形式一律拒绝（#35）。"
+        f"{path.name} 存在不合规的 open 用法 {bad}。文本写必须静态钉 "
+        f"newline=\"\" 或 \"\\n\"；模式/换行不可静态判定、限定名形式、"
+        f"以及把 open 当值传出去，一律拒绝（#35 / #47）。"
     )
 
 

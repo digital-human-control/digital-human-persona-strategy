@@ -46,6 +46,12 @@ _MODULE_LIKE_RECEIVERS = frozenset({
 #: 无论 receiver 是什么都拒绝的低层写盘入口。
 _FORBIDDEN_ATTRS = frozenset({"fdopen", "FileIO", "open_osfhandle"})
 
+#: 动态导入入口。`x = __import__("io")` 与 `x = importlib.import_module("io")` 让
+#: 一个模块对象绑定到普通局部名，之后 `x.open(...)` 在 AST 上与 `path.open(...)`
+#: 完全同形。受控模块里动态导入已经是活的惯用法（`__import__("random").Random`、
+#: `importlib.util.spec_from_file_location`），只是目前没落到 `open` 上。
+_DYNAMIC_IMPORT_FUNCS = frozenset({"__import__", "import_module"})
+
 #: 文本写模式的判据：含其中之一即可写。不能只认 "w"——改成 "a"（追加）或
 #: "x"（独占创建）同样写文本，"r+" 也可写。
 _WRITE_MODE_CHARS = frozenset("wax+")
@@ -78,6 +84,10 @@ class ModuleGateContext:
     #: 的 m 等）。静态分不出 `from pkg import x` 里的 x 是模块、类还是函数，因此
     #: 一律当成可疑 receiver：`x.open(...)` 拒绝。
     imported_names: set[str] = field(default_factory=set)
+    #: 绑定到模块**对象**的本地名：`alias = io`、`m = __import__("io")`、
+    #: `m = importlib.import_module("io")`。这些名字在 AST 上与路径变量无法区分，
+    #: 必须靠绑定来源识别，且要做到不动点——马甲可以套两层（`a = io; b = a`）。
+    module_object_aliases: set[str] = field(default_factory=set)
     #: 绑定到某个 `open` 实现的本地名，不论来自哪个模块。
     open_function_aliases: set[str] = field(default_factory=set)
     rebinds_builtin_open: bool = False
@@ -183,7 +193,58 @@ def analyse_module(tree: ast.Module) -> ModuleGateContext:
                 elif name == "open":
                     ctx.rebinds_builtin_open = True
 
+    _collect_module_object_aliases(tree, ctx)
     return ctx
+
+
+def _is_dynamic_import_call(node: ast.expr) -> bool:
+    """`__import__(...)` / `importlib.import_module(...)`（含任意别名 receiver）。"""
+    if not isinstance(node, ast.Call):
+        return False
+    f = node.func
+    if isinstance(f, ast.Name):
+        return f.id in _DYNAMIC_IMPORT_FUNCS
+    if isinstance(f, ast.Attribute):
+        return f.attr in _DYNAMIC_IMPORT_FUNCS
+    return False
+
+
+def _collect_module_object_aliases(tree: ast.Module, ctx: ModuleGateContext) -> None:
+    """第二遍：收集绑定到模块对象的本地名，**跑到不动点**。
+
+    单遍不够，两个原因：
+
+    1. `import` 语句与 `alias = io` 在 `ast.walk` 的产出顺序里没有保证的先后
+       （同为顶层语句时按源码序，但赋值出现在函数体里会更晚），单遍会漏掉写在
+       import 之前的赋值；
+    2. 马甲可以套：`a = io` 之后 `b = a`，一轮只能推进一层。
+
+    迭代次数以「本轮有没有新增」为准，不设固定轮数——固定轮数是个静默上限，
+    源码多套一层马甲就会悄悄失效。
+    """
+    assigns: list[tuple[str, ast.expr]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if node.value is None:
+                continue
+            for t in targets:
+                for name in _names_in_target(t):
+                    assigns.append((name, node.value))
+
+    changed = True
+    while changed:
+        changed = False
+        for name, value in assigns:
+            if name in ctx.module_object_aliases:
+                continue
+            hit = _is_dynamic_import_call(value) or (
+                isinstance(value, ast.Name)
+                and (value.id in ctx.imported_names
+                     or value.id in ctx.module_object_aliases))
+            if hit:
+                ctx.module_object_aliases.add(name)
+                changed = True
 
 
 def _is_builtins_open(func: ast.expr) -> bool:
@@ -206,12 +267,54 @@ def _forbidden_form(func: ast.expr, ctx: "ModuleGateContext | None") -> bool:
     if isinstance(func, ast.Attribute):
         if func.attr in _FORBIDDEN_ATTRS:
             return True
-        if func.attr == "open" and isinstance(func.value, ast.Name):
-            # 硬编码模块名兜底 + 本模块 import 绑定的任意本地名
-            if func.value.id in _MODULE_LIKE_RECEIVERS:
-                return True
-            if ctx and func.value.id in ctx.imported_names:
-                return True
+        if func.attr == "open":
+            return _receiver_is_untrusted(func.value, ctx)
+    return False
+
+
+def _receiver_root(node: ast.expr) -> ast.Name | None:
+    """剥掉属性访问、下标与 pathlib 的 `/` 拼接，取最左端的基名。
+
+    取不到 `ast.Name` 就返回 `None`——**含调用是最重要的一种**：
+    `__import__("io").open(...)`、`factory().open(...)` 的返回值类型静态不可知。
+    """
+    while True:
+        if isinstance(node, ast.Name):
+            return node
+        if isinstance(node, ast.Attribute):
+            node = node.value
+        elif isinstance(node, ast.Subscript):
+            node = node.value
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            node = node.left            # (out_dir / "x.json").open(...)
+        else:
+            return None
+
+
+def _receiver_is_untrusted(value: ast.expr, ctx: "ModuleGateContext | None") -> bool:
+    """`<X>.open(...)` 里的 X 是否**不能**静态确认为普通路径对象。
+
+    **判据在这里翻了个方向**，这是 `#47` 的核心修正。旧实现是白名单式拒绝：
+    只有 receiver 落在硬编码模块表或 import 名里才拒绝，其余一律当作
+    `path.open(mode)` 放行——于是 `__import__("io").open(f, "w")` 这种 receiver
+    是 `ast.Call` 的形式落进「绑定式」分支，`mode_index = 0` 把**第一个位置参数
+    （文件名）当成 mode 去解析**：文件名含 `w/a/x/+` 就报警，不含就放行。
+    同一段危险代码的判定取决于输出文件叫什么名字。
+
+    现在改成：**取不到静态基名，或基名是已知模块对象，一律不可信。**
+    `path` / `csv_path` / `self.out_dir` / `(out_dir / "x.json")` 这些普通路径写法
+    的基名都是非模块的局部名，继续放行；受控模块里全部合法 open 调用都属于这类。
+
+    代价是 `factory().open(...)` 也会被拒——这正是 `#47` 写明的 fail-closed 行为，
+    不是误伤：返回值类型静态不可知时，门禁的正确反应是拒绝而不是猜。
+    """
+    root = _receiver_root(value)
+    if root is None:
+        return True
+    if root.id in _MODULE_LIKE_RECEIVERS:
+        return True
+    if ctx and (root.id in ctx.imported_names or root.id in ctx.module_object_aliases):
+        return True
     return False
 
 
@@ -279,3 +382,74 @@ def classify_open_call(node: ast.Call,
     if value in ACCEPTED_NEWLINE_VALUES:
         return OpenCallVerdict.OK
     return OpenCallVerdict.TEXT_WRITE_UNPINNED
+
+
+# --------------------------------------------------------------- 模块级扫描
+
+
+@dataclass(frozen=True)
+class OpenFinding:
+    lineno: int
+    verdict: OpenCallVerdict
+    form: str
+
+
+def _is_literal_getattr_open(node: ast.Call) -> bool:
+    """`getattr(X, "open")` 与 `X.open` 语义相同，只是绕开了 `ast.Attribute`。
+
+    属性名是**字面量**时静态完全可判定，没有理由放过。属性名为运行时变量
+    （`getattr(obj, name)`）属于 `#47` 明确的非目标——那条路无法靠枚举结束，
+    此处不做断言，也不假装能判。
+    """
+    f = node.func
+    if not (isinstance(f, ast.Name) and f.id == "getattr" and len(node.args) >= 2):
+        return False
+    return _static_str(node.args[1]) == "open"
+
+
+def scan_module_open_usage(tree: ast.Module,
+                           ctx: "ModuleGateContext | None" = None) -> list[OpenFinding]:
+    """整模块扫描：调用点 + **取值点**。
+
+    ## 为什么必须有取值点这一层
+
+    `classify_open_call()` 只能判「一个调用节点是不是合规的 open」。可是
+
+        W = {"t": open};  W["t"]("out.json", "w")
+        w = deco(io.open);  w("out.json", "w")
+
+    的调用节点 `W["t"](...)` / `w(...)` 在静态上什么都不是——要判它得先知道容器
+    里装了什么、装饰器返回了什么，那是解释执行，不是静态分析。
+
+    **真正可判定的事实发生在更早一步**：`open` 或 `<X>.open` 作为**值**离开调用位
+    的那一刻。那一步是纯语法的。拦它，就不需要追踪它之后去了哪里。
+
+    因此规则是：非调用位出现 `open`（未被遮蔽的内建名）或 `<X>.open` 一律
+    `FORBIDDEN_FORM`，不看它被存到哪、传给谁。
+
+    赋值**目标**位（`open = my_writer`）不在此列——那由 `rebinds_builtin_open`
+    单独处理，重复报会让失败信息指错地方。
+    """
+    findings: list[OpenFinding] = []
+    call_func_ids = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            findings.append(OpenFinding(node.lineno, classify_open_call(node, ctx), "call"))
+            if _is_literal_getattr_open(node):
+                findings.append(OpenFinding(
+                    node.lineno, OpenCallVerdict.FORBIDDEN_FORM, "getattr_literal_open"))
+            continue
+
+        if id(node) in call_func_ids or not isinstance(node, (ast.Name, ast.Attribute)):
+            continue
+        if not isinstance(getattr(node, "ctx", None), ast.Load):
+            continue
+        if isinstance(node, ast.Name) and node.id == "open":
+            findings.append(OpenFinding(
+                node.lineno, OpenCallVerdict.FORBIDDEN_FORM, "open_as_value"))
+        elif isinstance(node, ast.Attribute) and node.attr == "open":
+            findings.append(OpenFinding(
+                node.lineno, OpenCallVerdict.FORBIDDEN_FORM, "attribute_open_as_value"))
+
+    return findings
