@@ -21,11 +21,53 @@ from evaluation.characterbench.preprocessing.characterbench_pipeline import (
     _assert_processing_version,
     build_v02,
     build_v10,
-    default_manual_review_decisions,
     export_v02,
     export_v10,
+    materialize_manual_review_decisions,
 )
 from evaluation.characterbench.preprocessing.legacy_rules import process_records
+
+# 合成空词表。**实测依据**：本文件 fixture 里出现的 character_name 字面量，没有一个
+# 曾在被外置的四组词表中，因此空词表与真实词表对它们的贡献都是零——换成空词表是
+# **行为等价**的，不是「凑合能跑」。关心分类的测试见 test_classification_lexicon.py。
+from evaluation.characterbench.preprocessing.private_assets import (
+    DECISION_TASK_TYPES as _TASKS,
+    ClassificationLexicon as _Lex,
+    LEXICON_GROUPS as _GROUPS,
+    ManualReviewDecision as _Decision,
+    ManualReviewDecisionAsset as _DecisionAsset,
+)
+
+EMPTY_LEXICON = _Lex(schema_version="classification_lexicon_v0.1",
+                     artifact_version="synthetic-empty",
+                     payload_sha256="0" * 64,
+                     _groups={g: frozenset() for g in _GROUPS})
+
+
+def _synthetic_decisions(v02):
+    """按当前队列现造一份合成决定资产。
+
+    本文件只关心**版本标注**，不关心裁决内容，因此一律 `not_applicable` / `keep_existing`。
+    但范围仍必须与队列精确对应——那是 materializer 的硬前提，绕过它就等于在这里
+    重新引入一条"缺决定也能出产物"的路径。
+    """
+    queue = v02["review_queue"]
+    asset = _DecisionAsset(
+        schema_version="manual_review_decision_asset_v0.1",
+        artifact_version="synthetic-versions-test",
+        payload_sha256="0" * 64,
+        reviewer="SYNTHETIC_REVIEWER",
+        review_basis="版本标注测试用合成审核依据。",
+        _decisions={
+            (entry["record_uid"], task): _Decision(
+                record_uid=entry["record_uid"], task_type=task,
+                decision="not_applicable" if task == "quality" else "keep_existing",
+                note="合成裁决说明。")
+            for entry in queue for task in _TASKS
+        },
+    )
+    return materialize_manual_review_decisions(queue, asset)
+
 
 _RAW = [
     {
@@ -50,8 +92,8 @@ _RAW = [
 
 
 def test_intermediate_structure_carries_no_release_version():
-    """process_records() 的输出字段集合小于任何正式产物，不得冒充发布版本。"""
-    records, _ = process_records([dict(r) for r in _RAW])
+    """process_records(, lexicon=EMPTY_LEXICON) 的输出字段集合小于任何正式产物，不得冒充发布版本。"""
+    records, _ = process_records([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
     assert records
     assert all(
         "processing_version" not in record["processing_metadata"]
@@ -60,7 +102,7 @@ def test_intermediate_structure_carries_no_release_version():
 
 
 def test_v03_builder_assigns_baseline_version_everywhere():
-    result = build_v02([dict(r) for r in _RAW])
+    result = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
     assert all(
         record["processing_metadata"]["processing_version"] == A1_RULE_BASELINE_VERSION
         for record in result["records"]
@@ -69,8 +111,8 @@ def test_v03_builder_assigns_baseline_version_everywhere():
 
 
 def test_v11_builder_assigns_reviewed_version_everywhere():
-    v02 = build_v02([dict(r) for r in _RAW])
-    reviewed = build_v10(v02, default_manual_review_decisions(v02["review_queue"]))
+    v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
+    reviewed = build_v10(v02, _synthetic_decisions(v02))
     assert all(
         record["processing_metadata"]["processing_version"] == A1_REVIEWED_VERSION
         for record in reviewed["records"]
@@ -97,7 +139,7 @@ def test_exported_records_report_and_manifest_agree(tmp_path):
     source = tmp_path / "src.json"
     source.write_text(json.dumps(_RAW, ensure_ascii=False), encoding="utf-8")
 
-    v02 = build_v02([dict(r) for r in _RAW])
+    v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
     out02 = tmp_path / A1_RULE_BASELINE_DIRNAME
     export_v02(v02, out02, source)
 
@@ -109,7 +151,7 @@ def test_exported_records_report_and_manifest_agree(tmp_path):
     assert report["processing_version"] == A1_RULE_BASELINE_VERSION
     assert manifest["processing_version"] == A1_RULE_BASELINE_VERSION
 
-    reviewed = build_v10(v02, default_manual_review_decisions(v02["review_queue"]))
+    reviewed = build_v10(v02, _synthetic_decisions(v02))
     out10 = tmp_path / A1_REVIEWED_DIRNAME
     export_v10(reviewed, out10, source)
 
@@ -124,7 +166,7 @@ def test_exported_records_report_and_manifest_agree(tmp_path):
 
 def test_export_fails_fast_when_version_missing(tmp_path):
     """未来第三个 builder 漏设版本时，必须在写任何文件之前就失败。"""
-    v02 = build_v02([dict(r) for r in _RAW])
+    v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
     del v02["records"][0]["processing_metadata"]["processing_version"]
 
     source = tmp_path / "src.json"
@@ -158,7 +200,7 @@ def test_processing_version_stays_the_first_metadata_key():
 
     v0.2 起它一直是首个键，保持首位才能让相邻两个产物版本逐键对比。
     """
-    result = build_v02([dict(r) for r in _RAW])
+    result = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
     for record in result["records"]:
         keys = list(record["processing_metadata"])
         assert keys[0] == "processing_version", (
@@ -169,6 +211,6 @@ def test_processing_version_stays_the_first_metadata_key():
 
 def test_mapping_eligibility_sits_next_to_quality_assessment():
     """两者是平级的独立判断，位置相邻是这层语义的可视表达（#39）。"""
-    result = build_v02([dict(r) for r in _RAW])
+    result = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
     keys = list(result["records"][0]["processing_metadata"])
     assert keys.index("mapping_eligibility") == keys.index("quality_assessment") + 1

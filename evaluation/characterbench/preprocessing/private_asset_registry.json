@@ -1,0 +1,42 @@
+{
+  "registry_schema_version": "private_asset_registry_v0.1",
+  "assets": [
+    {
+      "asset_type": "classification_lexicon",
+      "schema_version": "classification_lexicon_v0.1",
+      "artifact_version": "a1_lexicon_0.1.0",
+      "artifact_sha256": "4edff316108ea728a05dc5e5b2c5655b74c36f953a66a009f755ff7f0627741d",
+      "record_count": {
+        "membership_occurrences": 119,
+        "unique_names": 107
+      },
+      "source": {
+        "migrated_from": "legacy embedded classification rules",
+        "migration_issue": "#6"
+      },
+      "privacy_level": "private_dataset_identifiers",
+      "allowed_consumers": [
+        "characterbench_pipeline baseline classification"
+      ]
+    },
+    {
+      "asset_type": "manual_review_decisions",
+      "schema_version": "manual_review_decision_asset_v0.1",
+      "artifact_version": "characterbench_attribute_consistency_bot_2026_round1",
+      "artifact_sha256": "bdca06ffbdd25ce9aac8f8b81163fecb3c6fc4695e585d318bb1ccb8fca03780",
+      "record_count": {
+        "review_queue_records": 57,
+        "decision_entries": 114
+      },
+      "source": {
+        "migrated_from": "legacy embedded review decisions",
+        "migration_issue": "#6",
+        "source_review_queue_size": 57
+      },
+      "privacy_level": "private_review_content",
+      "allowed_consumers": [
+        "characterbench_pipeline reviewed/apply-decisions stage"
+      ]
+    }
+  ]
+}

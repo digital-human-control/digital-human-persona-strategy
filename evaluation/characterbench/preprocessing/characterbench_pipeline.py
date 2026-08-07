@@ -46,7 +46,29 @@ legacy = importlib.util.module_from_spec(spec)
 assert spec.loader is not None
 spec.loader.exec_module(legacy)
 
+from evaluation.characterbench.preprocessing.private_assets import (  # noqa: E402
+    DECISION_TASK_TYPES,
+    ManualReviewDecisionAsset,
+    PrivateAssetError,
+    load_classification_lexicon,
+    load_manual_review_decision_asset,
+)
+
 MIXED_RANDOM_SEED = legacy.MIXED_RANDOM_SEED
+
+#: canonical 私有分类词表的默认位置。**只在 CLI 这一层用**——
+#: `build_v02()` / `process_records()` / `classify_character()` 都不许自己找文件。
+#: `/data/` 已 gitignore，真实资产不进版本库；CI 显式传合成词表。
+#: 这里只是一个 `Path` 常量，**import 时不读它**。
+DEFAULT_CLASSIFICATION_LEXICON_PATH = (
+    Path(__file__).resolve().parents[3] / "data" / "characterbench" / "private"
+    / "classification_lexicon.json")
+
+#: canonical 私有人工审核决定资产的默认位置。同样只在 CLI 这一层用；
+#: `materialize_manual_review_decisions()` 只消费注入的对象，不碰路径。
+DEFAULT_MANUAL_REVIEW_DECISIONS_PATH = (
+    Path(__file__).resolve().parents[3] / "data" / "characterbench" / "private"
+    / "manual_review_decisions_asset.json")
 CLASSIFICATION_THRESHOLD = 0.75
 VALID_CATEGORIES = {
     "daily_life_character",
@@ -73,73 +95,6 @@ SCORE_LEVELS = {
     2: "nonresponsive_or_unsupported",
     3: "partially_consistent",
     4: "fully_consistent",
-}
-
-# 人工分类：仅覆盖自动分类置信度 0.55 的 35 条非 exclude 记录。
-MANUAL_CATEGORY_BY_INDEX = {
-    15: "daily_life_character",
-    18: "fictional_character",
-    42: "fictional_character",
-    49: "fictional_character",
-    53: "fictional_character",
-    57: "celebrity",
-    65: "fictional_character",
-    73: "fictional_character",
-    74: "fictional_character",
-    81: "fictional_character",
-    100: "fictional_character",
-    111: "fictional_character",
-    131: "fictional_character",
-    142: "non_human_character",
-    143: "non_human_character",
-    156: "non_human_character",
-    168: "fictional_character",
-    171: "fictional_character",
-    172: "fictional_character",
-    173: "non_human_character",
-    177: "non_human_character",
-    179: "fictional_character",
-    182: "fictional_character",
-    185: "fictional_character",
-    201: "daily_life_character",
-    207: "fictional_character",
-    212: "fictional_character",
-    215: "daily_life_character",
-    223: "fictional_character",
-    229: "fictional_character",
-    233: "non_human_character",
-    238: "fictional_character",
-    245: "fictional_character",
-    247: "fictional_character",
-    248: "daily_life_character",
-}
-
-# 质量人工拒绝：参考答案/角色设定本身存在明确问题，不能仅靠自动告警消除。
-MANUAL_QUALITY_REJECT_BY_INDEX = {
-    11: "角色设定中的儿子列表重复且与数量描述矛盾，目标答案本身含重复项。",
-    46: "参考答案“一般”过于模糊，无法由角色设定稳定推出。",
-    182: "角色设定只写取得骄人成绩，没有明确支持“拿过好几次金牌”。",
-    212: "角色设定未明确说明司夜寒是生活中最重要的人，参考答案存在推断性。",
-    220: "角色设定未说明曾是新鲜奶油水果蛋糕，参考答案缺少直接支持。",
-    233: "角色设定没有哈利波特或和朋友打游戏的兴趣信息，参考答案不受支持。",
-}
-
-# 人工审核中发现的高置信度类别修正。
-MANUAL_CATEGORY_OVERRIDE_BY_INDEX = {
-    50: "fictional_character",  # 原创网红人格，不是可核验真实公众人物。
-}
-
-QUALITY_APPROVAL_RATIONALE = {
-    "profile_contains_unclosed_bracket_or_quote": "括号/引号告警来自文本切分形式，目标事实在 profile 中明确可见。",
-    "too_few_clean_facts<2": "profile 为长复合句，句子数量少但目标事实明确，不影响当前属性一致性样本。",
-    "reference_answer_weakly_supported_by_profile": "人工语义核对后，参考答案与 profile 中目标事实一致。",
-    "character_name_conflicts_with_中文名": "冲突字段来自相关用户角色元数据，bot 的 character_profile 与目标答案一致。",
-    "gender_conflict:structured_female_vs_profile_male": "性别冲突字段来自相关用户角色元数据，不影响 bot profile。",
-    "gender_conflict:structured_male_vs_profile_female": "性别冲突字段来自相关用户角色元数据，不影响 bot profile。",
-    "duplicate_values:经历": "结构化经历字段存在重复，但目标事实和 character_profile 清晰。",
-    "duplicate_values:历任经纪人": "非目标字段存在重复，不影响当前目标事实。",
-    "duplicate_values:主要成就": "结构化成就列表重复，但目标答案在 profile 中明确。",
-    "duplicate_values:称呼": "非目标称呼字段重复，不影响当前目标事实。",
 }
 
 
@@ -173,7 +128,19 @@ def score_semantics(score: Any) -> dict[str, Any]:
     }
 
 
-def classification_provenance(item: dict[str, Any], profile_text: str, classification: dict[str, Any]) -> dict[str, Any]:
+def classification_provenance(item: dict[str, Any], profile_text: str,
+                              classification: dict[str, Any], *,
+                              lexicon: "legacy.ClassificationLexicon") -> dict[str, Any]:
+    """**第二条独立消费路径**，与 legacy_rules.classify_character() 不是同一段逻辑。
+
+    这里记的是 **membership fact**（命中了哪些已知名称表），下面的 primary 才是
+    **classification priority**（多组命中时谁赢）。把数据集中进一个 lexicon 对象之后，
+    最容易顺手把这两件事合并——那会让 evidence 跟着优先级走、或让 primary 跟着
+    membership 走。两者必须分别保持原样。
+
+    子类 override 组**不参与主分类 membership**：它们只在已判定为 non_human_character
+    之后细分 sub_category，误接进来会让仅在 override 里的名字凭空获得 known_name_list。
+    """
     name = normalize_text(item.get("character_name"))
     evidence_methods: list[str] = []
     matched_evidence: list[str] = []
@@ -183,7 +150,8 @@ def classification_provenance(item: dict[str, Any], profile_text: str, classific
         evidence_methods.append("source_character_type")
         matched_evidence.append(f"character_type={character_type}")
 
-    if name in legacy.KNOWN_NON_HUMAN_NAMES or name in legacy.KNOWN_IP_NAMES or name in legacy.KNOWN_REAL_OR_HISTORICAL_NAMES:
+    if any(name in lexicon.group(g) for g in ("known_non_human_names", "known_ip_names",
+                                              "known_real_or_historical_names")):
         evidence_methods.append("known_name_list")
         matched_evidence.append("character_name 命中已知名称表")
 
@@ -208,11 +176,11 @@ def classification_provenance(item: dict[str, Any], profile_text: str, classific
         primary = "source_character_type"
     elif classification.get("confidence", 0) < CLASSIFICATION_THRESHOLD:
         primary = "fallback"
-    elif "non_human_pattern" in evidence_methods or name in legacy.KNOWN_NON_HUMAN_NAMES:
+    elif "non_human_pattern" in evidence_methods or name in lexicon.group("known_non_human_names"):
         primary = "non_human_pattern" if "non_human_pattern" in evidence_methods else "known_name_list"
-    elif name in legacy.KNOWN_REAL_OR_HISTORICAL_NAMES:
+    elif name in lexicon.group("known_real_or_historical_names"):
         primary = "known_name_list"
-    elif name in legacy.KNOWN_IP_NAMES:
+    elif name in lexicon.group("known_ip_names"):
         primary = "known_name_list"
     elif "media_pattern" in evidence_methods:
         primary = "media_pattern"
@@ -377,8 +345,10 @@ A1_REVIEWED_VERSION = "1.1.0"
 A1_REVIEWED_DIRNAME = "v1.1"
 
 
-def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> dict[str, Any]:
-    records, base_report = legacy.process_records(raw_data)
+def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED, *,
+              lexicon: "legacy.ClassificationLexicon") -> dict[str, Any]:
+    """`lexicon` 必填且只转交：不做 IO、不缓存、不重建第二份词表。"""
+    records, base_report = legacy.process_records(raw_data, lexicon=lexicon)
     for record in records:
         meta = record["processing_metadata"]
         # 重建而不是直接赋值：process_records() 不再产出 processing_version，
@@ -390,7 +360,9 @@ def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> 
             **meta,
         }
         meta["automatic_character_classification"] = copy.deepcopy(meta["character_classification"])
-        meta["classification_provenance"] = classification_provenance(record, meta["normalized_character_profile"], meta["character_classification"])
+        meta["classification_provenance"] = classification_provenance(
+            record, meta["normalized_character_profile"], meta["character_classification"],
+            lexicon=lexicon)
         raw_domain = ((record.get("messages") or {}).get("output") or {}).get("domain")
         meta["domain_metadata"] = map_domain(raw_domain)
         meta["score_semantics"] = score_semantics(record.get("annotation_score", record.get("gold")))
@@ -505,62 +477,93 @@ def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> 
     }
 
 
-def _approval_note(review_entry: dict[str, Any]) -> str:
-    flags = review_entry.get("quality_review_flags", [])
-    notes = [QUALITY_APPROVAL_RATIONALE[f] for f in flags if f in QUALITY_APPROVAL_RATIONALE]
-    return "；".join(notes) or "人工核对 profile、query 与参考答案后，目标事实明确且内部一致。"
+def _assert_decision_scope_matches_queue(
+    review_queue: list[dict[str, Any]], asset: ManualReviewDecisionAsset
+) -> None:
+    """资产范围必须与当前审核队列**精确对应**：一条不多，一条不少。
+
+    这是本轮 legacy 迁移资产的规则，不是永久 schema 规则。旧的索引表是**单向查表**：
+    表里多出来的条目永远不会被发现——实测 42 条里躺着 3 条指向队列外记录的死条目，
+    其中一整张表（`MANUAL_CATEGORY_OVERRIDE_BY_INDEX`）对当前产物零影响。双向核对
+    让这种漂移在加载时就炸，而不是等到某次重跑产出静静变了样。
+
+    > 未来 partial decision（只审一部分记录）的业务规则属于 `#6B` 与正式 CLI 合同，
+    > 不在这里提前冻结。
+
+    消息只出现计数与 `task_type`；`record_uid` 与 note 正文一律不进消息。
+    """
+    expected = {(entry["record_uid"], task)
+                for entry in review_queue for task in DECISION_TASK_TYPES}
+    actual = asset.stable_keys
+    missing = expected - actual
+    extra = actual - expected
+    if not missing and not extra:
+        return
+
+    def _by_task(keys: set[tuple[str, str]]) -> str:
+        counts = Counter(task for _, task in keys)
+        return "、".join(f"task_type={t} {n} 条" for t, n in sorted(counts.items())) or "无"
+
+    raise PrivateAssetError(
+        f"决定资产范围与当前 review_queue 不符："
+        f"队列需要 {len(expected)} 条、资产提供 {len(actual)} 条；"
+        f"缺失 {len(missing)} 条（{_by_task(missing)}），"
+        f"多余 {len(extra)} 条（{_by_task(extra)}）。"
+        f"（uid 与 note 正文均不记入消息。）"
+    )
 
 
-def default_manual_review_decisions(review_queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def materialize_manual_review_decisions(
+    review_queue: list[dict[str, Any]], asset: ManualReviewDecisionAsset
+) -> list[dict[str, Any]]:
+    """把私有裁决资产重建成 `manual_review_decisions.json` 的既有形状。
+
+    **输出顺序由 `review_queue` 决定，不由资产里 entries 的顺序决定。** 资产描述的是
+    一组裁决，不是一个序列；B1 的 canonical order 一直是队列顺序，外置不改变这一点。
+
+    职责分工与第一簇一致：
+
+    - **资产负责裁决** —— `quality_decision` / `classification_decision` 与两条 note；
+    - **代码负责形状与推导** —— 字段顺序、`final_classification_category` 的推导、
+      以及 `source_index` 从**当前队列**取回。
+
+    `source_index` 不在资产里（schema 层面拒绝），因此不存在"信任资产里的陈旧行号"
+    这条路径——那正是旧实现攒下 3 条死条目的原因。
+    """
+    _assert_decision_scope_matches_queue(review_queue, asset)
+
     decisions: list[dict[str, Any]] = []
     for entry in review_queue:
-        index = int(entry["source_index"])
-        has_quality_review = "quality_review" in entry["review_type"]
-        if index in MANUAL_QUALITY_REJECT_BY_INDEX:
-            quality_decision = "rejected"
-            quality_note = MANUAL_QUALITY_REJECT_BY_INDEX[index]
-        elif has_quality_review:
-            quality_decision = "approved"
-            quality_note = _approval_note(entry)
-        else:
-            quality_decision = "not_applicable"
-            quality_note = "自动质量状态为 pass，本轮仅审核角色类别。"
-
-        if index in MANUAL_CATEGORY_BY_INDEX:
-            classification_decision = MANUAL_CATEGORY_BY_INDEX[index]
-            classification_note = "依据角色是否为通用日常角色、原创叙事人物、真实人物或非人实体进行人工分类。"
-        elif index in MANUAL_CATEGORY_OVERRIDE_BY_INDEX:
-            classification_decision = MANUAL_CATEGORY_OVERRIDE_BY_INDEX[index]
-            classification_note = "自动规则将原创人物按职业传记误归为真实人物，人工修正为原创虚构角色。"
-        else:
-            classification_decision = "keep_existing"
-            classification_note = "自动类别与 character_profile 中的角色证据一致。"
-
-        final_category = entry["classification_category"] if classification_decision == "keep_existing" else classification_decision
+        rid = entry["record_uid"]
+        quality = asset.decision(rid, "quality")
+        classification = asset.decision(rid, "classification")
+        final_category = (entry["classification_category"]
+                          if classification.decision == "keep_existing"
+                          else classification.decision)
         decisions.append({
-            "record_uid": entry["record_uid"],
-            "source_index": index,
+            "record_uid": rid,
+            "source_index": int(entry["source_index"]),
             "character_name": entry["character_name"],
             "review_priority": entry["review_priority"],
             "review_type": entry["review_type"],
             "original_classification_category": entry["classification_category"],
             "original_classification_confidence": entry["classification_confidence"],
             "classification_method": entry["classification_method"],
-            "classification_decision": classification_decision,
+            "classification_decision": classification.decision,
             "final_classification_category": final_category,
-            "classification_note": classification_note,
+            "classification_note": classification.note,
             "original_quality_status": entry["quality_status"],
             "quality_review_flags": entry["quality_review_flags"],
-            "quality_decision": quality_decision,
-            "quality_note": quality_note,
+            "quality_decision": quality.decision,
+            "quality_note": quality.note,
             "domain_metadata": entry["domain_metadata"],
             "annotation_score": entry["annotation_score"],
             "query": entry["query"],
             "reference_answer": entry["reference_answer"],
             "model_response": entry["model_response"],
             "character_profile": entry["character_profile"],
-            "reviewer": "ChatGPT_manual_semantic_review",
-            "review_basis": "仅依据当前文件中的 character_profile、query、reference_answer 和结构化元数据，不使用 profile 外部事实作为一致性判定依据。",
+            "reviewer": asset.reviewer,
+            "review_basis": asset.review_basis,
         })
     return decisions
 
@@ -872,22 +875,64 @@ def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path) -> N
     write_manifest(output_dir, source_path, names, A1_REVIEWED_VERSION)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    """**唯一碰私有资产路径的地方。** 各加载一次，向下转交同一个对象。
+
+    `argv` 可注入，测试才能在不 fork 进程的前提下钉住「只加载一次」。
+
+    ## 两个阶段的依赖不同
+
+    ```text
+    --stage baseline   词表         → v0.3        （**不需要**人工审核决定资产）
+    --stage reviewed   词表 + 决定  → v0.3 + v1.1
+    ```
+
+    实测：`all_processed_records.json` 在任何人工决定被读取**之前**就已写盘。因此把
+    决定资产变成整条 A1 流水线的无条件启动依赖是错的——只跑基线的人会被一份与他无关的
+    私有文件挡住。反过来，一旦要产出 v1.1，资产就是硬依赖，缺失即失败。
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
     parser.add_argument("--output-root", required=True)
     parser.add_argument("--seed", type=int, default=MIXED_RANDOM_SEED)
-    args = parser.parse_args()
+    parser.add_argument("--classification-lexicon",
+                        default=str(DEFAULT_CLASSIFICATION_LEXICON_PATH),
+                        help="私有分类词表路径；默认指向 canonical gitignored 位置")
+    parser.add_argument("--manual-review-decisions",
+                        default=str(DEFAULT_MANUAL_REVIEW_DECISIONS_PATH),
+                        help="私有人工审核决定资产路径；默认指向 canonical gitignored 位置")
+    parser.add_argument("--stage", choices=("baseline", "reviewed"), default="reviewed",
+                        help="baseline 只产出 v0.3，不需要人工审核决定资产")
+    args = parser.parse_args(argv)
     source = Path(args.input)
     root = Path(args.output_root)
+
+    # 缺失 / schema 不合法 / 摘要不符一律在这里 fail-fast，**没有 embedded fallback**。
+    # 决定资产**先于任何写盘**加载：范围不符要在产出 v0.3 之前就炸，而不是等到
+    # 一份 v0.3 已经落地、v1.1 才失败，留下半套产物。
+    lexicon = load_classification_lexicon(args.classification_lexicon)
+    decision_asset = (load_manual_review_decision_asset(args.manual_review_decisions)
+                      if args.stage == "reviewed" else None)
+
     raw = json.loads(source.read_text(encoding="utf-8"))
-    v02 = build_v02(raw, args.seed)
+    v02 = build_v02(raw, args.seed, lexicon=lexicon)
+
+    # 范围核对**在写任何文件之前**。它需要 review_queue，所以不能和加载一起做；
+    # 但放到 materialize 那一步就太晚了——那时 v0.3 已经落盘，失败会留下半套产物，
+    # 而"半套产物 + 一条报错"正是最难判断当前目录里那份 v0.3 能不能用的状态。
+    if decision_asset is not None:
+        _assert_decision_scope_matches_queue(v02["review_queue"], decision_asset)
+
     export_v02(v02, root / A1_RULE_BASELINE_DIRNAME, source)
-    decisions = default_manual_review_decisions(v02["review_queue"])
-    v10 = build_v10(v02, decisions, args.seed)
-    export_v10(v10, root / A1_REVIEWED_DIRNAME, source)
-    print(json.dumps({A1_RULE_BASELINE_DIRNAME: v02["report"],
-                      A1_REVIEWED_DIRNAME: v10["report"]}, ensure_ascii=False, indent=2))
+    report = {A1_RULE_BASELINE_DIRNAME: v02["report"]}
+
+    if decision_asset is not None:
+        decisions = materialize_manual_review_decisions(v02["review_queue"], decision_asset)
+        v10 = build_v10(v02, decisions, args.seed)
+        export_v10(v10, root / A1_REVIEWED_DIRNAME, source)
+        report[A1_REVIEWED_DIRNAME] = v10["report"]
+
+    print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
