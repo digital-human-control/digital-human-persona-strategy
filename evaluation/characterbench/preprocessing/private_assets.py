@@ -65,6 +65,14 @@ LEXICON_GROUPS = MAIN_GROUPS + OVERRIDE_GROUPS
 
 _OVERRIDE_FIELD = "non_human_subcategory_overrides"
 
+#: 词表资产允许出现的**全部**顶层字段。多一个就拒绝。
+#:
+#: 未经 version bump 就往资产里加字段，等于让同一个 `schema_version` 描述两种不同的
+#: 资产形态——下游无法据版本判断该期待什么。要加字段，先 bump schema。
+LEXICON_TOP_LEVEL_FIELDS = (
+    ("schema_version", "artifact_version", "payload_sha256") + MAIN_GROUPS + (_OVERRIDE_FIELD,)
+)
+
 
 class PrivateAssetError(Exception):
     """私有资产缺失、schema 不合法或摘要不符。
@@ -111,7 +119,7 @@ def membership_fingerprint(lexicon: ClassificationLexicon) -> str:
     return hashlib.sha256("\n".join(pairs).encode("utf-8")).hexdigest()
 
 
-def _canonical_payload_digest(raw: Mapping[str, Any]) -> str:
+def classification_lexicon_payload_sha256(raw: Mapping[str, Any]) -> str:
     """摘要**排除 `payload_sha256` 字段本身**。
 
     写进被自己哈希的对象里就是自引用：写入后内容改变、摘要随之改变，声明值立刻失效，
@@ -131,6 +139,39 @@ def _canonical_payload_digest(raw: Mapping[str, Any]) -> str:
     return hashlib.sha256(
         json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         .encode("utf-8")).hexdigest()
+
+
+def _reject_unknown_top_level(raw: Mapping[str, Any], allowed: tuple[str, ...], kind: str) -> None:
+    """顶层字段集合封口。**在摘要校验之前**做。
+
+    顺序是刻意的：若先报"摘要不符"，会把人引向"重算一下摘要就好"，而真正的问题是
+    这个字段根本不该存在。
+    """
+    extra = sorted(set(raw) - set(allowed))
+    if extra:
+        raise PrivateAssetError(
+            f"{kind}出现未登记的顶层字段 {extra}；已登记：{list(allowed)}。"
+            f"新增字段必须先 bump schema_version——否则同一个版本号会描述两种资产形态。")
+
+
+def _require_declared_sha256(raw: Mapping[str, Any], kind: str) -> str:
+    """`payload_sha256` 是**必需**字段，且必须是 64 位小写十六进制。
+
+    早先写成"声明了才校验"，于是缺失时直接采用现场计算值——那等于没有摘要：
+    任何被改动过的资产都会自洽。实测真实词表资产从生成起就没有这个字段，
+    因此词表这一侧的摘要校验从未真正生效过。
+    """
+    if "payload_sha256" not in raw:
+        raise PrivateAssetError(
+            f"{kind}缺少必需字段 payload_sha256。**不接受「没有摘要就按现场计算值」**——"
+            f"那样任何被改动过的资产都会自洽，摘要校验永远通过。")
+    declared = raw["payload_sha256"]
+    if not isinstance(declared, str) or len(declared) != 64 or \
+            any(c not in "0123456789abcdef" for c in declared):
+        raise PrivateAssetError(
+            f"{kind}的 payload_sha256 必须是 64 位小写十六进制"
+            f"（实际类型 {type(declared).__name__}；取值不记入消息）")
+    return declared
 
 
 def _read_json(path: Path, kind: str) -> dict[str, Any]:
@@ -168,12 +209,16 @@ def _require_name_list(raw: Mapping[str, Any], field: str) -> frozenset[str]:
 def load_classification_lexicon(path: Path | str) -> ClassificationLexicon:
     """加载并校验私有分类词表。路径**必须**由调用方给出。"""
     raw = _read_json(Path(path), "分类词表")
+    _reject_unknown_top_level(raw, LEXICON_TOP_LEVEL_FIELDS, "分类词表")
 
     got = raw.get("schema_version")
     if got != CLASSIFICATION_LEXICON_SCHEMA_VERSION:
         raise PrivateAssetError(
             f"schema_version 不匹配：期望 {CLASSIFICATION_LEXICON_SCHEMA_VERSION!r}，"
             f"实际 {got!r}。不同版本字段含义可能不同，拒绝按当前版本解释。")
+
+    artifact_version = _require_text(raw, "artifact_version", "分类词表")
+    declared = _require_declared_sha256(raw, "分类词表")
 
     groups: dict[str, frozenset[str]] = {g: _require_name_list(raw, g) for g in MAIN_GROUPS}
 
@@ -190,16 +235,15 @@ def load_classification_lexicon(path: Path | str) -> ClassificationLexicon:
             raise PrivateAssetError(f"{_OVERRIDE_FIELD} 缺少必需的组 {g}")
         groups[g] = _require_name_list(ov, g)
 
-    digest = _canonical_payload_digest(raw)
-    declared = raw.get("payload_sha256")
-    if declared is not None and declared != digest:
+    digest = classification_lexicon_payload_sha256(raw)
+    if declared != digest:
         raise PrivateAssetError(
             "payload_sha256 与实际内容不符——资产被改动但摘要未同步更新。"
             "（两个摘要值均不记入消息，请用离线工具比对。）")
 
     return ClassificationLexicon(
         schema_version=raw["schema_version"],
-        artifact_version=str(raw.get("artifact_version", "")),
+        artifact_version=artifact_version,
         payload_sha256=digest,
         _groups=groups,
     )
@@ -251,6 +295,13 @@ _DECISION_VALUES: dict[str, tuple[str, ...]] = {
 
 #: entry 允许出现的字段，**多一个都拒绝**。`source_index` 正是靠这条被挡在外面。
 _ENTRY_FIELDS = ("record_uid", "task_type", "decision", "note")
+
+#: 决定资产允许出现的**全部**顶层字段。与词表同一条规则：多一个就拒绝，
+#: 要加字段先 bump `schema_version`。
+DECISION_TOP_LEVEL_FIELDS = (
+    "schema_version", "artifact_version", "payload_sha256",
+    "reviewer", "review_basis", "entries",
+)
 
 
 def stable_key_digest(record_uid: str, task_type: str) -> str:
@@ -322,7 +373,7 @@ def decision_fingerprint(asset: ManualReviewDecisionAsset) -> str:
     return hashlib.sha256("\n".join(triples).encode("utf-8")).hexdigest()
 
 
-def _decision_payload_digest(raw: Mapping[str, Any]) -> str:
+def manual_review_decision_payload_sha256(raw: Mapping[str, Any]) -> str:
     """摘要**排除 `payload_sha256` 字段本身**，并把 entries 排序后参与计算。
 
     排序之后资产里 entries 的顺序不再影响身份——它描述的是一组裁决，不是一个序列。
@@ -369,6 +420,7 @@ def _duplicate_report(keys: Iterable[tuple[str, str]]) -> str:
 def load_manual_review_decision_asset(path: Path | str) -> ManualReviewDecisionAsset:
     """加载并校验私有人工审核决定资产。路径**必须**由调用方给出。"""
     raw = _read_json(Path(path), "人工审核决定")
+    _reject_unknown_top_level(raw, DECISION_TOP_LEVEL_FIELDS, "决定资产")
 
     got = raw.get("schema_version")
     if got != MANUAL_REVIEW_DECISION_SCHEMA_VERSION:
@@ -376,6 +428,8 @@ def load_manual_review_decision_asset(path: Path | str) -> ManualReviewDecisionA
             f"schema_version 不匹配：期望 {MANUAL_REVIEW_DECISION_SCHEMA_VERSION!r}，"
             f"实际 {got!r}。不同版本字段含义可能不同，拒绝按当前版本解释。")
 
+    artifact_version = _require_text(raw, "artifact_version", "决定资产")
+    declared = _require_declared_sha256(raw, "决定资产")
     reviewer = _require_text(raw, "reviewer", "决定资产")
     review_basis = _require_text(raw, "review_basis", "决定资产")
 
@@ -429,16 +483,15 @@ def load_manual_review_decision_asset(path: Path | str) -> ManualReviewDecisionA
     if len(decisions) != len(keys):
         raise PrivateAssetError(_duplicate_report(keys))
 
-    digest = _decision_payload_digest(raw)
-    declared = raw.get("payload_sha256")
-    if declared is not None and declared != digest:
+    digest = manual_review_decision_payload_sha256(raw)
+    if declared != digest:
         raise PrivateAssetError(
             "payload_sha256 与实际内容不符——资产被改动但摘要未同步更新。"
             "（两个摘要值均不记入消息，请用离线工具比对。）")
 
     return ManualReviewDecisionAsset(
         schema_version=raw["schema_version"],
-        artifact_version=str(raw.get("artifact_version", "")),
+        artifact_version=artifact_version,
         payload_sha256=digest,
         reviewer=reviewer,
         review_basis=review_basis,

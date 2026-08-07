@@ -70,6 +70,13 @@ RECORD_COUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "manual_review_decisions": ("review_queue_records", "decision_entries"),
 }
 
+#: 注册表**根节点**允许出现的全部字段。
+#:
+#: 封口必须递归：entry 顶层严格、根节点宽松，等于留了第二个入口——
+#: `{"registry_schema_version": …, "assets": […], "review_provenance": {…}}` 会照样通过，
+#: 正好绕开「不能把 `#6B` 的 provenance 偷塞进 `#6A` registry」这条门禁。
+REGISTRY_ROOT_FIELDS = ("registry_schema_version", "assets")
+
 PRIVACY_LEVELS = ("private_dataset_identifiers", "private_review_content")
 
 #: 允许出现的消费入口。**`manual_review_decisions` 不得出现 baseline 入口**——
@@ -81,7 +88,11 @@ CONSUMER_VOCABULARY = (
 
 _BASELINE_CONSUMER = "characterbench_pipeline baseline classification"
 
-_REQUIRED_SOURCE_FIELDS = ("migrated_from", "migration_issue")
+#: 每类资产的 `source` 允许出现的**全部**子字段。同样是精确集合，不是"至少包含"。
+SOURCE_FIELDS: dict[str, tuple[str, ...]] = {
+    "classification_lexicon": ("migrated_from", "migration_issue"),
+    "manual_review_decisions": ("migrated_from", "migration_issue", "source_review_queue_size"),
+}
 
 
 def _reject_pathlike(value: str, where: str) -> None:
@@ -135,12 +146,29 @@ def _validate_entry(entry: Mapping[str, Any], position: int) -> str:
     source = entry["source"]
     if not isinstance(source, dict):
         raise PrivateAssetError(f"{where}的 source 必须是对象")
-    for field in _REQUIRED_SOURCE_FIELDS:
-        if field not in source:
-            raise PrivateAssetError(f"{where}的 source 缺少 {field}")
+    expected_source = SOURCE_FIELDS[asset_type]
+    if tuple(sorted(source)) != tuple(sorted(expected_source)):
+        missing = sorted(set(expected_source) - set(source))
+        extra = sorted(set(source) - set(expected_source))
+        raise PrivateAssetError(
+            f"{where}的 source 子字段应精确为 {list(expected_source)}；"
+            f"缺少 {missing}，多出 {extra}。source 与 entry 顶层同一条规则：多一个就拒绝。")
     for key, value in source.items():
         if isinstance(value, str):
             _reject_pathlike(value, f"{where}的 source.{key}")
+
+    if asset_type == "manual_review_decisions":
+        size = source["source_review_queue_size"]
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            raise PrivateAssetError(
+                f"{where}的 source.source_review_queue_size 必须是正整数"
+                f"（实际类型 {type(size).__name__}）")
+        # 两处描述同一个事实，必须由校验器绑定。此前这条一致性只写在测试里，
+        # 而测试只覆盖仓库里那一份注册表——换一份就没人检查了。
+        if size != counts["review_queue_records"]:
+            raise PrivateAssetError(
+                f"{where}的 source.source_review_queue_size={size} 与 "
+                f"record_count.review_queue_records={counts['review_queue_records']} 不一致")
 
     if entry["privacy_level"] not in PRIVACY_LEVELS:
         raise PrivateAssetError(
@@ -171,6 +199,12 @@ def load_private_asset_registry(path: Path | str = DEFAULT_REGISTRY_PATH) -> dic
         raise PrivateAssetError(f"注册表 {p.name} 不是合法 JSON：{type(exc).__name__}") from None
     if not isinstance(raw, dict):
         raise PrivateAssetError(f"注册表 {p.name} 顶层必须是对象")
+
+    extra_root = sorted(set(raw) - set(REGISTRY_ROOT_FIELDS))
+    if extra_root:
+        raise PrivateAssetError(
+            f"注册表根节点出现未登记字段 {extra_root}；已登记：{list(REGISTRY_ROOT_FIELDS)}。"
+            f"七项登记不长成杂物抽屉这条约束必须递归成立，不能只在 entry 顶层成立。")
 
     got = raw.get("registry_schema_version")
     if got != REGISTRY_SCHEMA_VERSION:

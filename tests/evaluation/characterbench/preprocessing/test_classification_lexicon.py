@@ -45,6 +45,7 @@ from evaluation.characterbench.preprocessing.private_assets import (
     CLASSIFICATION_LEXICON_SCHEMA_VERSION,
     LEXICON_GROUPS,
     PrivateAssetError,
+    classification_lexicon_payload_sha256,
     load_classification_lexicon,
     membership_fingerprint,
 )
@@ -86,10 +87,23 @@ def _asset(**overrides) -> dict:
     return base
 
 
+def _seal(payload: dict, digest) -> dict:
+    """写盘前补上 `payload_sha256`。
+
+    **在写盘这一层封装，不在构造那一层**：很多用例先造一份合法资产、再故意破坏它，
+    若在构造时算摘要，破坏动作会连带让摘要失配，失败原因就从"字段非法"变成
+    "摘要不符"，测的东西被悄悄换掉了。显式设过 `payload_sha256` 的用例保持原值。
+    """
+    payload = dict(payload)
+    payload.setdefault("payload_sha256", digest(payload))
+    return payload
+
+
 def write_asset(tmp_path: Path, payload: dict | None = None, name: str = "lexicon.json") -> Path:
     p = tmp_path / name
-    p.write_text(json.dumps(payload if payload is not None else _asset(),
-                            ensure_ascii=False, indent=2), encoding="utf-8")
+    sealed = _seal(payload if payload is not None else _asset(),
+                   classification_lexicon_payload_sha256)
+    p.write_text(json.dumps(sealed, ensure_ascii=False, indent=2), encoding="utf-8")
     return p
 
 

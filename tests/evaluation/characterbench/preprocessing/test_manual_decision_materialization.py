@@ -44,8 +44,10 @@ from evaluation.characterbench.preprocessing.private_assets import (
     MANUAL_REVIEW_DECISION_SCHEMA_VERSION,
     OVERRIDE_GROUPS,
     PrivateAssetError,
+    classification_lexicon_payload_sha256,
     load_classification_lexicon,
     load_manual_review_decision_asset,
+    manual_review_decision_payload_sha256,
 )
 
 PROFILE_SENTINEL = "SENTINEL_PROFILE_MUST_NOT_LEAK"
@@ -84,12 +86,14 @@ def _record(name: str, profile: str) -> dict:
 @pytest.fixture
 def lexicon(tmp_path):
     p = tmp_path / "lex.json"
-    p.write_text(json.dumps({
+    payload = {
         "schema_version": CLASSIFICATION_LEXICON_SCHEMA_VERSION,
         "artifact_version": "mat-0.1",
         "known_ip_names": [], "known_real_or_historical_names": [], "known_non_human_names": [],
         "non_human_subcategory_overrides": {g: [] for g in OVERRIDE_GROUPS},
-    }, ensure_ascii=False), encoding="utf-8")
+    }
+    payload["payload_sha256"] = classification_lexicon_payload_sha256(payload)
+    p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return load_classification_lexicon(p)
 
 
@@ -143,7 +147,10 @@ def _asset_payload(queue: list[dict], verdicts: dict[tuple[str, str], str] | Non
 
 
 def _write_asset(tmp_path: Path, payload: dict, name: str = "asset.json"):
+    """写盘前补 `payload_sha256`——顺序扰动用例正是靠"重算摘要"证明顺序不影响身份。"""
     p = tmp_path / name
+    payload = dict(payload)
+    payload.setdefault("payload_sha256", manual_review_decision_payload_sha256(payload))
     p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return load_manual_review_decision_asset(p)
 

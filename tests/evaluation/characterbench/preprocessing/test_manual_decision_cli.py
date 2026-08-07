@@ -32,6 +32,8 @@ from evaluation.characterbench.preprocessing.private_assets import (
     DECISION_TASK_TYPES,
     MANUAL_REVIEW_DECISION_SCHEMA_VERSION,
     OVERRIDE_GROUPS,
+    classification_lexicon_payload_sha256,
+    manual_review_decision_payload_sha256,
 )
 
 _REPO = Path(__file__).resolve().parents[4]
@@ -77,12 +79,14 @@ def _raw_input(tmp_path: Path) -> Path:
 
 def _lexicon_file(tmp_path: Path) -> Path:
     p = tmp_path / "lex.json"
-    p.write_text(json.dumps({
+    payload = {
         "schema_version": CLASSIFICATION_LEXICON_SCHEMA_VERSION,
         "artifact_version": "cli-dec-0.1",
         "known_ip_names": [], "known_real_or_historical_names": [], "known_non_human_names": [],
         "non_human_subcategory_overrides": {g: [] for g in OVERRIDE_GROUPS},
-    }, ensure_ascii=False), encoding="utf-8")
+    }
+    payload["payload_sha256"] = classification_lexicon_payload_sha256(payload)
+    p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return p
 
 
@@ -95,13 +99,15 @@ def _asset_file(tmp_path: Path, queue: list[dict], name: str = "asset.json") -> 
         for e in queue for task in DECISION_TASK_TYPES
     ]
     p = tmp_path / name
-    p.write_text(json.dumps({
+    payload = {
         "schema_version": MANUAL_REVIEW_DECISION_SCHEMA_VERSION,
         "artifact_version": "cli-dec-0.1",
         "reviewer": "SYNTHETIC_REVIEWER",
         "review_basis": "合成测试用审核依据说明。",
         "entries": entries,
-    }, ensure_ascii=False), encoding="utf-8")
+    }
+    payload["payload_sha256"] = manual_review_decision_payload_sha256(payload)
+    p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return p
 
 

@@ -23,6 +23,7 @@ from evaluation.characterbench.preprocessing import characterbench_pipeline as p
 from evaluation.characterbench.preprocessing.private_assets import (
     CLASSIFICATION_LEXICON_SCHEMA_VERSION,
     OVERRIDE_GROUPS,
+    classification_lexicon_payload_sha256,
 )
 
 _REPO = Path(__file__).resolve().parents[4]
@@ -33,15 +34,22 @@ LONG_PROFILE = "这是一段足够长的合成 profile 文本，用于通过最�
 
 def _lexicon_file(tmp_path: Path) -> Path:
     p = tmp_path / "lex.json"
-    p.write_text(json.dumps({
+    p.write_text(json.dumps(_sealed({
         "schema_version": CLASSIFICATION_LEXICON_SCHEMA_VERSION,
         "artifact_version": "cli-test-0.1",
         "known_ip_names": [SYN],
         "known_real_or_historical_names": [],
         "known_non_human_names": [],
         "non_human_subcategory_overrides": {g: [] for g in OVERRIDE_GROUPS},
-    }, ensure_ascii=False), encoding="utf-8")
+    }), ensure_ascii=False), encoding="utf-8")
     return p
+
+
+def _sealed(payload: dict) -> dict:
+    """写盘前补 `payload_sha256`；已显式设值的用例保持原值。"""
+    payload = dict(payload)
+    payload.setdefault("payload_sha256", classification_lexicon_payload_sha256(payload))
+    return payload
 
 
 def _input_file(tmp_path: Path) -> Path:
@@ -156,14 +164,14 @@ def test_cli_fails_fast_when_the_asset_is_missing(tmp_path):
 def test_cli_error_contains_no_lexicon_members(tmp_path):
     """错误信息只允许出现路径 / 版本 / 摘要类元数据，**不得出现成员内容**。"""
     bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({
+    bad.write_text(json.dumps(_sealed({
         "schema_version": CLASSIFICATION_LEXICON_SCHEMA_VERSION,
         "artifact_version": "x",
         "known_ip_names": [SYN, SYN],                  # 重复 → 必失败
         "known_real_or_historical_names": [],
         "known_non_human_names": [],
         "non_human_subcategory_overrides": {g: [] for g in OVERRIDE_GROUPS},
-    }, ensure_ascii=False), encoding="utf-8")
+    }), ensure_ascii=False), encoding="utf-8")
     out = _run(tmp_path, "--classification-lexicon", str(bad), expect_ok=False)
     assert out.returncode != 0
     blob = out.stderr + out.stdout

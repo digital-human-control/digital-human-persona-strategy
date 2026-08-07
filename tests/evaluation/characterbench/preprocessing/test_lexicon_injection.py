@@ -42,6 +42,7 @@ from evaluation.characterbench.preprocessing import legacy_rules as legacy
 from evaluation.characterbench.preprocessing.private_assets import (
     CLASSIFICATION_LEXICON_SCHEMA_VERSION,
     OVERRIDE_GROUPS,
+    classification_lexicon_payload_sha256,
     load_classification_lexicon,
 )
 
@@ -53,6 +54,8 @@ NEUTRAL_PROFILE = "这是一段中性的合成描述文本，用于测试，不�
 
 def _write(tmp_path: Path, payload: dict, name: str = "lex.json") -> Path:
     p = tmp_path / name
+    payload = dict(payload)
+    payload.setdefault("payload_sha256", classification_lexicon_payload_sha256(payload))
     p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return p
 

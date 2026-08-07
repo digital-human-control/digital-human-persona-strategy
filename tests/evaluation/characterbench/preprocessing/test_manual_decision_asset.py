@@ -56,6 +56,7 @@ from evaluation.characterbench.preprocessing.private_assets import (
     PrivateAssetError,
     decision_fingerprint,
     load_manual_review_decision_asset,
+    manual_review_decision_payload_sha256,
 )
 
 UID_A = "aaaaaaaaaaaa"
@@ -88,7 +89,15 @@ def _payload(entries: list[dict] | None = None, **over) -> dict:
 
 
 def _write(tmp_path: Path, payload: dict, name: str = "decisions.json") -> Path:
+    """写盘前补 `payload_sha256`。
+
+    **在写盘这一层封装，不在构造那一层**：很多用例先造一份合法资产、再故意破坏它，
+    若在构造时算摘要，破坏动作会连带让摘要失配，失败原因就从"字段非法"变成
+    "摘要不符"，测的东西被悄悄换掉了。显式设过 `payload_sha256` 的用例保持原值。
+    """
     p = tmp_path / name
+    payload = dict(payload)
+    payload.setdefault("payload_sha256", manual_review_decision_payload_sha256(payload))
     p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return p
 
