@@ -101,9 +101,9 @@ def test_run_layer1_without_args_prints_usage():
 def test_shared_writer_is_importable_from_repo_root():
     """共享 writer 必须能从仓库根以绝对路径导入。
 
-    `legacy_rules.py` 用的是绝对导入（它被 `characterbench_pipeline.py:35` 通过
-    `spec_from_file_location` 按文件路径加载，没有包上下文，相对导入会直接
-    ImportError）。这条钉住那个绝对导入路径本身有效。
+    `legacy_rules.py` 用的是绝对导入。这最初是被迫的——它曾被 `spec_from_file_location`
+    按文件路径加载，没有包上下文，相对导入会直接 ImportError。`#6B-1` 消除了那条加载
+    路径之后，绝对导入成了保留的选择；这条仍然钉住那个绝对导入路径本身有效。
     """
     proc = subprocess.run(
         [sys.executable, "-c",

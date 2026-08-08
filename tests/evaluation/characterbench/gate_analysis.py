@@ -26,8 +26,13 @@ from enum import Enum
 #: 冻结 serializer 的名字。
 SHARED_WRITER = "write_characterbench_pipeline_json_v1"
 
-#: `SHARED_WRITER` 只允许来自这两处（相对导入用于包内模块；绝对导入用于
-#: `legacy_rules.py`，它被 `spec_from_file_location` 按文件路径加载，没有包上下文）。
+#: `SHARED_WRITER` 只允许来自这两处：相对导入用于包内模块，绝对导入用于
+#: `legacy_rules.py`。
+#:
+#: 绝对导入最初是**被迫**的——`legacy_rules.py` 曾被 `spec_from_file_location` 按文件
+#: 路径加载，没有包上下文，相对导入会直接 ImportError。`#6B-1` 消除了那条加载路径，
+#: 该模块现在只经由正常包导入进入内存，绝对导入变成**保留的选择**而不是必需。
+#: **取值与判定不变**：两种来源都合法，`legacy_rules.py` 也未改写导入形式。
 ALLOWED_WRITER_ORIGINS = ("..artifact_io", "evaluation.characterbench.artifact_io")
 
 #: 可以静态确认钉住 LF 的 newline 值。`None` 不在其中——它就是会做平台翻译的默认值。
@@ -48,8 +53,11 @@ _FORBIDDEN_ATTRS = frozenset({"fdopen", "FileIO", "open_osfhandle"})
 
 #: 动态导入入口。`x = __import__("io")` 与 `x = importlib.import_module("io")` 让
 #: 一个模块对象绑定到普通局部名，之后 `x.open(...)` 在 AST 上与 `path.open(...)`
-#: 完全同形。受控模块里动态导入已经是活的惯用法（`__import__("random").Random`、
-#: `importlib.util.spec_from_file_location`），只是目前没落到 `open` 上。
+#: 完全同形。受控模块里动态导入仍是活的惯用法——`characterbench_pipeline.py` 的
+#: `__import__("random").Random(seed)`——只是目前没落到 `open` 上。
+#:
+#: （`importlib.util.spec_from_file_location` 曾是第二个例子，已由 `#6B-1` 移除；
+#: 移除前核对过上一个例子仍然存在，本条门禁的存在理由没有被抽空。）
 _DYNAMIC_IMPORT_FUNCS = frozenset({"__import__", "import_module"})
 
 #: 文本写模式的判据：含其中之一即可写。不能只认 "w"——改成 "a"（追加）或

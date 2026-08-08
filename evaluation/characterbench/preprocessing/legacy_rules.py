@@ -29,13 +29,19 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
-# 绝对导入，不能用相对导入：characterbench_pipeline.py:35 通过
-# spec_from_file_location("legacy_rules", ...) 按文件路径加载本模块，
+# 绝对导入。**原因已经变了，形式保持不变。**
+#
+# 从前 characterbench_pipeline.py 用 spec_from_file_location 按文件路径加载本模块，
 # 加载出来的模块没有包上下文，`from ..artifact_io import ...` 会直接
-# ImportError: attempted relative import with no known parent package。
+# ImportError: attempted relative import with no known parent package——那时绝对导入
+# 是**唯一可行**的写法。`#6B-1` 消除了那条加载路径，本模块现在只经由正常包导入进入
+# 内存，相对导入在技术上已经可行。
+#
+# 仍然保持绝对导入：改写导入形式是独立的行为变更，需要自己的字节等价验证，
+# 不该混进"只消除第二个模块副本"这一步。gate_analysis.ALLOWED_WRITER_ORIGINS
+# 同时接受相对与绝对两种来源，因此保持现状不会触发门禁。
 from evaluation.characterbench.artifact_io import write_characterbench_pipeline_json_v1
-# 同上，必须绝对导入。第一版这里写成 `from .private_assets import ...`，
-# 立刻触发了上面那段注释预警的 ImportError。
+# 同上，保持绝对导入。
 from evaluation.characterbench.preprocessing.private_assets import (
     ClassificationLexicon,
     load_classification_lexicon,
