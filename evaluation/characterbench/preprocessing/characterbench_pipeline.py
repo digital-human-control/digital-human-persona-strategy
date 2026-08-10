@@ -1026,17 +1026,21 @@ def main(argv: list[str] | None = None) -> None:
     ## 全部校验通过之后才写盘
 
     ```text
-    load → build v0.3 → scope check → materialize → build v1.2 → provenance check
+    load → build v0.3 → scope check → materialize → build v1.2
+         → preflight（两条链的 processing_version + provenance）
          → export v0.3 → export v1.2
     ```
 
     `export_v02()` 刻意排在 `build_v10()` **之后**：否则 `build_v10()` 之后才发现的
     问题会留下一份孤立的 v0.3，而"半套产物 + 一条报错"正是最难判断当前目录里那份
-    v0.3 能不能用的状态。仓库已在 scope mismatch 上禁止半套产物，这里保持同一原则。
+    v0.3 能不能用的状态。
 
-    **保证的边界**：这条顺序保证「**校验**失败不留下任何产物」，不是「永不产生半套
-    产物」——`export_v10()` 中途的 I/O 错误仍可能留下已写好的 v0.3。写盘原子性需要
-    另一套机制，不在本步范围内。
+    **保证的边界要说准**，两条都不属于这条顺序的承诺：
+
+    1. 它保证「**本次运行**在校验失败前不写任何文件」，**不保证** output root 最终为
+       空——复用一个已含旧产物的目录时，那些旧文件当然还在。
+    2. 它**不保证**「永不产生半套产物」：`export_v10()` 中途的 I/O 错误仍可能留下已
+       写好的 v0.3。写盘原子性需要另一套机制，不在本步范围内。
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
@@ -1045,9 +1049,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--classification-lexicon",
                         default=str(DEFAULT_CLASSIFICATION_LEXICON_PATH),
                         help="私有分类词表路径；默认指向 canonical gitignored 位置")
-    parser.add_argument("--manual-review-decisions",
-                        default=str(DEFAULT_MANUAL_REVIEW_DECISIONS_PATH),
-                        help="私有人工审核决定资产路径；默认指向 canonical gitignored 位置")
+    # **默认 None，不是 canonical 路径。** 若给它一个默认路径，"显式传了决定文件但
+    # 忘了 --stage apply-decisions"就会静默降级：exit 0、决定文件完全没被使用、只产
+    # baseline。那比响亮地失败危险得多——尤其 `#6A` 时代恰好存在"不写 --stage、只传
+    # 决定文件"这种调用方式。canonical 默认值改为**只在 apply-decisions 分支里解析**。
+    parser.add_argument("--manual-review-decisions", default=None,
+                        help="私有人工审核决定资产路径；仅在 --stage apply-decisions 下有效，"
+                             "省略时使用 canonical gitignored 位置")
     parser.add_argument("--stage", choices=STAGE_CHOICES, default=DEFAULT_STAGE,
                         help="baseline（默认）只产出 v0.3，不需要人工审核决定资产；"
                              "apply-decisions 额外产出 v1.2，决定资产为硬依赖")
@@ -1055,10 +1063,20 @@ def main(argv: list[str] | None = None) -> None:
     source = Path(args.input)
     root = Path(args.output_root)
 
+    # 写了决定文件却忘了 --stage apply-decisions 时**响亮失败**，不静默降级。
+    # 与"不给 reviewed 留隐式别名"同一条原则：不维护一套没被文档化的隐藏行为。
+    if args.stage != STAGE_APPLY_DECISIONS and args.manual_review_decisions is not None:
+        parser.error(f"--manual-review-decisions 只在 --stage {STAGE_APPLY_DECISIONS} 下有效；"
+                     f"当前 --stage {args.stage}，该文件不会被使用")
+
     # 缺失 / schema 不合法 / 摘要不符一律在这里 fail-fast，**没有 embedded fallback**。
     lexicon = load_classification_lexicon(args.classification_lexicon)
-    decision_asset = (load_manual_review_decision_asset(args.manual_review_decisions)
-                      if args.stage == STAGE_APPLY_DECISIONS else None)
+    decision_asset = None
+    if args.stage == STAGE_APPLY_DECISIONS:
+        decision_path = (args.manual_review_decisions
+                         if args.manual_review_decisions is not None
+                         else str(DEFAULT_MANUAL_REVIEW_DECISIONS_PATH))
+        decision_asset = load_manual_review_decision_asset(decision_path)
 
     raw = json.loads(source.read_text(encoding="utf-8"))
     v02 = build_v02(raw, args.seed, lexicon=lexicon)
@@ -1069,11 +1087,20 @@ def main(argv: list[str] | None = None) -> None:
         _assert_decision_scope_matches_queue(v02["review_queue"], decision_asset)
         decisions = materialize_manual_review_decisions(v02["review_queue"], decision_asset)
         v10 = build_v10(v02, decisions, args.seed, asset=decision_asset)
+
+    # ---- preflight：**两条链的全部发布断言都在这里跑一遍，然后才开始写盘** ----
+    #
+    # 只前置 provenance 是不够的：`processing_version` 若只留在 export 出口，一条错误
+    # 的 v1.2 版本号会让 export_v02() 先成功（v0.3 已落地）、export_v10() 才失败，仍然
+    # 留下孤立的 v0.3。实测确认过这个缺口，因此两条断言一并前置。
+    #
+    # export_v02 / export_v10 内部的同名断言**保留**，守的是绕过 main() 的调用方。
+    _assert_processing_version(v02["records"], A1_RULE_BASELINE_VERSION)
+    if v10 is not None:
+        _assert_processing_version(v10["records"], A1_REVIEWED_VERSION)
         _assert_review_provenance(v10["records"])
         report[A1_REVIEWED_DIRNAME] = v10["report"]
 
-    # **两条链都构建并校验通过之后**才开始写盘。任何一条校验失败时，磁盘上不会留下
-    # 半套产物——事后无法从目录状态判断那份 v0.3 是本次成功产出的还是上次失败残留的。
     export_v02(v02, root / A1_RULE_BASELINE_DIRNAME, source)
     if v10 is not None:
         export_v10(v10, root / A1_REVIEWED_DIRNAME, source)

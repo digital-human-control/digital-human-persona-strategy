@@ -212,14 +212,21 @@ def test_retired_stage_name_is_rejected(tmp_path):
 # --------------------------------------------------- 2 · 默认不碰私有决定资产
 
 
-def test_default_run_never_reads_the_decision_asset(tmp_path):
-    """**不传 `--stage` 时成功产出 v0.3，且完全不读决定资产。**
+def test_default_run_never_reads_the_decision_asset(tmp_path, monkeypatch):
+    """**不传 `--stage` 时成功产出 v0.3，且加载器一次都没被调用。**
 
-    强形式：把 `--manual-review-decisions` 指向一个**不存在**的路径。若默认阶段仍会
-    加载它，这条必然失败。只断言"默认能跑通"是不够的——canonical 默认路径在持有
-    真实资产的机器上是存在的，那样的绿证明不了"没有读取"。
+    早先的写法是把 `--manual-review-decisions` 指向一个不存在的路径再看命令是否成功；
+    那条路现在被"决定文件参数不得被静默忽略"这条合同关掉了——传了该参数就必须响亮
+    失败。所以改用更强的证明：**数加载器调用次数**。
+
+    "默认能跑通"本身不够：canonical 默认路径在持有真实资产的机器上是存在的，那样的
+    绿证明不了"没有读取"。调用计数为 0 才证明得了。
     """
-    _run(tmp_path, out="dflt", decisions=str(tmp_path / "absent.json"))
+    calls: list[str] = []
+    monkeypatch.setattr(pipeline, "load_manual_review_decision_asset",
+                        lambda path: calls.append(str(path)))
+    pipeline.main(_argv(tmp_path, out="dflt"))
+    assert calls == [], f"默认阶段读取了决定资产：{calls}"
     assert (tmp_path / "dflt" / "v0.3" / "all_processed_records.json").is_file()
     assert not (tmp_path / "dflt" / pipeline.A1_REVIEWED_DIRNAME).exists(), \
         "默认阶段不得产出 reviewed 产物"
@@ -227,8 +234,8 @@ def test_default_run_never_reads_the_decision_asset(tmp_path):
 
 def test_explicit_baseline_matches_the_default(tmp_path):
     """显式 `--stage baseline` 与不传 `--stage` 产出**逐字节相同**。"""
-    _run(tmp_path, out="a", decisions=str(tmp_path / "absent.json"))
-    _run(tmp_path, "--stage", "baseline", out="b", decisions=str(tmp_path / "absent.json"))
+    _run(tmp_path, out="a")
+    _run(tmp_path, "--stage", "baseline", out="b")
     assert _files(tmp_path / "a") == _files(tmp_path / "b")
 
 
@@ -265,7 +272,7 @@ def test_baseline_v03_is_byte_identical_under_both_stages(tmp_path):
     v0.3 的内容不该因此变化——这条把"不该"变成"已证"，且不需要真实数据。
     """
     asset = _asset_file(tmp_path, _queue(tmp_path))
-    _run(tmp_path, "--stage", "baseline", out="only", decisions=str(tmp_path / "absent.json"))
+    _run(tmp_path, "--stage", "baseline", out="only")
     _run(tmp_path, "--stage", "apply-decisions", out="full", decisions=str(asset))
     assert _files(tmp_path / "only" / "v0.3") == _files(tmp_path / "full" / "v0.3")
 
@@ -310,11 +317,24 @@ def test_incomplete_provenance_fails_before_anything_is_written(tmp_path, monkey
 
 
 def test_provenance_guard_also_runs_at_the_release_exit(tmp_path):
-    """发布出口保留同一条断言——三层里的最后一层，防止绕过 `main()` 的调用方。"""
-    records = [{"processing_metadata": {"manual_review": {"status": "approved"},
-                                        "review_provenance": {"schema_version": "x"}}}]
+    """发布出口保留同一条断言——三层里的最后一层，防止绕过 `main()` 的调用方。
+
+    **必须真的调用 `export_v10()`**，不能只调 `_assert_review_provenance()`。后者只
+    证明"这个函数会抛"，不证明"export 路径上挂着它"——有人把那行从 `export_v10()`
+    删掉，生产合同已经坏了而测试仍然全绿。这正是 `#55` / `#56` 一路在防的
+    「测试看似存在、实际没钉住调用路径」。
+
+    `processing_version` 故意给对：否则版本断言会先炸，本条又会因为更早的错误而误绿。
+    guard 在 `mkdir()` 之前跑，所以 fixture 不需要完整到能真正导出。
+    """
+    records = [{"processing_metadata": {
+        "processing_version": pipeline.A1_REVIEWED_VERSION,
+        "manual_review": {"status": "approved"},
+        "review_provenance": {"schema_version": "x"}}}]
+    out = tmp_path / "exit"
     with pytest.raises(ValueError, match="review_provenance"):
-        pipeline._assert_review_provenance(records)
+        pipeline.export_v10({"records": records}, out, tmp_path / "src.json")
+    assert not out.exists(), "断言必须早于 mkdir()，否则失败也会留下目录"
 
 
 # ------------------------------------- 5 · report 的 reviewer 来自资产而非字面量
@@ -338,3 +358,83 @@ def test_report_reviewer_comes_from_the_decision_asset(tmp_path):
         "report 的 reviewer 没有跟随注入的资产；它又变回了第二权威")
     assert LEGACY_HARDCODED_REVIEWER not in json.dumps(report, ensure_ascii=False), (
         "退役的硬编码 reviewer 字面量又出现在报告里")
+
+
+# ------------------------------- 6 · preflight 覆盖两条链的全部发布断言
+
+
+def test_bad_reviewed_version_leaves_no_artifacts(tmp_path, monkeypatch):
+    """v1.2 版本号错 → **v0.3 也不得写出**。
+
+    只前置 provenance 是不够的：`processing_version` 若只留在 export 出口，
+    `export_v02()` 会先成功、`export_v10()` 才失败，仍然留下孤立的 v0.3。
+    实测确认过这个缺口，本条把它钉住。
+    """
+    asset = _asset_file(tmp_path, _queue(tmp_path))
+    real = pipeline.build_v10
+
+    def wrong_version(*a, **k):
+        result = real(*a, **k)
+        result["records"][0]["processing_metadata"]["processing_version"] = "9.9.9"
+        return result
+
+    monkeypatch.setattr(pipeline, "build_v10", wrong_version)
+    out = tmp_path / "verfail"
+    with pytest.raises(ValueError, match="processing_version"):
+        pipeline.main(_argv(tmp_path, "--stage", "apply-decisions",
+                            out="verfail", decisions=str(asset)))
+    assert not out.exists() or not any(out.rglob("*")), \
+        "版本断言失败后仍写出了产物；两条链的发布断言都必须早于任何 export"
+
+
+def test_validation_failure_writes_nothing_but_does_not_clean_the_output_root(tmp_path):
+    """**边界：本次运行零写入 ≠ output root 为空。**
+
+    复用一个已含旧产物的目录时，那些旧文件当然还在——校验失败只保证"本次运行没写
+    任何东西"，不保证目录被清空。把这条写成测试，免得正文把 zero-writes 误述成
+    "directory must be empty"。
+    """
+    truncated = _asset_file(tmp_path, _queue(tmp_path)[:1], "short.json")
+    out = tmp_path / "reused"
+    (out / "v0.3").mkdir(parents=True)
+    sentinel = out / "v0.3" / "previous_run.json"
+    sentinel.write_bytes(b'{"from": "an earlier run"}')
+
+    _run(tmp_path, "--stage", "apply-decisions", out="reused",
+         decisions=str(truncated), expect_ok=False)
+
+    assert sentinel.read_bytes() == b'{"from": "an earlier run"}', "已存在的文件被改动了"
+    assert sorted(p.name for p in (out / "v0.3").iterdir()) == ["previous_run.json"], \
+        "本次运行不该向 output root 写入任何新文件"
+
+
+# --------------------------- 7 · 决定文件参数不得被静默忽略
+
+
+def test_decision_path_under_baseline_fails_loudly(tmp_path):
+    """写了 `--manual-review-decisions` 却没写 `--stage apply-decisions` → **响亮失败**。
+
+    与"不给 `reviewed` 留隐式别名"同一条原则：不维护一套没被文档化的隐藏行为。
+
+    静默降级比 breaking change 更危险——`#6A` 时代恰好存在"不写 `--stage`、只传决定
+    文件"这种调用方式；若默认 baseline 把该参数无声忽略，同一条旧命令会 exit 0、
+    决定文件完全没被使用、只产 baseline，而调用者以为自己拿到了 reviewed 产物。
+    """
+    proc = _run(tmp_path, decisions=str(tmp_path / "whatever.json"),
+                out="silent", expect_ok=False)
+    assert not (tmp_path / "silent").exists(), "被拒绝的命令不得产出任何东西"
+    assert "--manual-review-decisions" in (proc.stderr + proc.stdout)
+
+
+def test_apply_decisions_falls_back_to_the_canonical_default_path(tmp_path, monkeypatch):
+    """省略路径时仍解析 canonical 默认位置——默认值只是移出 argparse，没有消失。"""
+    seen: list[str] = []
+
+    def spy(path):
+        seen.append(str(path))
+        raise AssertionError("stop-after-resolve")
+
+    monkeypatch.setattr(pipeline, "load_manual_review_decision_asset", spy)
+    with pytest.raises(AssertionError, match="stop-after-resolve"):
+        pipeline.main(_argv(tmp_path, "--stage", "apply-decisions", out="canon"))
+    assert seen == [str(pipeline.DEFAULT_MANUAL_REVIEW_DECISIONS_PATH)]

@@ -7,15 +7,20 @@
 --stage apply-decisions  词表 + 决定  → v0.3 + v1.2  （缺资产即失败）
 ```
 
-实测依据：`all_processed_records.json` 在任何人工决定被读取**之前**就已写盘。把决定
-资产做成整条 A1 流水线的无条件启动依赖，只会让"只想跑基线"的人被一份与他无关的私有
-文件挡住；而一旦要产出 v1.2，它就是硬依赖。
+baseline 的构建与发布**不依赖**人工决定资产；apply-decisions 则必须在**任何产物写盘
+之前**加载并验证它。把决定资产做成整条 A1 流水线的无条件启动依赖是错的——只想跑基线
+的人会被一份与他无关的私有文件挡住；而一旦要产出 v1.2，它就是硬依赖。
+
+> 这段在 `#6B-3b` 之前写的是「`all_processed_records.json` 在任何人工决定被读取之前
+> 就已写盘」。那在当时为真，`#6B-3b` 把 export 全部挪到两条链构建并校验之后，它就
+> 变成了假话。**执行顺序变了，解释顺序的文字必须同一个 PR 里跟着改**，否则留下的是
+> 一条描述不存在行为的说明。
 
 ## 失败必须发生在写盘之前
 
 范围不符时若先写出 v0.3 再报错，磁盘上会留下**半套产物**——事后没人能从目录状态判断
-那份 v0.3 是"这次成功产出的"还是"上次失败留下的"。所以范围核对排在
-`export_v02()` 之前。
+那份 v0.3 是"这次成功产出的"还是"上次失败留下的"。所以范围核对与全部发布断言都排在
+任何 `export_*()` 之前。
 """
 from __future__ import annotations
 
@@ -167,11 +172,14 @@ def test_baseline_is_the_default_stage(tmp_path):
     不是比 `#6` 验收更高一级的永久合同。验收要求的是「默认只生成规则基线」，
     因为产出 apply-decisions 需要一份大多数环境都没有的私有资产。
 
-    仍然是行为证明而不是读 help 文本：把决定资产指向一个不存在的文件；若默认仍是
-    apply-decisions，这条命令会失败。它成功，才说明默认确实不碰资产。
+    仍然是行为证明而不是读 help 文本：**什么参数都不传**。若默认仍是 apply-decisions，
+    命令会去加载 canonical 决定资产——在 CI 上因缺文件而失败，在持有资产的机器上则会
+    产出 v1.2。两种环境下这条都能证伪，不依赖"本机恰好没有资产"。
+
+    （不再用"指向不存在的决定文件"那种写法：`#6B-3b` 起，baseline 下传该参数本身就
+    是响亮失败，见 `test_cli_stage_contract.py::test_decision_path_under_baseline_fails_loudly`。）
     """
-    _run(tmp_path, "--manual-review-decisions", str(tmp_path / "absent.json"),
-         out="defaulted")
+    _run(tmp_path, out="defaulted")
     assert (tmp_path / "defaulted" / "v0.3" / "all_processed_records.json").is_file()
     assert not (tmp_path / "defaulted" / "v1.2").exists()
 
