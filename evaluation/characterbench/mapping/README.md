@@ -76,18 +76,13 @@ python -m evaluation.characterbench.mapping.verify_release_csv \
 
 ## 固定输入基线
 
-当前统计绑定：
+**身份与统计的唯一权威是 `../audits/` 下版本号最大的 `layer1_v4_<N>/manifest.json`。** 本文档不复述它们——`input_sha256` 是身份，`input_records` / `total_candidates` / `auto_mapped` / `needs_review` 是统计。
 
-```text
-input_sha256 = e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f
-input_records = 250
-unique_personas = 240
-mapping_candidates = 1899
-auto_mapped = 34
-needs_review = 1865
-```
+> 这里原先内联的一组数（`input_sha256 = e24c9256…` / `mapping_candidates = 1899` / `needs_review = 1865`）绑定的是 **`layer1_v4.16`**，`#39` 起已被 `v4.17` 取代，却一直标着「当前统计绑定」。
+>
+> 其中 `unique_personas = 240` **没有**对应的 manifest 字段，它属于 `#6B-4` canonical rebaseline 时要重新实测的那批数字，本轮不凭推算填新值——那只会造出第二个错误镜像。
 
-A1 输入或 A3-L1 规则变化后，必须重新生成统计和 manifest，不得沿用这些数量直接验收。
+A1 输入或 A3-L1 规则变化后，必须重新生成统计和 manifest，不得沿用旧数量直接验收。
 
 ## A3-L1.5 接口校验
 
