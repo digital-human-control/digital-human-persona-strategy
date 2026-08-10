@@ -121,6 +121,9 @@ A1 输入或审核任务队列一旦变化，**下游的默认动作是重跑，
    >
    > 消费字段列不出来、或投影无法确定性生成时，**例外不可用，直接重跑**。
    > 「新增了一个字段，下游应该不读」不能靠口头判断。
+   >
+   > projection SHA 要能当证据，还必须满足条件 4 对「投影定义本身可定位、可版本化、
+   > 可复算」的要求；一个来历不明的 SHA 不构成等价证明。
 
 2. **生产规则与任务宇宙未变。** `preprocessing_pipeline_version` 与
    `review_task_queue_sha256` 都与旧运行一致。**任一变化即关闭例外**，fail closed：
@@ -142,8 +145,8 @@ A1 输入或审核任务队列一旦变化，**下游的默认动作是重跑，
    ```
 
    所以要求的是：下游代码 / 版本，及其读取字段、过滤条件、ID 派生、排序与抽样规则、
-   seed、任务选择等**消费语义**均未变化。至少登记 `consumer`、
-   `consumer_version / commit`、`declared read-set`。
+   seed、任务选择等**消费语义**均未变化。要登记哪些字段见条件 4 的登记表——
+   最小字段集只在那一处维护，不在这里另开一份会各自漂移的副本。
 
    上游**新增**字段可以不构成变化，但必须能证明 `新增字段 ∉ consumer read-set`，
    而不是「看起来没用」。
@@ -152,13 +155,46 @@ A1 输入或审核任务队列一旦变化，**下游的默认动作是重跑，
 
    ```text
    downstream / consumer
+   consumer version / commit
+   consumer 的 declared read-set
+   consumer config / seed（若消费语义依赖它们）
+
+   producer artifact name / manifest binding key
    old / new producer artifact SHA
+
+   projection definition / version
+   projection serializer + hash algorithm
    old / new consumer-visible projection SHA
+
    preprocessing_pipeline_version
    review_task_queue_sha256
-   consumer version / commit
-   为何符合前三条 · 证据位置 · 迁移决定与责任人
+
+   为何符合前三条 · evidence command / script / path · 迁移决定与责任人
    ```
+
+   其中两项最容易被写成几年后无法复算的孤证，单独点名：
+
+   - **producer artifact SHA 必须连同 artifact 名（或 manifest binding key）一起登记。**
+     一次 A1 release 里不止一个产物；若干年后只剩一串 SHA，无从判断它说的是
+     `all_processed_records.json`、review queue 还是别的文件。
+   - **projection SHA 必须连同它的生成规则一起登记。** 否则后来者可以改动投影字段
+     顺序、记录排序规则、serializer、hash 算法乃至投影脚本本身，而结果照样叫
+     "projection SHA"，新旧两个值早已不可比。
+
+   > **projection identity 只有在 projection 定义本身可定位、可版本化、可复算时才算
+   > 证据；临时脚本算出的孤立 SHA 不足以启用受控例外。**
+
+   这**不要求**先建一套 projection framework。一个受版本控制的一次性脚本就够，
+   只要生成规则跟着结果一起落库：
+
+   ```text
+   script     = <repo 内受版本控制的投影脚本路径>   # 示例；当前仓库尚无此文件
+   commit     = <执行该脚本时的 commit>
+   serializer = characterbench_pipeline_json_bytes_v1
+   algorithm  = sha256
+   ```
+
+   重点不在工具形态，在于**不能只有结果、没有生成规则**。
 
    登记位置放 migration / reconciliation ledger；**不要为这一条临时扩 artifact
    schema**——现有 manifest 没有表达「治理例外」的结构。
