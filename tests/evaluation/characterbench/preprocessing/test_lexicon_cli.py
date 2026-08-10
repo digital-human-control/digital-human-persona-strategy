@@ -6,7 +6,7 @@
 
 CI 上真实资产不存在，因此本文件全部使用合成词表并显式传 `--classification-lexicon`。
 
-本文件一律跑 `--stage baseline`：**它测的是词表这一层**。v1.1 还需要私有人工审核
+本文件一律跑 `--stage baseline`：**它测的是词表这一层**。v1.2 还需要私有人工审核
 决定资产，把两个资产混进同一批断言，会让"词表加载了几次"这种问题被另一个资产的
 fail-fast 掩盖。决定资产的 CLI 面见 `test_manual_decision_cli.py`。
 """

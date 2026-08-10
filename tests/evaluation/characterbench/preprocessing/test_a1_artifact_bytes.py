@@ -38,6 +38,7 @@ import pytest
 
 from evaluation.characterbench.artifact_io import characterbench_pipeline_json_bytes_v1
 from evaluation.characterbench.preprocessing import characterbench_pipeline, legacy_rules
+from evaluation.characterbench.preprocessing.private_assets import load_classification_lexicon
 from tests.evaluation.characterbench.release_manifest_authority import authority
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -157,3 +158,47 @@ def test_v1_contract_reproduces_the_authoritative_input_identity():
     assert CRLF not in reserialized
     assert not reserialized.startswith(BOM)
     assert not reserialized.endswith(b"\n")
+
+
+_RAW_SOURCE = PROJECT_ROOT / "data" / "characterbench" / "raw" / "attribute_consistency_bot_test.json"
+_LEXICON_PATH = (PROJECT_ROOT / "data" / "characterbench" / "private"
+                 / "classification_lexicon.json")
+_REGEN_MISSING = [p.name for p in (CANONICAL_INPUT, _RAW_SOURCE, _LEXICON_PATH)
+                  if not p.exists()]
+
+
+@pytest.mark.skipif(
+    bool(_REGEN_MISSING),
+    reason=(
+        f"缺少本地资产 {_REGEN_MISSING}。data/ 已 gitignore——CharacterBench 没有明确的"
+        "再分发许可，原始数据与私有词表都不进仓库，CI 的全新 checkout 上永远不存在。"
+        "跳过并带原因，不用 --ignore 从命令里抹掉。"
+    ),
+)
+def test_regenerating_the_baseline_reproduces_the_canonical_artifact_byte_for_byte(tmp_path):
+    """**从原始输入重新生成 v0.3，必须与 canonical 产物逐字节相同。**
+
+    这条比"重新序列化现存文件"强一个量级：后者只证明 serializer 自洽，前者证明
+    **整条 baseline 链**——清洗、分类、eligibility、键序、版本标注——都没有漂移。
+
+    比较对象是 canonical 文件本身，**不是另存一份 SHA 常量**。`#6B-2` 刚把 A1 身份
+    收敛成 manifest-derived authority，这里再冻一个 `EXPECTED_SHA` 就等于当场把它
+    重新拆掉；canonical 升级时也不必维护第二套值。
+
+    对 `#6B-3` 而言这是"v0.3 一个字节都不动"的机器证据：baseline 链若被 provenance
+    污染，或 `processing_version` 被顺手抬升，这条立刻红。
+    """
+    lexicon = load_classification_lexicon(_LEXICON_PATH)
+    raw = json.loads(_RAW_SOURCE.read_text(encoding="utf-8"))
+    result = characterbench_pipeline.build_v02(raw, lexicon=lexicon)
+
+    out = tmp_path / characterbench_pipeline.A1_RULE_BASELINE_DIRNAME
+    characterbench_pipeline.export_v02(result, out, _RAW_SOURCE)
+    regenerated = (out / CANONICAL_INPUT.name).read_bytes()
+    canonical = CANONICAL_INPUT.read_bytes()
+
+    assert len(regenerated) == len(canonical), (
+        f"重新生成的 baseline 产物长度 {len(regenerated)} != canonical {len(canonical)}")
+    assert regenerated == canonical, (
+        "重新生成的 baseline 产物与 canonical 文件字节不同；"
+        "**不要接受新基线**——先查是什么改变了 v0.3 链")

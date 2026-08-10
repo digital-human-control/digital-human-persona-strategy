@@ -45,11 +45,14 @@ EMPTY_LEXICON = _Lex(schema_version="classification_lexicon_v0.1",
 
 
 def _synthetic_decisions(v02):
-    """按当前队列现造一份合成决定资产。
+    """按当前队列现造一份合成决定资产，返回 `(decisions, asset)`。
 
     本文件只关心**版本标注**，不关心裁决内容，因此一律 `not_applicable` / `keep_existing`。
     但范围仍必须与队列精确对应——那是 materializer 的硬前提，绕过它就等于在这里
     重新引入一条"缺决定也能出产物"的路径。
+
+    资产本身也要返回：`#6B-3` 起 `build_v10()` 必须拿到它才能产出 `review_provenance`，
+    而 `decisions`（B1 的形状）刻意不携带资产身份。
     """
     queue = v02["review_queue"]
     asset = _DecisionAsset(
@@ -66,7 +69,7 @@ def _synthetic_decisions(v02):
             for entry in queue for task in _TASKS
         },
     )
-    return materialize_manual_review_decisions(queue, asset)
+    return materialize_manual_review_decisions(queue, asset), asset
 
 
 _RAW = [
@@ -112,7 +115,8 @@ def test_v03_builder_assigns_baseline_version_everywhere():
 
 def test_v11_builder_assigns_reviewed_version_everywhere():
     v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
-    reviewed = build_v10(v02, _synthetic_decisions(v02))
+    decisions, asset = _synthetic_decisions(v02)
+    reviewed = build_v10(v02, decisions, asset=asset)
     assert all(
         record["processing_metadata"]["processing_version"] == A1_REVIEWED_VERSION
         for record in reviewed["records"]
@@ -151,7 +155,8 @@ def test_exported_records_report_and_manifest_agree(tmp_path):
     assert report["processing_version"] == A1_RULE_BASELINE_VERSION
     assert manifest["processing_version"] == A1_RULE_BASELINE_VERSION
 
-    reviewed = build_v10(v02, _synthetic_decisions(v02))
+    decisions, asset = _synthetic_decisions(v02)
+    reviewed = build_v10(v02, decisions, asset=asset)
     out10 = tmp_path / A1_REVIEWED_DIRNAME
     export_v10(reviewed, out10, source)
 
