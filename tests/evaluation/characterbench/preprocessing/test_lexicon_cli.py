@@ -111,9 +111,11 @@ def test_build_v02_receives_the_same_lexicon_object(tmp_path, monkeypatch):
     seen: list[object] = []
     real = pipeline.build_v02
 
-    def spy(raw, seed=None, *, lexicon):
+    def spy(raw, seed=None, *, lexicon, source_scope):
         seen.append(lexicon)
-        return real(raw, seed, lexicon=lexicon) if seed is not None else real(raw, lexicon=lexicon)
+        if seed is not None:
+            return real(raw, seed, lexicon=lexicon, source_scope=source_scope)
+        return real(raw, lexicon=lexicon, source_scope=source_scope)
 
     monkeypatch.setattr(pipeline, "build_v02", spy)
     pipeline.main([

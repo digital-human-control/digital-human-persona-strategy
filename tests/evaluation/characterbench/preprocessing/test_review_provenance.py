@@ -149,7 +149,7 @@ def v02(lexicon):
             _record("SYN_BRACKET", _FACTS + "这里有未闭合的括号（内容。"),
             _record("SYN_FEWFACT", _ONE_FACT),
             _record("SYN_PLAIN", _FACTS)]
-    built = pipeline.build_v02(data, lexicon=lexicon)
+    built = pipeline.build_v02(data, lexicon=lexicon, source_scope="synthetic only")
     queue = built["review_queue"]
     assert 0 < len(queue) < len(built["records"]), (
         f"合成 fixture 前提失效：review_queue={len(queue)}、records={len(built['records'])}；"

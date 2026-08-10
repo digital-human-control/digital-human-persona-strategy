@@ -159,7 +159,7 @@ def test_build_v02_only_forwards_and_never_loads(lexicon, monkeypatch):
         return real(data, lexicon=lexicon, **kw)
 
     monkeypatch.setattr(legacy, "process_records", spy)
-    pipeline.build_v02([_raw(SYN_IP)], lexicon=lexicon)
+    pipeline.build_v02([_raw(SYN_IP)], source_scope="synthetic only", lexicon=lexicon)
 
     assert len(seen) == 1, "整个 run 只应转交一次词表"
     assert seen[0] is lexicon, "转交的必须是**同一个对象**，不是重建的副本"
@@ -174,7 +174,7 @@ def test_pipeline_evidence_records_membership_facts(lexicon):
     它与优先级无关：不管最终 primary 选了谁，只要名字在任一主分类组里，
     `known_name_list` 就该出现在 evidence 里。
     """
-    meta = pipeline.build_v02([_raw(SYN_IP)], lexicon=lexicon)["records"][0]["processing_metadata"]
+    meta = pipeline.build_v02([_raw(SYN_IP)], source_scope="synthetic only", lexicon=lexicon)["records"][0]["processing_metadata"]
     prov = meta["classification_provenance"]
     assert "known_name_list" in prov.get("evidence_methods", []), prov
 
@@ -187,7 +187,7 @@ def test_membership_in_multiple_groups_keeps_priority_but_records_all_evidence(t
     both = "SYNTHETIC_IN_TWO_GROUPS"
     lex = load_classification_lexicon(_write(tmp_path, _payload(
         known_ip_names=[both], known_non_human_names=[both]), "both.json"))
-    meta = pipeline.build_v02([_raw(both)], lexicon=lex)["records"][0]["processing_metadata"]
+    meta = pipeline.build_v02([_raw(both)], source_scope="synthetic only", lexicon=lex)["records"][0]["processing_metadata"]
     prov = meta["classification_provenance"]          # membership fact 在这里
     cls = meta["character_classification"]            # classification priority 在这里
     assert "known_name_list" in prov.get("evidence_methods", []), prov
@@ -206,7 +206,7 @@ def test_subtype_overrides_are_not_used_for_main_category_evidence(tmp_path):
         non_human_subcategory_overrides={"ai_or_artificial_entity": [SYN_OVERRIDE_ONLY],
                                          "animal_or_hybrid": [],
                                          "object_or_celestial_entity": []}), "ov.json"))
-    meta = pipeline.build_v02([_raw(SYN_OVERRIDE_ONLY)],
+    meta = pipeline.build_v02([_raw(SYN_OVERRIDE_ONLY)], source_scope="synthetic only",
                               lexicon=lex)["records"][0]["processing_metadata"]
     prov = meta["classification_provenance"]
     assert "known_name_list" not in prov.get("evidence_methods", []), prov

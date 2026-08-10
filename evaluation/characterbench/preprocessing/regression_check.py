@@ -74,7 +74,8 @@ def collect_failures(source_path: Path, *,
                      lexicon: ClassificationLexicon) -> list[tuple[str, Any, Any]]:
     raw = json.loads(source_path.read_text(encoding="utf-8"))
     fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
-    report = cbp.build_v02(raw, seed=20260718, lexicon=lexicon)["report"]
+    report = cbp.build_v02(raw, seed=20260718, lexicon=lexicon,
+                          source_scope=cbp.source_file_scope(source_path))["report"]
 
     failures: list[tuple[str, Any, Any]] = []
     for path in CHECKED_PATHS:

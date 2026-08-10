@@ -393,6 +393,59 @@ REVIEWER_TYPE_HUMAN = "human"
 # 两套语言而只文档化一套。将来若确有外部脚本需要兼容，应单独立一条显式的
 # deprecated alias 合同并登记移除版本，而不是这次顺手留下。
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# preprocessing pipeline version（`#6B-3c` **新建的独立 authority**）
+#
+# `#6` 把它定义为「清洗与结构化规则版本」，而仓库现存的 processing_version
+# （0.3.0 / 1.2.0）描述的是**产物 / schema release**。拿后者填前者，等于把 artifact
+# version 重新包装成 rule version——`#6B-3` 删掉 rule_version 时拒绝的正是这个。
+#
+# **本常量不声称恢复一个历史上本来就不存在的版本号**，它从 `#6B-3c` 起才开始存在。
+# 刻意不用 semver 形状，免得与 processing_version 混读。
+#
+# 何时 bump（治理规则，机器无法校验）：
+#   bump      清洗 / 分类 / 事实抽取 / 审核队列生成规则发生行为变化
+#   不 bump   provenance 之类的记录级 schema 变化、manifest 呈现方式变化、
+#             serializer 变化——那些各有自己的版本轴
+PREPROCESSING_PIPELINE_VERSION = "characterbench_preprocessing_v1"
+
+#: 两个 stage 各自携带的具名绑定。**只带能从自身 source_file / artifacts 投影出来的**：
+#: v1.2 没有产出 all_processed_records.json，硬塞 processed_records_sha256 需要跨 stage
+#: 传参，等于在没有产出该文件的 manifest 里放另一个 stage 值的去规范化副本。
+BASELINE_MANIFEST_BINDINGS = ("input_sha256", "processed_records_sha256",
+                              "review_task_queue_sha256", "preprocessing_pipeline_version")
+REVIEWED_MANIFEST_BINDINGS = ("input_sha256", "reviewed_records_sha256",
+                              "preprocessing_pipeline_version", "decision_source")
+
+#: 具名绑定 → 它投影自哪个嵌套值。**投影，不是重算，更不是硬编码。**
+#: `input_sha256` 是 **stage-relative** 的：它标识本 manifest 所属 stage 的直接输入。
+#: 于是 `A1.processed_records_sha256 == A3.layer1_v4_N.input_sha256` 成为跨阶段合同。
+_MANIFEST_BINDING_PROJECTIONS = {
+    "input_sha256": lambda m: m["source_file"]["sha256"],
+    "processed_records_sha256":
+        lambda m: m["artifacts"]["all_processed_records.json"]["sha256"],
+    "review_task_queue_sha256":
+        lambda m: m["artifacts"]["characterbench_review_queue.json"]["sha256"],
+    "reviewed_records_sha256":
+        lambda m: m["artifacts"]["all_reviewed_records.json"]["sha256"],
+    "preprocessing_pipeline_version": lambda m: PREPROCESSING_PIPELINE_VERSION,
+}
+
+
+def source_file_scope(source_path: Path) -> str:
+    """报告里的 source scope，**由实际输入派生**。
+
+    这里原本是两处硬编码字面量（v0.3 与 v1.2 各一处），而 manifest 的
+    `source_file.name` 一直取自真实输入——同一套产物里，manifest 相信实际输入、
+    report 相信源码里的历史字面量。换个输入文件名，报告就开始说谎，而 `#6` 第 9 项
+    要求「新 CharacterBench 文件接入无需修改审核结论源码」。
+
+    **公式只有这一个家。** v1.2 继承 v0.3 已确定的 scope（见 `build_v10`），不另写
+    一遍——写两遍就是两个实现点，迟早各自漂移。
+    """
+    return f"{source_path.stem} only"
+
+
 STAGE_BASELINE = "baseline"
 STAGE_APPLY_DECISIONS = "apply-decisions"
 STAGE_CHOICES = (STAGE_BASELINE, STAGE_APPLY_DECISIONS)
@@ -425,8 +478,13 @@ def _review_provenance(asset: ManualReviewDecisionAsset) -> dict[str, Any]:
 
 
 def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED, *,
-              lexicon: "legacy.ClassificationLexicon") -> dict[str, Any]:
-    """`lexicon` 必填且只转交：不做 IO、不缓存、不重建第二份词表。"""
+              lexicon: "legacy.ClassificationLexicon",
+              source_scope: str) -> dict[str, Any]:
+    """`lexicon` 与 `source_scope` 均必填且只转交：builder 不做 IO、不碰路径。
+
+    `source_scope` 由 `source_file_scope()` 从实际输入算出、经调用方注入——
+    builder 拿不到也不该拿 source path（`#6A` 立的规矩）。
+    """
     records, base_report = legacy.process_records(raw_data, lexicon=lexicon)
     for record in records:
         meta = record["processing_metadata"]
@@ -511,7 +569,7 @@ def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED, *,
 
     report = {
         "processing_version": A1_RULE_BASELINE_VERSION,
-        "source_file_scope": "attribute_consistency_bot_test only",
+        "source_file_scope": source_scope,
         "input_records": len(records),
         "automatic_processing": base_report,
         "candidate_subsets": {
@@ -787,7 +845,8 @@ def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]],
     assert final_unique_ids | excluded_ids | not_selected_ids == {uid(r) for r in records}
     report = {
         "processing_version": A1_REVIEWED_VERSION,
-        "source_file_scope": "attribute_consistency_bot_test only",
+        # **继承 v0.3 已确定的 scope**，不在这里重算一遍——重算就是第二个实现点。
+        "source_file_scope": v02["report"]["source_file_scope"],
         "input_records": len(records),
         "manual_review": {
             "reviewed_records": len(decisions),
@@ -903,18 +962,46 @@ def artifact_stats(path: Path) -> dict[str, Any]:
     return info
 
 
-def write_manifest(directory: Path, source_path: Path, artifact_names: list[str], version: str) -> Path:
-    manifest = {
-        "processing_version": version,
+def write_manifest(directory: Path, source_path: Path, artifact_names: list[str],
+                   version: str, *, bindings: tuple[str, ...],
+                   decision_asset: ManualReviewDecisionAsset | None = None) -> Path:
+    """写 manifest，并附上**具名顶层绑定**。
+
+    绑定全部由本次构建的 `source_file` / `artifacts` **投影**得到（见
+    `_MANIFEST_BINDING_PROJECTIONS`），不重算、不硬编码。它是给下游用的去规范化
+    绑定接口——真实值仍在嵌套结构里，只是下游不必知道该去哪个键捞。
+
+    这与 `#6B-2` 消除的「镜像常量」不是一回事：那里禁止的是独立于产物存在的
+    `EXPECTED_INPUT_SHA = "0804…"`，而这里每一条都能与其来源做恒等交叉核对。
+
+    `decision_asset` 只在 reviewed 链传入。**baseline 不伪造这段 lineage**——没发生
+    裁决应用就不存在它，塞一块全 null 的 decision metadata 与给无裁决记录挂空
+    provenance 是同一类错误。
+    """
+    stats = {
         "source_file": {
             "name": source_path.name,
             "record_count": len(json.loads(source_path.read_text(encoding="utf-8"))),
             "sha256": sha256_file(source_path),
         },
-        "artifacts": {},
+        "artifacts": {name: artifact_stats(directory / name) for name in artifact_names},
     }
-    for name in artifact_names:
-        manifest["artifacts"][name] = artifact_stats(directory / name)
+
+    manifest: dict[str, Any] = {"processing_version": version}
+    for key in bindings:
+        if key == "decision_source":
+            if decision_asset is None:
+                raise ValueError("reviewed manifest 声明了 decision_source 却没有决定资产")
+            manifest[key] = {
+                "asset_type": REVIEW_PROVENANCE_ASSET_TYPE,
+                "schema_version": decision_asset.schema_version,
+                "artifact_version": decision_asset.artifact_version,
+                "artifact_sha256": decision_asset.payload_sha256,
+            }
+            continue
+        manifest[key] = _MANIFEST_BINDING_PROJECTIONS[key](stats)
+    manifest.update(stats)
+
     path = directory / "artifact_manifest.json"
     write_json(path, manifest)
     return path
@@ -983,10 +1070,13 @@ def export_v02(result: dict[str, Any], output_dir: Path, source_path: Path) -> N
         "characterbench_mixed_generalization.json", "characterbench_review_queue.json",
         "characterbench_review_queue.csv", "processing_report.json", "all_processed_records.json",
     ]
-    write_manifest(output_dir, source_path, names, A1_RULE_BASELINE_VERSION)
+    write_manifest(output_dir, source_path, names, A1_RULE_BASELINE_VERSION,
+                   bindings=BASELINE_MANIFEST_BINDINGS)
 
 
-def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path) -> None:
+def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path, *,
+               asset: ManualReviewDecisionAsset) -> None:
+    """`asset` 必填：v1.2 manifest 的 decision lineage 只能来自被加载的那份资产。"""
     _assert_processing_version(result["records"], A1_REVIEWED_VERSION)
     # 发布出口这一层是**三层里的最后一层**，防的是绕过 main() 的调用方。
     # main() 里另有一次更早的调用——只放在这里的话，新顺序下 v0.3 已经写出去了。
@@ -1004,7 +1094,8 @@ def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path) -> N
         "characterbench_mixed_generalization.json", "manual_review_decisions.json",
         "manual_review_decisions.csv", "processing_report.json", "all_reviewed_records.json",
     ]
-    write_manifest(output_dir, source_path, names, A1_REVIEWED_VERSION)
+    write_manifest(output_dir, source_path, names, A1_REVIEWED_VERSION,
+                   bindings=REVIEWED_MANIFEST_BINDINGS, decision_asset=asset)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -1079,7 +1170,8 @@ def main(argv: list[str] | None = None) -> None:
         decision_asset = load_manual_review_decision_asset(decision_path)
 
     raw = json.loads(source.read_text(encoding="utf-8"))
-    v02 = build_v02(raw, args.seed, lexicon=lexicon)
+    v02 = build_v02(raw, args.seed, lexicon=lexicon,
+                    source_scope=source_file_scope(source))
     report = {A1_RULE_BASELINE_DIRNAME: v02["report"]}
 
     v10 = None
@@ -1103,7 +1195,7 @@ def main(argv: list[str] | None = None) -> None:
 
     export_v02(v02, root / A1_RULE_BASELINE_DIRNAME, source)
     if v10 is not None:
-        export_v10(v10, root / A1_REVIEWED_DIRNAME, source)
+        export_v10(v10, root / A1_REVIEWED_DIRNAME, source, asset=decision_asset)
 
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
