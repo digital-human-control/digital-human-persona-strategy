@@ -43,20 +43,17 @@ data/characterbench/processed/all_processed_records.json
 data/characterbench/processed/manifest.json
 ```
 
-仓库通过 `/data/` 忽略整个本地数据目录。当前固定输入 SHA-256：
+仓库通过 `/data/` 忽略整个本地数据目录。
+
+**固定输入的 SHA-256 与统计以权威 manifest 为准，本文档不再复述。** 权威是 `audits/` 下版本号最大的 `layer1_v4_<N>/manifest.json`：
 
 ```text
-e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f
+input_sha256      当前 A1 输入身份
+input_file        canonical 产物的仓库相对路径
+input_records / total_candidates / auto_mapped / needs_review    当前统计
 ```
 
-当前统计：
-
-```text
-input_records = 250
-mapping_candidates = 1899
-auto_mapped = 34
-needs_review = 1865
-```
+> 这里原先内联的 SHA 与统计（`1899` / `1865`）是 `#39` **之前**的值，`#39` 之后一直没更新，却始终标着「当前」。身份和统计各自复制一份到文档里，就各自多一个会过期的镜像；`#6B-2` 把它们全部收敛到权威 manifest。
 
 这些统计只适用于上述固定输入。A1 产物变化后必须重新生成 manifest 和下游统计。
 

@@ -143,13 +143,11 @@ data/characterbench/processed/all_processed_records.json
 data/characterbench/processed/manifest.json
 ```
 
-整个 `/data/` 目录由 `.gitignore` 忽略，不提交仓库。当前固定输入：
+整个 `/data/` 目录由 `.gitignore` 忽略，不提交仓库。
 
-```text
-records = 250
-size = 4,425,537 bytes
-sha256 = e24c925692fea95e12e9c3efdd179c8c8d153131f0dde5fc2741213eec34899f
-```
+**固定输入的身份与统计不在本文档里复述。** 唯一权威是 `evaluation/characterbench/audits/` 下**版本号最大**的那份 `layer1_v4_<N>/manifest.json`，其中 `input_file` 给出产物路径、`input_sha256` 给出身份，`input_records` / `total_candidates` / `auto_mapped` / `needs_review` 给出当前统计。
+
+> 这里原先内联的是 `#39` **之前**的 SHA 与字节数。输入身份在 `#39` 变了，而这份副本没人记得改——它作为「当前固定输入」一直摆到 `#6B-2`。任何被复制到文档里的身份值都会变成这样一份无人维护的镜像，所以现在一份都不留。`tests/evaluation/characterbench/test_a1_identity_authority.py` 会在退役身份重新出现在文档里时转红。
 
 A1 完成 decision 外置或跨平台换行修复后，如输出字节或候选数量发生变化，必须重新生成 manifest 和所有下游统计，不能继续沿用旧哈希验收。
 
