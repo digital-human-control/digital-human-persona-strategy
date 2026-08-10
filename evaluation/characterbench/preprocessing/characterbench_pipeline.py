@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""CharacterBench 当前 attribute_consistency_bot 文件的 v0.3/v1.1 处理流程。
+"""CharacterBench 当前 attribute_consistency_bot 文件的 v0.3/v1.2 处理流程。
 
 v0.2:
 - 保持 v0.1 三套角色类型子集基线；正式输出仅包含自动 pass 记录。
@@ -23,6 +23,16 @@ v1.1（#39）:
 - 同样承载 mapping_eligibility，因此与 v0.3 一起递增。
 - 对低置信度角色完成类别修正，对质量疑点作 approve/reject 判断。
 - 重新构建三套子集并冻结输出。
+
+v1.2（#6B-3）:
+- 真正发生过裁决的记录新增 review_provenance；`manual_review` 不再携带
+  reviewer / review_basis，它们移进 provenance。**同一条记录内部不重复表达。**
+- reviewed 链是**结构性 schema 变更**，因此升 minor：1.1.0 -> 1.2.0，导出目录
+  随之 v1.1/ -> v1.2/。目录名由 minor 版本决定，为保住 v1.1/ 而写 1.1.1 是让
+  版本号说假话。
+- **v0.3 一个字节都不动**：baseline 链不产生 provenance，processing_version 保持
+  0.3.0，A1 输入身份（layer1_v4_17 的 input_sha256）继续有效，#6 正文那张全链
+  失效矩阵不触发——它是条件性分支，不是本步的必然结果。
 """
 
 from __future__ import annotations
@@ -334,8 +344,64 @@ def _review_record(record: dict[str, Any], priority_sets: dict[str, set[str]]) -
 # 它字段集合小于 v0.3，标成 0.3.0 会让两种不同形状的对象共享同一个发布版本。
 A1_RULE_BASELINE_VERSION = "0.3.0"
 A1_RULE_BASELINE_DIRNAME = "v0.3"
-A1_REVIEWED_VERSION = "1.1.0"
-A1_REVIEWED_DIRNAME = "v1.1"
+A1_REVIEWED_VERSION = "1.2.0"
+A1_REVIEWED_DIRNAME = "v1.2"
+
+# ---------------------------------------------------------------------------
+# review_provenance（`#6B-3`）：人工裁决的结构化出处
+#
+# **不变式：`review_provenance` 描述的是一次已发生的裁决，不是审核资格、不是队列
+# 成员身份、也不是审核状态。** 因此它只出现在真正发生过裁决的记录上；给只有
+# `manual_review = {status}` 的记录挂一个字段全为 null 的块，是把"没有裁决"伪装成
+# "有一条 provenance 只是内容为空"。
+#
+# 顶层恰好 6 个键。草稿原本是 9 个，删掉的 3 个**不是"暂时不做"，是有意禁止**：
+#
+#   timestamp        决定资产 schema 零个时间字段（实测）。datetime.now() 会让产物
+#                    每次运行字节不同，直接作废 characterbench_pipeline_json_bytes_v1；
+#                    硬编码日期则是在制造事实——审核确实发生过，但无人知道是哪天。
+#   rule_version     全仓唯一的规则版本 layer1_rule_version = "4.1" 属于 A3 Layer-1
+#                    映射，不是 A1 分类。A1 分类规则版本在全仓不存在，发明一个等于
+#                    在没有权威的情况下先造值。
+#   pipeline_version 它已存在于兄弟字段 processing_metadata.processing_version。
+#                    放进 provenance 就是同一条记录里存两份——`#6B-2` 消除的正是它。
+#
+# prompt_version 冻结为 null 并配 prompt_applicable = False。**不写 "manual" /
+# "none"**：那是审核方式不是 prompt 版本，将来真接 LLM review 时，那种字符串会让
+# "没有 prompt"与"prompt 版本就叫 none"无法区分。
+# ---------------------------------------------------------------------------
+REVIEW_PROVENANCE_SCHEMA_VERSION = "a1_review_provenance_v0.1"
+REVIEW_PROVENANCE_FIELDS = ("schema_version", "reviewer_type", "reviewer_name",
+                            "prompt_applicable", "prompt_version", "decision_source")
+DECISION_SOURCE_FIELDS = ("asset_type", "schema_version", "artifact_version",
+                          "artifact_sha256")
+REVIEW_PROVENANCE_ASSET_TYPE = "manual_review_decisions"
+REVIEWER_TYPE_HUMAN = "human"
+
+
+def _review_provenance(asset: ManualReviewDecisionAsset) -> dict[str, Any]:
+    """由**被加载的那份资产**生成 provenance，不含任何写死的身份值。
+
+    身份写死的话，换一份资产跑，记录里仍会写着旧身份——那正是自由文本
+    `review_basis` 的老毛病换了个形状。57 条记录各带一份 `decision_source`，
+    但值的来源只有一个。
+
+    键的顺序参与字节合同，`REVIEW_PROVENANCE_FIELDS` / `DECISION_SOURCE_FIELDS`
+    是同一份顺序的对外声明，测试与它交叉核对。
+    """
+    return {
+        "schema_version": REVIEW_PROVENANCE_SCHEMA_VERSION,
+        "reviewer_type": REVIEWER_TYPE_HUMAN,
+        "reviewer_name": asset.reviewer,
+        "prompt_applicable": False,
+        "prompt_version": None,
+        "decision_source": {
+            "asset_type": REVIEW_PROVENANCE_ASSET_TYPE,
+            "schema_version": asset.schema_version,
+            "artifact_version": asset.artifact_version,
+            "artifact_sha256": asset.payload_sha256,
+        },
+    }
 
 
 def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED, *,
@@ -597,8 +663,21 @@ def _v10_mixed_sample(records: list[dict[str, Any]], seed: int) -> tuple[list[di
     return selected, {"quota_per_category": quota, "total": len(selected), "per_category": per_category, "seed": seed}
 
 
-def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED) -> dict[str, Any]:
+def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]],
+              seed: int = MIXED_RANDOM_SEED, *,
+              asset: ManualReviewDecisionAsset) -> dict[str, Any]:
+    """`asset` 必填：没有资产身份就产不出合法的 `review_provenance`。
+
+    与 `#6A` 把 `build_v02(..., *, lexicon)` 改成必需关键字参数是同一模式——
+    给它一个默认值，就等于允许在不知道裁决从哪来的情况下产出"已审核"记录。
+
+    `decisions`（B1 的形状）**刻意不携带**资产身份：B1 是 `#6A` 为迁移期冻结的
+    遗留导出形态，往里塞字段会改它的字节。跨 artifact 的重复（B1 的
+    `reviewer` / `review_basis` 与 B2 的结构化 provenance）是有名有据的兼容边界；
+    同一条 B2 记录内部的重复才是被禁止的。
+    """
     records = copy.deepcopy(v02["records"])
+    provenance = _review_provenance(asset)
     decision_map = {d["record_uid"]: d for d in decisions}
     assert len(decision_map) == len(v02["review_queue"])
 
@@ -641,9 +720,10 @@ def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]], seed: int = 
                 "classification_note": decision["classification_note"],
                 "quality_decision": q_decision,
                 "quality_note": decision["quality_note"],
-                "reviewer": decision["reviewer"],
-                "review_basis": decision["review_basis"],
             }
+            # `reviewer` / `review_basis` 不再留在这里——它们移进了 review_provenance。
+            # 留在原地再加一份 provenance，就是同一条记录里存两份同样的信息。
+            meta["review_provenance"] = copy.deepcopy(provenance)
         else:
             effective_quality = quality_status(record)
             meta["manual_review"] = {"status": "not_required"}
@@ -877,12 +957,12 @@ def main(argv: list[str] | None = None) -> None:
 
     ```text
     --stage baseline   词表         → v0.3        （**不需要**人工审核决定资产）
-    --stage reviewed   词表 + 决定  → v0.3 + v1.1
+    --stage reviewed   词表 + 决定  → v0.3 + v1.2
     ```
 
     实测：`all_processed_records.json` 在任何人工决定被读取**之前**就已写盘。因此把
     决定资产变成整条 A1 流水线的无条件启动依赖是错的——只跑基线的人会被一份与他无关的
-    私有文件挡住。反过来，一旦要产出 v1.1，资产就是硬依赖，缺失即失败。
+    私有文件挡住。反过来，一旦要产出 v1.2，资产就是硬依赖，缺失即失败。
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
@@ -902,7 +982,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # 缺失 / schema 不合法 / 摘要不符一律在这里 fail-fast，**没有 embedded fallback**。
     # 决定资产**先于任何写盘**加载：范围不符要在产出 v0.3 之前就炸，而不是等到
-    # 一份 v0.3 已经落地、v1.1 才失败，留下半套产物。
+    # 一份 v0.3 已经落地、v1.2 才失败，留下半套产物。
     lexicon = load_classification_lexicon(args.classification_lexicon)
     decision_asset = (load_manual_review_decision_asset(args.manual_review_decisions)
                       if args.stage == "reviewed" else None)
@@ -921,7 +1001,7 @@ def main(argv: list[str] | None = None) -> None:
 
     if decision_asset is not None:
         decisions = materialize_manual_review_decisions(v02["review_queue"], decision_asset)
-        v10 = build_v10(v02, decisions, args.seed)
+        v10 = build_v10(v02, decisions, args.seed, asset=decision_asset)
         export_v10(v10, root / A1_REVIEWED_DIRNAME, source)
         report[A1_REVIEWED_DIRNAME] = v10["report"]
 

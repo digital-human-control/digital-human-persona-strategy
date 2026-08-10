@@ -4,12 +4,12 @@
 
 ```text
 --stage baseline   词表          → v0.3          （**不需要**决定资产）
---stage reviewed   词表 + 决定   → v0.3 + v1.1   （缺资产即失败）
+--stage reviewed   词表 + 决定   → v0.3 + v1.2   （缺资产即失败）
 ```
 
 实测依据：`all_processed_records.json` 在任何人工决定被读取**之前**就已写盘。把决定
 资产做成整条 A1 流水线的无条件启动依赖，只会让"只想跑基线"的人被一份与他无关的私有
-文件挡住；而一旦要产出 v1.1，它就是硬依赖。
+文件挡住；而一旦要产出 v1.2，它就是硬依赖。
 
 ## 失败必须发生在写盘之前
 
@@ -142,7 +142,7 @@ def test_baseline_stage_needs_no_decision_asset(tmp_path):
     """只跑基线时，决定资产**不是**启动依赖——默认路径指向的私有文件在 CI 上并不存在。"""
     _run(tmp_path, "--stage", "baseline")
     assert (tmp_path / "out" / "v0.3" / "all_processed_records.json").is_file()
-    assert not (tmp_path / "out" / "v1.1").exists(), "baseline 阶段不得产出 v1.1"
+    assert not (tmp_path / "out" / "v1.2").exists(), "baseline 阶段不得产出 v1.2"
 
 
 def test_reviewed_stage_fails_fast_without_the_asset(tmp_path):
@@ -163,19 +163,19 @@ def test_reviewed_is_the_default_stage(tmp_path):
     """**不传 `--stage` 时默认是 reviewed。**
 
     行为证明而不是读 help 文本：不给 `--stage`、把决定资产指向一个不存在的文件，
-    若默认是 baseline 这条命令会成功。它失败，才说明默认确实要产出 v1.1。
+    若默认是 baseline 这条命令会成功。它失败，才说明默认确实要产出 v1.2。
     """
     _run(tmp_path, "--manual-review-decisions", str(tmp_path / "absent.json"),
          out="defaulted", expect_ok=False)
-    assert not (tmp_path / "defaulted" / "v1.1").exists()
+    assert not (tmp_path / "defaulted" / "v1.2").exists()
 
 
 def test_reviewed_stage_with_an_injected_asset_produces_both_versions(tmp_path):
     queue = _queue_from_baseline(tmp_path)
     _run(tmp_path, "--manual-review-decisions", str(_asset_file(tmp_path, queue)))
     assert (tmp_path / "out" / "v0.3" / "all_processed_records.json").is_file()
-    assert (tmp_path / "out" / "v1.1" / "all_reviewed_records.json").is_file()
-    assert (tmp_path / "out" / "v1.1" / "manual_review_decisions.json").is_file()
+    assert (tmp_path / "out" / "v1.2" / "all_reviewed_records.json").is_file()
+    assert (tmp_path / "out" / "v1.2" / "manual_review_decisions.json").is_file()
 
 
 # ---------------------------------------------------------------- 失败早于写盘

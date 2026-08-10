@@ -330,8 +330,8 @@ def test_build_v10_is_invariant_under_decision_list_order(tmp_path, v02):
     asset = _write_asset(tmp_path, _asset_payload(queue))
     decisions = pipeline.materialize_manual_review_decisions(queue, asset)
 
-    forward = pipeline.build_v10(copy.deepcopy(v02), list(decisions))
-    backward = pipeline.build_v10(copy.deepcopy(v02), list(reversed(decisions)))
+    forward = pipeline.build_v10(copy.deepcopy(v02), list(decisions), asset=asset)
+    backward = pipeline.build_v10(copy.deepcopy(v02), list(reversed(decisions)), asset=asset)
 
     a = _b1_sha(tmp_path, forward["records"], "b2_f")
     b = _b1_sha(tmp_path, backward["records"], "b2_b")
@@ -346,7 +346,7 @@ def test_shuffling_the_asset_does_not_change_b2_bytes(tmp_path, v02):
     for name, ents in (("f", base["entries"]), ("r", list(reversed(base["entries"])))):
         asset = _write_asset(tmp_path, dict(base, entries=ents), f"b2a_{name}.json")
         decisions = pipeline.materialize_manual_review_decisions(queue, asset)
-        built = pipeline.build_v10(copy.deepcopy(v02), decisions)
+        built = pipeline.build_v10(copy.deepcopy(v02), decisions, asset=asset)
         shas.append(_b1_sha(tmp_path, built["records"], f"b2s_{name}"))
     assert shas[0] == shas[1]
 
