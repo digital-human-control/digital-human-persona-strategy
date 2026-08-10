@@ -103,3 +103,110 @@ A3-L1 必须读取 canonical 路径 `data/characterbench/processed/all_processed
 4.17 正式运行**要求**该 canonical 路径在部署后承载 v0.3 产物。**在部署提升完成前，该路径可能仍是 v0.2**；此时 4.17 的输入门禁会 fail-fast，**不得把这种门禁失败解释为代码回归**——它恰恰说明门禁在起作用。提升是一个本地受控部署动作，仓库无法证明它已完成，因此这里描述的是要求与部署状态边界，不是既成事实。
 
 v0.3 相对 v0.2 的唯一结构变化是 `processing_metadata.mapping_eligibility`（#39）——A3 据它决定映射准入，缺失即 fail-fast，不得当作 eligible 放行。旧冻结 SHA `e24c9256…` 对应 v0.2，属 4.16 及之前的历史身份，不再是当前输入。
+## 输入变化后的下游动作：默认重跑，迁移是受控例外
+
+A1 输入或审核任务队列一旦变化，**下游的默认动作是重跑，不是重新验证**。逐个下游的
+默认动作见 Issue #6 的「输入变化的全链失效矩阵」。
+
+沿用旧的下游结果（不重跑）**只在下列四条同时成立时**才被允许，否则一律重跑：
+
+1. **下游可见输入等价。** 对该下游**实际消费**的 A1 投影做确定性比较：记录集合、
+   `record_uid`、顺序（若下游依赖顺序）以及全部被读取字段，在新旧两侧逐值等价，
+   或其确定性 projection SHA 完全相同。
+
+   > 这里**刻意不要求** `processed_records_sha256` 相同。若完整 artifact SHA 都没变，
+   > 下游绑定的输入身份根本没变，也就不需要启动例外——那样这条例外会退化成非例外。
+   > 它真正的用途是：**完整 SHA 因新增无关字段等原因变了，而消费者实际看到的东西
+   > 没变**。
+   >
+   > 消费字段列不出来、或投影无法确定性生成时，**例外不可用，直接重跑**。
+   > 「新增了一个字段，下游应该不读」不能靠口头判断。
+   >
+   > projection SHA 要能当证据，还必须满足条件 4 对「投影定义本身可定位、可版本化、
+   > 可复算」的要求；一个来历不明的 SHA 不构成等价证明。
+
+2. **生产规则与任务宇宙未变。** `preprocessing_pipeline_version` 与
+   `review_task_queue_sha256` 都与旧运行一致。**任一变化即关闭例外**，fail closed：
+
+   ```text
+   preprocessing_pipeline_version 变了  →  不允许迁移，重跑
+   review_task_queue_sha256 变了        →  不允许迁移，重跑
+   ```
+
+   队列变化会改变 A2 / A3 / A6 / A5 的整串任务集合，因此**队列变化目前没有受控迁移
+   例外**。`preprocessing_pipeline_version` 是 `#6B-3c` 建立的独立 authority，正是为
+   「规则是否变了」提供判据——不用 `0.3.0` / `1.2.0` 这类 artifact release 版本冒充。
+
+3. **下游消费合同未变。** 不只是「字段集合未增删」——下面这种变化字段集合完全相同、
+   语义却已经不同：
+
+   ```text
+   quality_status:  "review" → "pass"
+   ```
+
+   所以要求的是：下游代码 / 版本，及其读取字段、过滤条件、ID 派生、排序与抽样规则、
+   seed、任务选择等**消费语义**均未变化。要登记哪些字段见条件 4 的登记表——
+   最小字段集只在那一处维护，不在这里另开一份会各自漂移的副本。
+
+   上游**新增**字段可以不构成变化，但必须能证明 `新增字段 ∉ consumer read-set`，
+   而不是「看起来没用」。
+
+4. **迁移显式登记，且不改写历史 provenance。** 每次受控迁移至少记录：
+
+   ```text
+   downstream / consumer
+   consumer version / commit
+   consumer 的 declared read-set
+   consumer config / seed（若消费语义依赖它们）
+
+   producer artifact name / manifest binding key
+   old / new producer artifact SHA
+
+   projection definition / version
+   projection serializer + hash algorithm
+   old / new consumer-visible projection SHA
+
+   preprocessing_pipeline_version
+   review_task_queue_sha256
+
+   为何符合前三条 · evidence command / script / path · 迁移决定与责任人
+   ```
+
+   其中两项最容易被写成几年后无法复算的孤证，单独点名：
+
+   - **producer artifact SHA 必须连同 artifact 名（或 manifest binding key）一起登记。**
+     一次 A1 release 里不止一个产物；若干年后只剩一串 SHA，无从判断它说的是
+     `all_processed_records.json`、review queue 还是别的文件。
+   - **projection SHA 必须连同它的生成规则一起登记。** 否则后来者可以改动投影字段
+     顺序、记录排序规则、serializer、hash 算法乃至投影脚本本身，而结果照样叫
+     "projection SHA"，新旧两个值早已不可比。
+
+   > **projection identity 只有在 projection 定义本身可定位、可版本化、可复算时才算
+   > 证据；临时脚本算出的孤立 SHA 不足以启用受控例外。**
+
+   这**不要求**先建一套 projection framework。一个受版本控制的一次性脚本就够，
+   只要生成规则跟着结果一起落库：
+
+   ```text
+   script     = <repo 内受版本控制的投影脚本路径>   # 示例；当前仓库尚无此文件
+   commit     = <执行该脚本时的 commit>
+   serializer = characterbench_pipeline_json_bytes_v1
+   algorithm  = sha256
+   ```
+
+   重点不在工具形态，在于**不能只有结果、没有生成规则**。
+
+   登记位置放 migration / reconciliation ledger；**不要为这一条临时扩 artifact
+   schema**——现有 manifest 没有表达「治理例外」的结构。
+
+   **旧结果原本的 provenance 不得覆盖。** 不允许把旧产物的 `source = old SHA` 直接
+   改成 `source = new SHA` 再假装它本来就是新数据跑出来的。正确形态是显式登记：
+
+   ```text
+   reused_from = old run
+   bound_to    = new run
+   mode        = controlled_migration
+   ```
+
+**这条例外的意义**：允许完整 artifact 因新增无关字段等原因改变 SHA，但**绝不允许
+消费者实际看到的东西发生变化**。
