@@ -190,7 +190,9 @@ def test_regenerating_the_baseline_reproduces_the_canonical_artifact_byte_for_by
     """
     lexicon = load_classification_lexicon(_LEXICON_PATH)
     raw = json.loads(_RAW_SOURCE.read_text(encoding="utf-8"))
-    result = characterbench_pipeline.build_v02(raw, lexicon=lexicon)
+    result = characterbench_pipeline.build_v02(
+        raw, lexicon=lexicon,
+        source_scope=characterbench_pipeline.source_file_scope(_RAW_SOURCE))
 
     out = tmp_path / characterbench_pipeline.A1_RULE_BASELINE_DIRNAME
     characterbench_pipeline.export_v02(result, out, _RAW_SOURCE)

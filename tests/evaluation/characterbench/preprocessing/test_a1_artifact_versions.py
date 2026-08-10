@@ -105,7 +105,7 @@ def test_intermediate_structure_carries_no_release_version():
 
 
 def test_v03_builder_assigns_baseline_version_everywhere():
-    result = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
+    result = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON, source_scope="synthetic only")
     assert all(
         record["processing_metadata"]["processing_version"] == A1_RULE_BASELINE_VERSION
         for record in result["records"]
@@ -114,7 +114,7 @@ def test_v03_builder_assigns_baseline_version_everywhere():
 
 
 def test_v11_builder_assigns_reviewed_version_everywhere():
-    v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
+    v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON, source_scope="synthetic only")
     decisions, asset = _synthetic_decisions(v02)
     reviewed = build_v10(v02, decisions, asset=asset)
     assert all(
@@ -143,7 +143,7 @@ def test_exported_records_report_and_manifest_agree(tmp_path):
     source = tmp_path / "src.json"
     source.write_text(json.dumps(_RAW, ensure_ascii=False), encoding="utf-8")
 
-    v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
+    v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON, source_scope="synthetic only")
     out02 = tmp_path / A1_RULE_BASELINE_DIRNAME
     export_v02(v02, out02, source)
 
@@ -158,7 +158,7 @@ def test_exported_records_report_and_manifest_agree(tmp_path):
     decisions, asset = _synthetic_decisions(v02)
     reviewed = build_v10(v02, decisions, asset=asset)
     out10 = tmp_path / A1_REVIEWED_DIRNAME
-    export_v10(reviewed, out10, source)
+    export_v10(reviewed, out10, source, asset=asset)
 
     r10 = json.loads((out10 / "all_reviewed_records.json").read_text(encoding="utf-8"))
     rep10 = json.loads((out10 / "processing_report.json").read_text(encoding="utf-8"))
@@ -171,7 +171,7 @@ def test_exported_records_report_and_manifest_agree(tmp_path):
 
 def test_export_fails_fast_when_version_missing(tmp_path):
     """未来第三个 builder 漏设版本时，必须在写任何文件之前就失败。"""
-    v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
+    v02 = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON, source_scope="synthetic only")
     del v02["records"][0]["processing_metadata"]["processing_version"]
 
     source = tmp_path / "src.json"
@@ -205,7 +205,7 @@ def test_processing_version_stays_the_first_metadata_key():
 
     v0.2 起它一直是首个键，保持首位才能让相邻两个产物版本逐键对比。
     """
-    result = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
+    result = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON, source_scope="synthetic only")
     for record in result["records"]:
         keys = list(record["processing_metadata"])
         assert keys[0] == "processing_version", (
@@ -216,6 +216,6 @@ def test_processing_version_stays_the_first_metadata_key():
 
 def test_mapping_eligibility_sits_next_to_quality_assessment():
     """两者是平级的独立判断，位置相邻是这层语义的可视表达（#39）。"""
-    result = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON)
+    result = build_v02([dict(r) for r in _RAW], lexicon=EMPTY_LEXICON, source_scope="synthetic only")
     keys = list(result["records"][0]["processing_metadata"])
     assert keys.index("mapping_eligibility") == keys.index("quality_assessment") + 1

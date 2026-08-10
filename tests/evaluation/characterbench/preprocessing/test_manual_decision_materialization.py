@@ -112,7 +112,7 @@ def v02(lexicon):
     data = [_record("SYN_PASS", _FACTS),
             _record("SYN_BRACKET", _FACTS + "这里有未闭合的括号（内容。"),
             _record("SYN_FEWFACT", _ONE_FACT)]
-    built = pipeline.build_v02(data, lexicon=lexicon)
+    built = pipeline.build_v02(data, lexicon=lexicon, source_scope="synthetic only")
     queue = built["review_queue"]
     assert len(queue) == 3, f"合成 fixture 前提失效：review_queue={len(queue)}，期望 3"
     assert any("quality_review" in e["review_type"] for e in queue)

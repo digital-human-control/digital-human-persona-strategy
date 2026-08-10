@@ -182,6 +182,25 @@ def _queue(tmp_path: Path) -> list[dict]:
     return q
 
 
+def _asset_object(tmp_path: Path):
+    """最小合法资产对象。本条只关心 export 出口的 provenance guard，裁决内容无关。"""
+    from evaluation.characterbench.preprocessing.private_assets import (
+        load_manual_review_decision_asset)
+    payload = {
+        "schema_version": MANUAL_REVIEW_DECISION_SCHEMA_VERSION,
+        "artifact_version": "exit-guard-0.1",
+        "reviewer": SYNTHETIC_REVIEWER,
+        "review_basis": "合成测试用审核依据说明。",
+        "entries": [{"record_uid": "SYN", "task_type": t,
+                     "decision": "approved" if t == "quality" else "keep_existing",
+                     "note": "合成裁决说明。"} for t in DECISION_TASK_TYPES],
+    }
+    payload["payload_sha256"] = manual_review_decision_payload_sha256(payload)
+    p = tmp_path / "exit_guard_asset.json"
+    p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return load_manual_review_decision_asset(p)
+
+
 def _files(root: Path) -> dict[str, bytes]:
     return {p.relative_to(root).as_posix(): p.read_bytes()
             for p in sorted(root.rglob("*")) if p.is_file()}
@@ -333,7 +352,8 @@ def test_provenance_guard_also_runs_at_the_release_exit(tmp_path):
         "review_provenance": {"schema_version": "x"}}}]
     out = tmp_path / "exit"
     with pytest.raises(ValueError, match="review_provenance"):
-        pipeline.export_v10({"records": records}, out, tmp_path / "src.json")
+        pipeline.export_v10({"records": records}, out, tmp_path / "src.json",
+                            asset=_asset_object(tmp_path))
     assert not out.exists(), "断言必须早于 mkdir()，否则失败也会留下目录"
 
 
