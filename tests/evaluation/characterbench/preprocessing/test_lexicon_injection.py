@@ -142,20 +142,23 @@ def test_build_v02_only_forwards_and_never_loads(lexicon, monkeypatch):
     monkeypatch.setattr(
         "evaluation.characterbench.preprocessing.private_assets.load_classification_lexicon", boom)
 
-    # **必须 patch `pipeline.legacy`，不是普通导入的 `legacy`。**
-    # characterbench_pipeline.py 用 spec_from_file_location 独立加载了 legacy_rules，
-    # 于是同一个文件在内存里存在**两个不同的模块对象**；patch 普通导入那份对
-    # pipeline 完全不生效，测试会安静地什么都没测到。
-    assert legacy is not pipeline.legacy, "前提变了：legacy_rules 不再是双实例，本测试需重写"
+    # **单实例前提**（`#6B-1` 起）：pipeline 用的就是包导入的那个模块对象，
+    # 因此直接 patch 普通导入的 `legacy` 即可。
+    #
+    # 此前不是这样：`characterbench_pipeline.py` 曾用 `spec_from_file_location` 独立
+    # 加载 legacy_rules，同一个文件在内存里有**两个不同的模块对象**，patch 普通导入那份
+    # 对 pipeline 完全不生效，测试会安静地什么都没测到。这条断言是那次事故留下的
+    # 前提守卫——**保留它**，前提若再次改变仍要求重写而不是安静失效。
+    assert legacy is pipeline.legacy, "前提变了：legacy_rules 又出现多实例，本测试需重写"
 
     seen: list[object] = []
-    real = pipeline.legacy.process_records
+    real = legacy.process_records
 
     def spy(data, *, lexicon, **kw):
         seen.append(lexicon)
         return real(data, lexicon=lexicon, **kw)
 
-    monkeypatch.setattr(pipeline.legacy, "process_records", spy)
+    monkeypatch.setattr(legacy, "process_records", spy)
     pipeline.build_v02([_raw(SYN_IP)], lexicon=lexicon)
 
     assert len(seen) == 1, "整个 run 只应转交一次词表"

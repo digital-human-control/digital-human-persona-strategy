@@ -43,9 +43,13 @@ w = deco(io.open);    w("out.json", "w")
 
 ## 为什么不是纯假想
 
-受控模块之一 `characterbench_pipeline.py` 里动态导入已经是活的惯用法
-（`__import__("random").Random(seed)`、`importlib.util.spec_from_file_location(...)`），
-只是目前没落到 `open` 上。任何一次「顺手把写盘也改成动态导入」的重构都会无声穿过。
+受控模块之一 `characterbench_pipeline.py` 里动态导入仍是活的惯用法
+（`__import__("random").Random(seed)`），只是目前没落到 `open` 上。任何一次
+「顺手把写盘也改成动态导入」的重构都会无声穿过。
+
+`importlib.util.spec_from_file_location(...)` 曾是这里的第二个例子，已由 `#6B-1`
+移除。**删它之前核对过上面那个例子仍然存在**——否则删掉唯一的活例子，就等于把这条
+门禁的存在理由悄悄抽空，而门禁本身还留在那里。
 
 ## 边界（`#47` 非目标，不在本文件断言）
 

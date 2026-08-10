@@ -31,7 +31,6 @@ import argparse
 import copy
 import csv
 import hashlib
-import importlib.util
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -39,14 +38,8 @@ from typing import Any, Iterable
 
 from ..artifact_io import write_characterbench_pipeline_json_v1
 
-HERE = Path(__file__).resolve().parent
-LEGACY_PATH = HERE / "legacy_rules.py"
-spec = importlib.util.spec_from_file_location("legacy_rules", LEGACY_PATH)
-legacy = importlib.util.module_from_spec(spec)
-assert spec.loader is not None
-spec.loader.exec_module(legacy)
-
-from evaluation.characterbench.preprocessing.private_assets import (  # noqa: E402
+from evaluation.characterbench.preprocessing import legacy_rules as legacy
+from evaluation.characterbench.preprocessing.private_assets import (
     DECISION_TASK_TYPES,
     ManualReviewDecisionAsset,
     PrivateAssetError,
