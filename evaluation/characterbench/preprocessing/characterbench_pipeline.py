@@ -6,7 +6,8 @@ v0.2:
 - 保持 v0.1 三套角色类型子集基线；正式输出仅包含自动 pass 记录。
 - 接入 messages.output.domain，形成与角色类别正交的内容标签。
 - 保留 annotation_score 原值并增加四级一致性语义。
-- 导出 68 条统一审核队列（64 high + 4 deferred）。
+- 当时导出 68 条统一审核队列（64 high + 4 deferred）。**这是历史值，不是当前
+  不变式**——队列规模随输入与规则变化，不得把 68 当成合同。
 - 对 250 条记录进行互斥、无遗漏的去向核算。
 - 输出 artifact_manifest.json。
 
@@ -16,8 +17,11 @@ v0.3（#39）:
   共用同一个版本号和同一个 v0.2 路径，仅靠 SHA 和嵌套的
   mapping_eligibility.schema_version 无法表达"这是不同的 A1 产物"。
 
-v1.0:
-- 应用本文件中内置的一轮逐条人工审核结论。
+v1.0（**deprecated historical release**）:
+- 历史上使用**源码内置**的一轮逐条人工审核结论。该实现已于 `#6A` 废弃：当前审核
+  结论一律由外置的私有 decision asset 提供，源码中不得再出现内置人工决定
+  （由 `test_manual_decision_source_gate.py` 的门禁守着，挡的不是四个旧名字，
+  而是"源码里有内置人工决定"这件事本身）。
 
 v1.1（#39）:
 - 同样承载 mapping_eligibility，因此与 v0.3 一起递增。
