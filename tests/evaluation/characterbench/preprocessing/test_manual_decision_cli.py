@@ -4,18 +4,23 @@
 
 ```text
 --stage baseline   词表          → v0.3          （**不需要**决定资产）
---stage reviewed   词表 + 决定   → v0.3 + v1.2   （缺资产即失败）
+--stage apply-decisions  词表 + 决定  → v0.3 + v1.2  （缺资产即失败）
 ```
 
-实测依据：`all_processed_records.json` 在任何人工决定被读取**之前**就已写盘。把决定
-资产做成整条 A1 流水线的无条件启动依赖，只会让"只想跑基线"的人被一份与他无关的私有
-文件挡住；而一旦要产出 v1.2，它就是硬依赖。
+baseline 的构建与发布**不依赖**人工决定资产；apply-decisions 则必须在**任何产物写盘
+之前**加载并验证它。把决定资产做成整条 A1 流水线的无条件启动依赖是错的——只想跑基线
+的人会被一份与他无关的私有文件挡住；而一旦要产出 v1.2，它就是硬依赖。
+
+> 这段在 `#6B-3b` 之前写的是「`all_processed_records.json` 在任何人工决定被读取之前
+> 就已写盘」。那在当时为真，`#6B-3b` 把 export 全部挪到两条链构建并校验之后，它就
+> 变成了假话。**执行顺序变了，解释顺序的文字必须同一个 PR 里跟着改**，否则留下的是
+> 一条描述不存在行为的说明。
 
 ## 失败必须发生在写盘之前
 
 范围不符时若先写出 v0.3 再报错，磁盘上会留下**半套产物**——事后没人能从目录状态判断
-那份 v0.3 是"这次成功产出的"还是"上次失败留下的"。所以范围核对排在
-`export_v02()` 之前。
+那份 v0.3 是"这次成功产出的"还是"上次失败留下的"。所以范围核对与全部发布断言都排在
+任何 `export_*()` 之前。
 """
 from __future__ import annotations
 
@@ -145,34 +150,44 @@ def test_baseline_stage_needs_no_decision_asset(tmp_path):
     assert not (tmp_path / "out" / "v1.2").exists(), "baseline 阶段不得产出 v1.2"
 
 
-def test_reviewed_stage_fails_fast_without_the_asset(tmp_path):
-    """reviewed 阶段资产缺失即失败，**不得回退到内嵌决定**。
+def test_apply_decisions_stage_fails_fast_without_the_asset(tmp_path):
+    """apply-decisions 阶段资产缺失即失败，**不得回退到内嵌决定**。
 
     这里**显式传一个不存在的路径**，不依赖"本机恰好没有 canonical 资产"。
     早先的写法就是靠后者：在真正持有私有资产的开发机上，它会因为资产存在而
     直接跑通，测试等于什么都没证明——环境变一下就暴露了。
     """
-    proc = _run(tmp_path, "--manual-review-decisions", str(tmp_path / "absent.json"),
+    proc = _run(tmp_path, "--stage", "apply-decisions",
+                "--manual-review-decisions", str(tmp_path / "absent.json"),
                 expect_ok=False)
     blob = proc.stderr + proc.stdout
     assert "absent.json" in blob
     assert not (tmp_path / "out" / "v0.3").exists(), "资产缺失时不应留下半套产物"
 
 
-def test_reviewed_is_the_default_stage(tmp_path):
-    """**不传 `--stage` 时默认是 reviewed。**
+def test_baseline_is_the_default_stage(tmp_path):
+    """**不传 `--stage` 时默认是 baseline**（`#6B-3b` 起）。
 
-    行为证明而不是读 help 文本：不给 `--stage`、把决定资产指向一个不存在的文件，
-    若默认是 baseline 这条命令会成功。它失败，才说明默认确实要产出 v1.2。
+    改写而不是删除：`#6A` 时这条断言的是默认 reviewed，那是**迁移期的行为快照**，
+    不是比 `#6` 验收更高一级的永久合同。验收要求的是「默认只生成规则基线」，
+    因为产出 apply-decisions 需要一份大多数环境都没有的私有资产。
+
+    仍然是行为证明而不是读 help 文本：**什么参数都不传**。若默认仍是 apply-decisions，
+    命令会去加载 canonical 决定资产——在 CI 上因缺文件而失败，在持有资产的机器上则会
+    产出 v1.2。两种环境下这条都能证伪，不依赖"本机恰好没有资产"。
+
+    （不再用"指向不存在的决定文件"那种写法：`#6B-3b` 起，baseline 下传该参数本身就
+    是响亮失败，见 `test_cli_stage_contract.py::test_decision_path_under_baseline_fails_loudly`。）
     """
-    _run(tmp_path, "--manual-review-decisions", str(tmp_path / "absent.json"),
-         out="defaulted", expect_ok=False)
+    _run(tmp_path, out="defaulted")
+    assert (tmp_path / "defaulted" / "v0.3" / "all_processed_records.json").is_file()
     assert not (tmp_path / "defaulted" / "v1.2").exists()
 
 
-def test_reviewed_stage_with_an_injected_asset_produces_both_versions(tmp_path):
+def test_apply_decisions_with_an_injected_asset_produces_both_versions(tmp_path):
     queue = _queue_from_baseline(tmp_path)
-    _run(tmp_path, "--manual-review-decisions", str(_asset_file(tmp_path, queue)))
+    _run(tmp_path, "--stage", "apply-decisions",
+         "--manual-review-decisions", str(_asset_file(tmp_path, queue)))
     assert (tmp_path / "out" / "v0.3" / "all_processed_records.json").is_file()
     assert (tmp_path / "out" / "v1.2" / "all_reviewed_records.json").is_file()
     assert (tmp_path / "out" / "v1.2" / "manual_review_decisions.json").is_file()
@@ -189,7 +204,8 @@ def test_scope_mismatch_fails_before_anything_is_written(tmp_path):
     """
     queue = _queue_from_baseline(tmp_path)
     truncated = _asset_file(tmp_path, queue[:1], "short.json")
-    proc = _run(tmp_path, "--manual-review-decisions", str(truncated),
+    proc = _run(tmp_path, "--stage", "apply-decisions",
+                "--manual-review-decisions", str(truncated),
                 out="scoped", expect_ok=False)
     assert not (tmp_path / "scoped" / "v0.3").exists(), \
         "范围核对必须早于 export_v02()，否则失败会留下半套产物"
@@ -206,7 +222,8 @@ def test_cli_error_contains_no_note_or_profile_text(tmp_path):
     payload["entries"].append(dict(payload["entries"][0]))       # 重复稳定键
     bad.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
-    proc = _run(tmp_path, "--manual-review-decisions", str(bad), out="bad", expect_ok=False)
+    proc = _run(tmp_path, "--stage", "apply-decisions",
+                "--manual-review-decisions", str(bad), out="bad", expect_ok=False)
     blob = proc.stderr + proc.stdout
     assert NOTE_SENTINEL not in blob, f"note 正文进了 CLI 输出：{blob[-600:]}"
     assert PROFILE_SENTINEL not in blob, f"profile 正文进了 CLI 输出：{blob[-600:]}"
@@ -241,6 +258,7 @@ def test_decision_asset_is_loaded_exactly_once(tmp_path, monkeypatch):
         "--output-root", str(tmp_path / "once"),
         "--classification-lexicon", str(_lexicon_file(tmp_path)),
         "--manual-review-decisions", str(asset_path),
+        "--stage", "apply-decisions",
     ])
     assert len(calls) == 1, f"决定资产被加载 {len(calls)} 次，应恰好 1 次"
     assert calls[0] == asset_path
@@ -261,6 +279,7 @@ def test_materializer_receives_the_same_asset_object(tmp_path, monkeypatch):
         "--output-root", str(tmp_path / "same"),
         "--classification-lexicon", str(_lexicon_file(tmp_path)),
         "--manual-review-decisions", str(_asset_file(tmp_path, queue)),
+        "--stage", "apply-decisions",
     ])
     assert len(seen) == 1
     assert seen[0].schema_version == MANUAL_REVIEW_DECISION_SCHEMA_VERSION

@@ -378,6 +378,26 @@ DECISION_SOURCE_FIELDS = ("asset_type", "schema_version", "artifact_version",
 REVIEW_PROVENANCE_ASSET_TYPE = "manual_review_decisions"
 REVIEWER_TYPE_HUMAN = "human"
 
+# ---------------------------------------------------------------------------
+# CLI stage 合同（`#6B-3b`）
+#
+#   不传 --stage             → baseline          只需词表        只产 v0.3
+#   --stage baseline         → 同上
+#   --stage apply-decisions  → 词表 + 决定资产                   产 v0.3 + v1.2
+#
+# **默认是 baseline。** 产出 apply-decisions 需要私有决定资产；默认要求一份大多数
+# 环境（全新 clone、CI）都没有的文件，等于让裸调用必然失败。最小、无私有依赖的那
+# 条链才该做默认。
+#
+# **`reviewed` 不再是正式 stage，且不保留隐式别名。** 继续悄悄接受旧名等于同时维护
+# 两套语言而只文档化一套。将来若确有外部脚本需要兼容，应单独立一条显式的
+# deprecated alias 合同并登记移除版本，而不是这次顺手留下。
+# ---------------------------------------------------------------------------
+STAGE_BASELINE = "baseline"
+STAGE_APPLY_DECISIONS = "apply-decisions"
+STAGE_CHOICES = (STAGE_BASELINE, STAGE_APPLY_DECISIONS)
+DEFAULT_STAGE = STAGE_BASELINE
+
 
 def _review_provenance(asset: ManualReviewDecisionAsset) -> dict[str, Any]:
     """由**被加载的那份资产**生成 provenance，不含任何写死的身份值。
@@ -775,7 +795,11 @@ def build_v10(v02: dict[str, Any], decisions: list[dict[str, Any]],
             "quality_rejected": rejected,
             "classification_overrides": category_overrides,
             "pending": pending,
-            "reviewer": "ChatGPT_manual_semantic_review",
+            # **审核事实的唯一权威是被加载的那份决定资产。** 这里原本是一个硬编码
+            # 字面量：记录流认 `asset.reviewer`、report 认字面量，同一语义两个权威。
+            # 用非 canonical 资产跑时，报告会声称一个从未参与过这次审核的 reviewer。
+            # 由 `#6B-3b` 的 apply-decisions 真实路径变异测试暴露。
+            "reviewer": asset.reviewer,
         },
         "effective_quality_statuses": dict(sorted(Counter(_effective_quality(r) for r in records).items())),
         "effective_categories": dict(sorted(Counter(_effective_category(r) for r in records).items())),
@@ -912,6 +936,38 @@ def _assert_processing_version(records: list[dict[str, Any]], expected_version: 
             )
 
 
+def _assert_review_provenance(records: list[dict[str, Any]]) -> None:
+    """`review_provenance` 的形状断言，**两个方向都查**。
+
+    有裁决却缺 provenance，与无裁决却挂了 provenance，都是违反不变式
+    （"它描述的是一次已发生的裁决，不是审核资格 / 队列成员身份 / 审核状态"）。
+    只查一个方向的话，把 provenance 挂到全部 250 条也会通过。
+
+    错误消息只带**索引与键名**，不带 record UID、角色名或任何裁决正文。
+    """
+    for index, record in enumerate(records):
+        meta = record.get("processing_metadata", {})
+        status = meta.get("manual_review", {}).get("status")
+        provenance = meta.get("review_provenance")
+        if status in (None, "not_required"):
+            if provenance is not None:
+                raise ValueError(
+                    f"record #{index} 无裁决却带 review_provenance；"
+                    "provenance 描述的是已发生的裁决，不是审核状态")
+            continue
+        if provenance is None:
+            raise ValueError(f"record #{index} 有裁决却缺 review_provenance")
+        if tuple(provenance) != REVIEW_PROVENANCE_FIELDS:
+            raise ValueError(
+                f"record #{index} review_provenance 键集合不符："
+                f"{tuple(provenance)}，应为 {REVIEW_PROVENANCE_FIELDS}")
+        source = provenance["decision_source"]
+        if not isinstance(source, dict) or tuple(source) != DECISION_SOURCE_FIELDS:
+            raise ValueError(
+                f"record #{index} review_provenance.decision_source 键集合不符：应为 "
+                f"{DECISION_SOURCE_FIELDS}")
+
+
 def export_v02(result: dict[str, Any], output_dir: Path, source_path: Path) -> None:
     _assert_processing_version(result["records"], A1_RULE_BASELINE_VERSION)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -932,6 +988,9 @@ def export_v02(result: dict[str, Any], output_dir: Path, source_path: Path) -> N
 
 def export_v10(result: dict[str, Any], output_dir: Path, source_path: Path) -> None:
     _assert_processing_version(result["records"], A1_REVIEWED_VERSION)
+    # 发布出口这一层是**三层里的最后一层**，防的是绕过 main() 的调用方。
+    # main() 里另有一次更早的调用——只放在这里的话，新顺序下 v0.3 已经写出去了。
+    _assert_review_provenance(result["records"])
     output_dir.mkdir(parents=True, exist_ok=True)
     write_json(output_dir / "characterbench_daily_core.json", result["daily_core"])
     write_json(output_dir / "characterbench_fictional_stress.json", result["fictional_stress"])
@@ -956,13 +1015,32 @@ def main(argv: list[str] | None = None) -> None:
     ## 两个阶段的依赖不同
 
     ```text
-    --stage baseline   词表         → v0.3        （**不需要**人工审核决定资产）
-    --stage reviewed   词表 + 决定  → v0.3 + v1.2
+    不传 --stage             → baseline          词表         → v0.3
+    --stage baseline         → 同上（**不需要**人工审核决定资产）
+    --stage apply-decisions  → 词表 + 决定资产                → v0.3 + v1.2
     ```
 
-    实测：`all_processed_records.json` 在任何人工决定被读取**之前**就已写盘。因此把
-    决定资产变成整条 A1 流水线的无条件启动依赖是错的——只跑基线的人会被一份与他无关的
-    私有文件挡住。反过来，一旦要产出 v1.2，资产就是硬依赖，缺失即失败。
+    把决定资产变成整条 A1 流水线的无条件启动依赖是错的——只跑基线的人会被一份与他
+    无关的私有文件挡住。反过来，一旦要产出 v1.2，资产就是硬依赖，缺失即失败。
+
+    ## 全部校验通过之后才写盘
+
+    ```text
+    load → build v0.3 → scope check → materialize → build v1.2
+         → preflight（两条链的 processing_version + provenance）
+         → export v0.3 → export v1.2
+    ```
+
+    `export_v02()` 刻意排在 `build_v10()` **之后**：否则 `build_v10()` 之后才发现的
+    问题会留下一份孤立的 v0.3，而"半套产物 + 一条报错"正是最难判断当前目录里那份
+    v0.3 能不能用的状态。
+
+    **保证的边界要说准**，两条都不属于这条顺序的承诺：
+
+    1. 它保证「**本次运行**在校验失败前不写任何文件」，**不保证** output root 最终为
+       空——复用一个已含旧产物的目录时，那些旧文件当然还在。
+    2. 它**不保证**「永不产生半套产物」：`export_v10()` 中途的 I/O 错误仍可能留下已
+       写好的 v0.3。写盘原子性需要另一套机制，不在本步范围内。
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
@@ -971,39 +1049,61 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--classification-lexicon",
                         default=str(DEFAULT_CLASSIFICATION_LEXICON_PATH),
                         help="私有分类词表路径；默认指向 canonical gitignored 位置")
-    parser.add_argument("--manual-review-decisions",
-                        default=str(DEFAULT_MANUAL_REVIEW_DECISIONS_PATH),
-                        help="私有人工审核决定资产路径；默认指向 canonical gitignored 位置")
-    parser.add_argument("--stage", choices=("baseline", "reviewed"), default="reviewed",
-                        help="baseline 只产出 v0.3，不需要人工审核决定资产")
+    # **默认 None，不是 canonical 路径。** 若给它一个默认路径，"显式传了决定文件但
+    # 忘了 --stage apply-decisions"就会静默降级：exit 0、决定文件完全没被使用、只产
+    # baseline。那比响亮地失败危险得多——尤其 `#6A` 时代恰好存在"不写 --stage、只传
+    # 决定文件"这种调用方式。canonical 默认值改为**只在 apply-decisions 分支里解析**。
+    parser.add_argument("--manual-review-decisions", default=None,
+                        help="私有人工审核决定资产路径；仅在 --stage apply-decisions 下有效，"
+                             "省略时使用 canonical gitignored 位置")
+    parser.add_argument("--stage", choices=STAGE_CHOICES, default=DEFAULT_STAGE,
+                        help="baseline（默认）只产出 v0.3，不需要人工审核决定资产；"
+                             "apply-decisions 额外产出 v1.2，决定资产为硬依赖")
     args = parser.parse_args(argv)
     source = Path(args.input)
     root = Path(args.output_root)
 
+    # 写了决定文件却忘了 --stage apply-decisions 时**响亮失败**，不静默降级。
+    # 与"不给 reviewed 留隐式别名"同一条原则：不维护一套没被文档化的隐藏行为。
+    if args.stage != STAGE_APPLY_DECISIONS and args.manual_review_decisions is not None:
+        parser.error(f"--manual-review-decisions 只在 --stage {STAGE_APPLY_DECISIONS} 下有效；"
+                     f"当前 --stage {args.stage}，该文件不会被使用")
+
     # 缺失 / schema 不合法 / 摘要不符一律在这里 fail-fast，**没有 embedded fallback**。
-    # 决定资产**先于任何写盘**加载：范围不符要在产出 v0.3 之前就炸，而不是等到
-    # 一份 v0.3 已经落地、v1.2 才失败，留下半套产物。
     lexicon = load_classification_lexicon(args.classification_lexicon)
-    decision_asset = (load_manual_review_decision_asset(args.manual_review_decisions)
-                      if args.stage == "reviewed" else None)
+    decision_asset = None
+    if args.stage == STAGE_APPLY_DECISIONS:
+        decision_path = (args.manual_review_decisions
+                         if args.manual_review_decisions is not None
+                         else str(DEFAULT_MANUAL_REVIEW_DECISIONS_PATH))
+        decision_asset = load_manual_review_decision_asset(decision_path)
 
     raw = json.loads(source.read_text(encoding="utf-8"))
     v02 = build_v02(raw, args.seed, lexicon=lexicon)
-
-    # 范围核对**在写任何文件之前**。它需要 review_queue，所以不能和加载一起做；
-    # 但放到 materialize 那一步就太晚了——那时 v0.3 已经落盘，失败会留下半套产物，
-    # 而"半套产物 + 一条报错"正是最难判断当前目录里那份 v0.3 能不能用的状态。
-    if decision_asset is not None:
-        _assert_decision_scope_matches_queue(v02["review_queue"], decision_asset)
-
-    export_v02(v02, root / A1_RULE_BASELINE_DIRNAME, source)
     report = {A1_RULE_BASELINE_DIRNAME: v02["report"]}
 
+    v10 = None
     if decision_asset is not None:
+        _assert_decision_scope_matches_queue(v02["review_queue"], decision_asset)
         decisions = materialize_manual_review_decisions(v02["review_queue"], decision_asset)
         v10 = build_v10(v02, decisions, args.seed, asset=decision_asset)
-        export_v10(v10, root / A1_REVIEWED_DIRNAME, source)
+
+    # ---- preflight：**两条链的全部发布断言都在这里跑一遍，然后才开始写盘** ----
+    #
+    # 只前置 provenance 是不够的：`processing_version` 若只留在 export 出口，一条错误
+    # 的 v1.2 版本号会让 export_v02() 先成功（v0.3 已落地）、export_v10() 才失败，仍然
+    # 留下孤立的 v0.3。实测确认过这个缺口，因此两条断言一并前置。
+    #
+    # export_v02 / export_v10 内部的同名断言**保留**，守的是绕过 main() 的调用方。
+    _assert_processing_version(v02["records"], A1_RULE_BASELINE_VERSION)
+    if v10 is not None:
+        _assert_processing_version(v10["records"], A1_REVIEWED_VERSION)
+        _assert_review_provenance(v10["records"])
         report[A1_REVIEWED_DIRNAME] = v10["report"]
+
+    export_v02(v02, root / A1_RULE_BASELINE_DIRNAME, source)
+    if v10 is not None:
+        export_v10(v10, root / A1_REVIEWED_DIRNAME, source)
 
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
