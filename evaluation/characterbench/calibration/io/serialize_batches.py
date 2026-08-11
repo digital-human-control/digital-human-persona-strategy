@@ -282,36 +282,65 @@ def build_private_batch_payloads_v1(build: CalibrationCoreBuild) -> PrivateBatch
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(frozen=True)
 class BatchFileIdentity:
-    """一个私有批次文件的身份。**内部结构，不 re-export。**"""
+    """一个私有批次文件的身份。**内部结构，不 re-export。**
+
+    `frozen=True` 不是装饰：identity 一旦建立就是后续全部 decision 的绑定锚，
+    可就地改写等于让锚点漂移而没有任何痕迹。
+    """
 
     path: str
     sha256: str
     record_count: int
 
 
-@dataclass
+@dataclass(frozen=True)
 class BundleIdentity:
-    """两个私有批次文件合起来的身份。**内部结构，不 re-export。**"""
+    """两个私有批次文件合起来的身份。**内部结构，不 re-export。**
 
-    batch_files: tuple
+    深不可变靠两层：本类与 `BatchFileIdentity` 都 `frozen`，`batch_files` 是 `tuple`。
+    只冻顶层时 `bundle.batch_files[0].sha256 = ...` 仍然成立——那时身份照样能被就地改。
+    """
+
+    batch_files: tuple[BatchFileIdentity, ...]
     private_batch_bundle_sha256: str
     total_candidate_count: int
+
+
+def _file_identity(path: str, raw: bytes) -> BatchFileIdentity:
+    """单个文件的身份。**SHA 直接算传入的字节。**
+
+    `json.loads()` 在这里只用于交叉核对计数，**不得**参与 SHA：写成
+    `sha256(json.dumps(json.loads(raw), ...))` 会把刚冻结的 artifact byte 合同绕掉，
+    文件身份从字节身份降级成语义 JSON 身份。
+    """
+    decoded = json.loads(raw.decode("utf-8"))
+    declared = decoded["record_count"]
+    actual = len(decoded["records"])
+    if declared != actual:
+        # 只报路径、类别与两个数字。记录正文含 candidate ID 与角色 slug，不进异常。
+        raise ValueError(
+            f"{path} 的 record_count 声明 {declared} 与实际 records 数 {actual} 不一致"
+        )
+    return BatchFileIdentity(
+        path=path,
+        sha256=hashlib.sha256(raw).hexdigest(),
+        record_count=actual,          # 用通过一致性检查后的**实际**数，不是声明值
+    )
 
 
 def build_bundle_identity_v1(batch1_bytes: bytes, batch2_bytes: bytes) -> BundleIdentity:
     """最终字节 → bundle identity。
 
     **只收 bytes。** `sha256` 与 `record_count` 都能从字节自己推出，让调用方传进来等于
-    主动制造第二事实源。
+    主动制造第二事实源——而第二事实源正是本档要防的东西。
+
+    bundle entries 由两个 file identity **投影**而来，不另拼一份
+    `{path, sha256, record_count}`：另拼一份就是同一组值的第二个写法，两者会各自漂移。
     """
     files = tuple(
-        BatchFileIdentity(
-            path=path,
-            sha256=hashlib.sha256(raw).hexdigest(),
-            record_count=json.loads(raw.decode("utf-8"))["record_count"],
-        )
+        _file_identity(path, raw)
         for path, raw in zip(BATCH_BUNDLE_PATHS_V1, (batch1_bytes, batch2_bytes))
     )
     entries = [
