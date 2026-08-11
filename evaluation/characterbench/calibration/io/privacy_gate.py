@@ -275,3 +275,124 @@ def assert_no_structural_leak_v1(public_object: object) -> None:
     - `candidate_id_digest` 的值必须是单值，不得退化成逐条 digest 集合。
     """
     _scan_node(public_object, "public")
+
+
+# ---------------------------------------------------------------------------
+# §10.3 末：独立允许聚合投影（最强的一道门）
+# ---------------------------------------------------------------------------
+#
+# **verifier 独立重算，与「producer 不得重算」不冲突。**
+#
+#     producer 重算   = 制造第二事实源
+#     verifier 重算   = 它存在的理由
+#
+# 因此下面这段装配逻辑是**另写的一份**，不复用 generate_manifest 的任何 helper：复用
+# 会让 producer 与 verifier 一起漂移，这道门就退化成一句同义反复。允许共用的只有已被
+# 独立证伪过的低层原语与冻结常量。
+
+
+def _independent_allowed_projection(build, bundle, pipeline_metadata) -> dict[str, Any]:
+    """从上游 authority 重新构造允许公开的聚合对象。
+
+    **不接收 actual manifest**：`{k: actual[k] for k in allowed}` 只是过滤器，不是审计。
+    """
+    from ..candidate_identity import candidate_id_digest_v1  # 已独立证伪的原语
+
+    candidates = build.context.all_candidates
+    counts: dict[int, int] = {}
+    for candidate in candidates:
+        counts[candidate.occurrence_count] = counts.get(candidate.occurrence_count, 0) + 1
+    # 数值升序。verifier 若在这里写成字符串序，真实的 {1, 2} 上仍会与 producer 假一致
+    # ——这正是合成 2/10 分布存在的理由。
+    distribution = {str(key): counts[key] for key in sorted(counts)}
+
+    return {
+        "calibration_schema_version": "a3_mc_calibration_v0.2",
+        "calibration_batch_version": bundle.calibration_batch_version,
+        "github_issues": [24],
+        **{name: pipeline_metadata[name] for name in PIPELINE_METADATA_FIELDS_V1},
+        "selection_algorithm_version": "semantic_group_round_robin_v1",
+        "candidate_id_digest_version": "candidate_id_digest_v1",
+        "artifact_serialization_version": "calibration_artifact_json_bytes_v1",
+        "batch_bundle_digest_version": bundle.batch_bundle_digest_version,
+        "all_mr0_count": len([c for c in candidates if c.mapping_risk_tier == "MR0"]),
+        "total_count": bundle.total_candidate_count,
+        "batch_files": [
+            {"path": f.path, "sha256": f.sha256, "record_count": f.record_count}
+            for f in bundle.batch_files
+        ],
+        "private_batch_bundle_sha256": bundle.private_batch_bundle_sha256,
+        "selection_groups": {
+            group.name: {
+                "batch": group.batch,
+                "diversity_key": group.diversity_key,
+                "target_rule": group.target_rule,
+                "population_count": group.population_count,
+                "semantic_group_count": group.semantic_group_count,
+                "selected_count": group.selected_count,
+                "selected_unique_persona_count": group.selected_unique_persona_count,
+                "second_round_used": group.second_round_used,
+                # 从私有 selected sequence **独立重算**，不取 producer 的结果。
+                "candidate_id_digest": candidate_id_digest_v1(group.candidate_ids),
+            }
+            for group in build.selection_groups
+        },
+        "occurrence_count_distribution": distribution,
+        "max_occurrence_count": max(counts) if counts else 0,
+        "contains_source_text": False,
+        "private_payload_location": PRIVATE_PAYLOAD_LOCATION_V1,
+    }
+
+
+PIPELINE_METADATA_FIELDS_V1 = (
+    "input_sha256", "layer1_rule_version", "mapping_pipeline_version",
+    "mapping_eligibility_version", "mapping_eligibility_record_schema_version",
+    "mapping_risk_schema_version",
+)
+
+
+def _first_mismatch(actual: Any, expected: Any, path: str) -> str | None:
+    """返回第一处不一致的**字段路径**。
+
+    只报路径，**不回显值**——回显 actual/expected 会让这道门自己变成泄漏通道。
+    """
+    if isinstance(expected, dict):
+        if not isinstance(actual, dict):
+            return f"{path}（类型不符）"
+        if list(actual) != list(expected):
+            extra = [k for k in actual if k not in expected]
+            missing = [k for k in expected if k not in actual]
+            return f"{path}（键集合或顺序不符：多 {len(extra)} 少 {len(missing)}）"
+        for key in expected:
+            found = _first_mismatch(actual[key], expected[key], f"{path}.{key}")
+            if found:
+                return found
+        return None
+    if isinstance(expected, list):
+        if not isinstance(actual, list) or len(actual) != len(expected):
+            return f"{path}（长度不符）"
+        for index, item in enumerate(expected):
+            found = _first_mismatch(actual[index], item, f"{path}[{index}]")
+            if found:
+                return found
+        return None
+    if type(actual) is not type(expected) or actual != expected:
+        return path
+    return None
+
+
+def assert_manifest_equals_allowed_projection_v1(
+    manifest: Any, build: Any, bundle: Any, pipeline_metadata: Any
+) -> None:
+    """公开 manifest 必须**精确等于**独立重建的允许聚合投影（`#37` §10.3 末）。
+
+    这是四层里最强的一道：前三层管「结构合法、格式合法、没有敏感结构」，本层管
+    「每一个值都必须来自唯一允许的来源」。`selected_count` 改成另一个合法整数、
+    `candidate_id_digest` 换成另一个合法 SHA——前三层全绿，只有这里能红。
+
+    它不依赖黑名单的完整性：多一个合法字段、少一个合法字段同样不等。
+    """
+    expected = _independent_allowed_projection(build, bundle, pipeline_metadata)
+    mismatch = _first_mismatch(manifest, expected, "manifest")
+    if mismatch:
+        raise ValueError(f"公开 manifest 与允许聚合投影不一致，首个不符字段: {mismatch}")

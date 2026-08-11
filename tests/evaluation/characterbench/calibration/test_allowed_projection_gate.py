@@ -249,3 +249,23 @@ def test_mismatch_diagnostics_do_not_dump_the_objects(scene):
     assert "cand:" not in message
     assert manifest["selection_groups"]["batch2_mr1"]["candidate_id_digest"] not in message
     assert len(message) < 300, "诊断应是一条字段路径，不是整个对象"
+
+
+def test_verifier_does_not_call_the_producer(scene, monkeypatch):
+    """verifier 的**独立性**必须自己被证明。
+
+    实测：把 `_independent_allowed_projection` 换成直接调用 `build_public_manifest_v1`
+    之后，上面全部 14 条仍然全绿——那时这道门退化成 `producer == producer` 的同义反复，
+    什么都不审计。所有值相等的断言都无法发现这件事，因为两边本来就是同一个函数。
+
+    唯一能抓住它的是「producer 入口调用即炸」：verifier 独立重建时不该碰它们。
+    """
+    from evaluation.characterbench.calibration.io import generate_manifest, serialize_batches
+
+    def explode(*args, **kwargs):
+        raise AssertionError("verifier 调用了 producer，投影不再独立")
+
+    monkeypatch.setattr(generate_manifest, "build_public_manifest_v1", explode)
+    monkeypatch.setattr(serialize_batches, "build_private_batch_payloads_v1", explode)
+
+    assert check(scene) is None
