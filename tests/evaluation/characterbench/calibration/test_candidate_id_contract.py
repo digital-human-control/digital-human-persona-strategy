@@ -41,7 +41,7 @@ from evaluation.characterbench.calibration.schema import (
     parse_mapping_candidate_id,
     validate_mapping_candidate_binding,
 )
-from tests.evaluation.characterbench.calibration.candidate_identity import (
+from tests.evaluation.characterbench.calibration.candidate_identity_fixtures import (
     make_candidate_identity,
 )
 

@@ -1,5 +1,10 @@
 """测试专用的合法 candidate identity 构造器（`#24` PR3）。
 
+文件名带 `_fixtures` 后缀，是为了不和生产模块
+`evaluation/characterbench/calibration/candidate_identity.py` 同名。两者的 dotted path
+本来就不同（一个在 `tests.` 下），不会真的撞导入；但摘要测试会同时 import 两边，只差一个
+`tests.` 前缀的两行 import、以及 traceback 里两个同名文件，正是复核时最容易看串的形态。
+
 ## 为什么需要它
 
 `#37` §7.3 冻结了 `mapping_candidate_id` 的形状：
