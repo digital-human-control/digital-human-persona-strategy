@@ -203,6 +203,9 @@ def batch_bundle_digest_payload_v1(entries: Collection[dict]) -> bytes:
 #: 两份私有批次共用的批次版本。写进每个 wrapper 顶层，供文件独立判断自己属于哪一版。
 CALIBRATION_BATCH_VERSION_V1 = "a3_mc_batch_v0.1"
 
+#: 产生 `private_batch_bundle_sha256` 的算法身份。
+BATCH_BUNDLE_DIGEST_VERSION_V1 = "batch_bundle_digest_v1"
+
 
 class PrivateBatchPayloads(NamedTuple):
     """装配结果。**内部结构，不是公共合同**，不 re-export 到包的 `__all__`。
@@ -303,8 +306,10 @@ class BundleIdentity:
     只冻顶层时 `bundle.batch_files[0].sha256 = ...` 仍然成立——那时身份照样能被就地改。
     """
 
-    batch_files: tuple[BatchFileIdentity, ...]
+    calibration_batch_version: str
+    batch_bundle_digest_version: str
     private_batch_bundle_sha256: str
+    batch_files: tuple[BatchFileIdentity, ...]
     total_candidate_count: int
 
 
@@ -316,6 +321,7 @@ def _file_identity(path: str, raw: bytes) -> BatchFileIdentity:
     文件身份从字节身份降级成语义 JSON 身份。
     """
     decoded = json.loads(raw.decode("utf-8"))
+    version = decoded["calibration_batch_version"]
     declared = decoded["record_count"]
     actual = len(decoded["records"])
     if declared != actual:
@@ -323,7 +329,7 @@ def _file_identity(path: str, raw: bytes) -> BatchFileIdentity:
         raise ValueError(
             f"{path} 的 record_count 声明 {declared} 与实际 records 数 {actual} 不一致"
         )
-    return BatchFileIdentity(
+    return version, BatchFileIdentity(
         path=path,
         sha256=hashlib.sha256(raw).hexdigest(),
         record_count=actual,          # 用通过一致性检查后的**实际**数，不是声明值
@@ -339,10 +345,17 @@ def build_bundle_identity_v1(batch1_bytes: bytes, batch2_bytes: bytes) -> Bundle
     bundle entries 由两个 file identity **投影**而来，不另拼一份
     `{path, sha256, record_count}`：另拼一份就是同一组值的第二个写法，两者会各自漂移。
     """
-    files = tuple(
+    versioned = [
         _file_identity(path, raw)
         for path, raw in zip(BATCH_BUNDLE_PATHS_V1, (batch1_bytes, batch2_bytes))
-    )
+    ]
+    versions = {version for version, _ in versioned}
+    if len(versions) != 1:
+        # 只报类别与数量，不回显正文，也不回显两个版本串本身。
+        raise ValueError(
+            f"两份私有批次的 calibration_batch_version 必须相同，实得 {len(versions)} 种"
+        )
+    files = tuple(identity for _, identity in versioned)
     entries = [
         {
             "path": identity.path,
@@ -352,9 +365,15 @@ def build_bundle_identity_v1(batch1_bytes: bytes, batch2_bytes: bytes) -> Bundle
         for identity in files
     ]
     return BundleIdentity(
-        batch_files=files,
+        # 来自两份最终字节并通过相等校验，**不是**模块常量：常量会让
+        # 「两个文件都是 v0.2、常量还是 v0.1」这种分叉在 identity 上完全看不出来。
+        calibration_batch_version=versions.pop(),
+        # 这一项不从字节推出——它是产生下面那个 SHA 的**算法身份**，来自冻结常量。
+        # 冻进 identity 的理由是 authority 完整性：三个 binding 字段应当同出一源。
+        batch_bundle_digest_version=BATCH_BUNDLE_DIGEST_VERSION_V1,
         private_batch_bundle_sha256=hashlib.sha256(
             batch_bundle_digest_payload_v1(entries)
         ).hexdigest(),
+        batch_files=files,
         total_candidate_count=sum(identity.record_count for identity in files),
     )
