@@ -28,11 +28,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..build_calibration_set import CalibrationCoreBuild
-from .serialize_batches import (
-    CALIBRATION_BATCH_VERSION_V1,
-    BundleIdentity,
-    PrivateBatchPayloads,
-)
+from .serialize_batches import BundleIdentity, PrivateBatchPayloads
 
 CALIBRATION_SCHEMA_VERSION_V1 = "a3_mc_calibration_v0.2"
 
@@ -87,7 +83,9 @@ def build_public_manifest_v1(
 
     return {
         "calibration_schema_version": CALIBRATION_SCHEMA_VERSION_V1,
-        "calibration_batch_version": CALIBRATION_BATCH_VERSION_V1,
+        # 投影 identity，**不读模块常量**：常量会让「两份私有字节其实是另一个
+        # 版本」这种分叉在公开产物上完全看不出来（`#37` §8 的 binding 要求）。
+        "calibration_batch_version": bundle.calibration_batch_version,
         "github_issues": [24],
         "input_sha256": pipeline_metadata["input_sha256"],
         "layer1_rule_version": pipeline_metadata["layer1_rule_version"],
@@ -100,7 +98,7 @@ def build_public_manifest_v1(
         "selection_algorithm_version": SELECTION_ALGORITHM_VERSION_V1,
         "candidate_id_digest_version": "candidate_id_digest_v1",
         "artifact_serialization_version": "calibration_artifact_json_bytes_v1",
-        "batch_bundle_digest_version": "batch_bundle_digest_v1",
+        "batch_bundle_digest_version": bundle.batch_bundle_digest_version,
         "all_mr0_count": sum(
             1 for candidate in candidates if candidate.mapping_risk_tier == "MR0"
         ),
@@ -178,9 +176,11 @@ def build_annotation_preview0_v1(bundle: BundleIdentity) -> dict[str, Any]:
     return {
         "annotation_state_schema_version": ANNOTATION_STATE_SCHEMA_VERSION_V1,
         "annotation_state_version": "preview.0",
-        "calibration_batch_version": CALIBRATION_BATCH_VERSION_V1,
+        "calibration_batch_version": bundle.calibration_batch_version,
+        # artifact_serialization_version 不属于 bundle identity domain：它描述「四类
+        # artifact 如何变成 bytes」，由序列化合同自己提供。
         "artifact_serialization_version": "calibration_artifact_json_bytes_v1",
-        "batch_bundle_digest_version": "batch_bundle_digest_v1",
+        "batch_bundle_digest_version": bundle.batch_bundle_digest_version,
         "private_batch_bundle_sha256": bundle.private_batch_bundle_sha256,
         "batch_total_candidate_count": total,
         "source_decision_artifact": None,

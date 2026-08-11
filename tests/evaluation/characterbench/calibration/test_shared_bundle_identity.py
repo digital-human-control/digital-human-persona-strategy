@@ -80,8 +80,11 @@ def poisoned_constants(monkeypatch):
     `artifact_serialization_version` 本来就该由产物**自身**合同提供，不属于 bundle
     identity domain——把所有常量都设成陷阱会误伤它们。
     """
+    # `raising=False`：投影实现下这两个名字**不该存在**于 consumer 模块（存在就意味着
+    # 它还在读常量）。陷阱在名字缺席时无害，在有人把实现改回读常量时立刻咬住。
     monkeypatch.setattr(
-        generate_manifest, "CALIBRATION_BATCH_VERSION_V1", "a3_mc_batch_v9.9"
+        generate_manifest, "CALIBRATION_BATCH_VERSION_V1", "a3_mc_batch_v9.9",
+        raising=False,
     )
     monkeypatch.setattr(
         generate_manifest, "BATCH_BUNDLE_DIGEST_VERSION_V1", "batch_bundle_digest_v9",
