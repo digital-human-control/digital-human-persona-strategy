@@ -158,24 +158,19 @@ data/characterbench/processed/manifest.json
 
 > 这里原先内联的是 `#39` **之前**的 SHA 与字节数。输入身份在 `#39` 变了，而这份副本没人记得改——它作为「当前固定输入」一直摆到 `#6B-2`。任何被复制到文档里的身份值都会变成这样一份无人维护的镜像，所以现在一份都不留。`tests/evaluation/characterbench/test_a1_identity_authority.py` 会在退役身份重新出现在文档里时转红。
 
-A1 完成 decision 外置或跨平台换行修复后，如输出字节或候选数量发生变化，必须重新生成 manifest 和所有下游统计，不能继续沿用旧哈希验收。
+**未来若 A1 输出字节、候选集合或候选数量实际发生变化，必须重新生成 manifest 与受影响的下游统计；不得继续沿用旧身份或旧数量验收。** 这是一条常驻规则，不绑定任何一次具体改动。
 
 ### A3-L1 当前结果
 
-**统计值同样不在本文档里复述**，理由与上一节相同。`total_candidates` / `auto_mapped` / `needs_review` 全部由权威 manifest 给出：
+**统计值、当前发布版本与被复用的审计版本，同样不在本文档里复述**，理由与上一节相同。
 
-```bash
-python -c "import json;m=json.load(open('evaluation/characterbench/audits/layer1_v4_17/manifest.json'));\
-print({k:m[k] for k in ('total_candidates','auto_mapped','needs_review')})"
-```
+当前统计（`total_candidates` / `auto_mapped` / `needs_review`）、当前发布 manifest，以及它经 `reused_audit_artifact` / `reused_audit_artifact_sha256` 引用的那份 auto_mapped 审计记录，**一律以 `evaluation/characterbench/audits/` 下按正式 authority 规则解析出的最高 `layer1_v4_<N>/manifest.json` 为准**。
 
-> 本节原先内联的是 `1899 / 34 / 1865`——那是 `#39` **之前**的分布。`#39` 让 9 条不可映射记录退出候选全集后它就失效了，却一直摆到这里被清掉为止。**这正是上一节那条「不复述」规则要防的东西**，所以统计值与身份值一样，一份都不留。
+> **这里刻意不给一段「找最高版本」的示例命令。** 解析规则已有唯一实现（`tests/evaluation/characterbench/release_manifest_authority.py`，`#6B-2`）；在 README 里再写一份，会变成第二套实现——和它要取代的那份数字镜像是同一个毛病，只是换了形态。
 
-审计记录保存在：
+> 本节原先内联的是 `1899 / 34 / 1865`，并把发布 manifest 固定写成 `layer1_v4_15`。前者是 `#39` **之前**的分布，后者在 v4.17 发布后就指错了。**统计值、版本号与路径都会以同一种方式陈旧**，所以一份都不留。
 
-[`evaluation/characterbench/audits/layer1_v4_14/`](evaluation/characterbench/audits/layer1_v4_14/)
-
-当前发布 manifest 是 [`evaluation/characterbench/audits/layer1_v4_17/`](evaluation/characterbench/audits/layer1_v4_17/)（版本号最大的那份即权威），通过 `reused_audit_artifact` 加 SHA-256 引用上面那份 v4.14 审计记录——`layer1_rule_version` 保持 `4.1`，`dedup_key` / candidate ID / `mapping_status` 均未改动，34 条审计记录逐条继续有效，无需重新生成。
+规则层未随发布版本变化：`layer1_rule_version` 保持 `4.1`，`dedup_key` / candidate ID / `mapping_status` 均未改动，因此被复用的那份审计记录逐条继续有效，无需重新生成。**具体是哪一份、多少条，读权威 manifest。**
 
 完整运行方法见：
 
