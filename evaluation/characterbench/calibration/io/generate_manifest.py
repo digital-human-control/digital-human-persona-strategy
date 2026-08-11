@@ -135,3 +135,55 @@ def build_public_manifest_v1(
         "contains_source_text": False,
         "private_payload_location": PRIVATE_PAYLOAD_LOCATION_V1,
     }
+
+
+# ---------------------------------------------------------------------------
+# §5 annotation preview.0
+# ---------------------------------------------------------------------------
+
+ANNOTATION_STATE_SCHEMA_VERSION_V1 = "a3_mc_annotation_state_v0.1"
+
+
+def build_annotation_preview0_v1(bundle: BundleIdentity) -> dict[str, Any]:
+    """冻结的 `BundleIdentity` → annotation preview.0 payload（纯内存）。
+
+    **输入只有 identity。** preview.0 在 PR3 时刻的业务状态完全确定：尚未摄入任何人工
+    决策，四态里三个恒为 0，`pending` 等于批次总数。收 build / payloads / manifest 只会
+    多出可分叉的事实源，而 `#37` §5.2 恰恰要求这三个 binding 字段与公开 manifest
+    **完全一致**。
+
+    `source_annotation_complete` 按 `#37` §5.2 的**通用不变量**派生
+    （`complete == (pending == 0)`），不是硬编码 `False`。
+
+    **`batch_total_candidate_count == 0` 是未冻结缺口。** 那时通用不变量给出 `true`，而
+    §5 的 preview.0 schema 示例写死 `false`，两条只在 `total > 0` 时一致。这里不替合同
+    挑边：派生写法在全部合法非空输入上同时满足两条，真实批次必然非空。要定义空批次
+    语义需要先改 `#37`，不是在这里顺手裁。
+
+    `covers_full_batch` / `covered_candidate_count` **不进顶层**（`#37` §5.1）：它们描述的
+    是某个 `completed_decisions.json` 的覆盖范围，属于**输入 decision 文件的属性**；
+    annotation state 是整批的公共状态快照，天然统计全部候选。也正因为 preview.0 没有
+    来源文件，`source_decision_artifact` 是 `None` 而**不是** `{}`——空对象等于声称
+    「有来源、只是内容空」，那是合同要消灭的中间状态。
+
+    不含任何时间戳（`#37` §5.1）：否则同一输入重复生成不会保持相同字节。
+    """
+    total = bundle.total_candidate_count
+    counts = {
+        "human_confirmed": 0,
+        "rejected": 0,
+        "unsupported": 0,
+        "pending": total,
+    }
+    return {
+        "annotation_state_schema_version": ANNOTATION_STATE_SCHEMA_VERSION_V1,
+        "annotation_state_version": "preview.0",
+        "calibration_batch_version": CALIBRATION_BATCH_VERSION_V1,
+        "artifact_serialization_version": "calibration_artifact_json_bytes_v1",
+        "batch_bundle_digest_version": "batch_bundle_digest_v1",
+        "private_batch_bundle_sha256": bundle.private_batch_bundle_sha256,
+        "batch_total_candidate_count": total,
+        "source_decision_artifact": None,
+        "source_decision_counts": counts,
+        "source_annotation_complete": counts["pending"] == 0,
+    }
