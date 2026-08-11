@@ -1,0 +1,163 @@
+"""公开产物的隐私门禁（`#37` §10）。
+
+## 这是 verifier，不是 producer
+
+本模块**独立重建**「允许公开的聚合投影」并与实际产物做精确相等比较。这里的重复计算
+是**有意的安全冗余**，与 `#37` §3.1 禁止 manifest builder 自己重算摘要不是一回事：
+
+    manifest builder   消费已冻结结果，不建立第二事实源
+    privacy verifier   独立重建允许公开的投影，审计 builder 是否越界
+
+producer 重算 = 制造第二事实源；verifier 重算 = 它存在的理由。
+
+## allowlist，不是黑名单
+
+`#37` §10.1 要的是每种产物的**精确递归 schema**。黑名单的完整性永远无法证明；
+allowlist 下多出任何一个键都会被拒，包括当前想不到的新字段。
+
+## 精确键比对，不用子串
+
+`selected_unique_persona_count` 是合法键且含 `persona_`。改成 `"persona" in key` 会在
+一个**正确**的产物上误判泄漏——这个假阳性在 2C-1 里真实发生过。
+
+## 不 re-export
+
+内部 validator，留在 `calibration/io/`，不进 `calibration.__init__`。测试直接测私有
+helper 是有意的：每层门禁都要能独立证伪，不能靠上一层先失败来宣称自己也覆盖了。
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from ..build_calibration_set import SELECTION_GROUP_ORDER
+
+SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
+
+PUBLIC_MANIFEST_KEYS_V1 = (
+    "calibration_schema_version", "calibration_batch_version",
+    "github_issues",
+    "input_sha256", "layer1_rule_version", "mapping_pipeline_version",
+    "mapping_eligibility_version", "mapping_eligibility_record_schema_version",
+    "mapping_risk_schema_version",
+    "selection_algorithm_version", "candidate_id_digest_version",
+    "artifact_serialization_version", "batch_bundle_digest_version",
+    "all_mr0_count", "total_count",
+    "batch_files", "private_batch_bundle_sha256", "selection_groups",
+    "occurrence_count_distribution", "max_occurrence_count",
+    "contains_source_text", "private_payload_location",
+)
+
+BATCH_FILE_ENTRY_KEYS_V1 = ("path", "sha256", "record_count")
+
+SELECTION_GROUP_KEYS_V1 = (
+    "batch", "diversity_key", "target_rule", "population_count",
+    "semantic_group_count", "selected_count", "selected_unique_persona_count",
+    "second_round_used", "candidate_id_digest",
+)
+
+#: `#37` §4：合法取值仅限这五种。`one_per_group_then_fill_to(N)` 带参数，单独用正则。
+TARGET_RULES_V1 = frozenset({"all", "all_remaining_mr0", "one_per_group", "two_per_group"})
+FILL_TO_RE = re.compile(r"one_per_group_then_fill_to\(\d+\)")
+
+PREVIEW0_KEYS_V1 = (
+    "annotation_state_schema_version", "annotation_state_version",
+    "calibration_batch_version", "artifact_serialization_version",
+    "batch_bundle_digest_version", "private_batch_bundle_sha256",
+    "batch_total_candidate_count",
+    "source_decision_artifact", "source_decision_counts",
+    "source_annotation_complete",
+)
+
+SOURCE_DECISION_COUNTS_KEYS_V1 = ("human_confirmed", "rejected", "unsupported", "pending")
+
+PRIVATE_PAYLOAD_LOCATION_V1 = "data/characterbench/calibration/"
+
+
+def _require_exact_keys(payload: Any, expected: tuple[str, ...], where: str) -> None:
+    """键集合与**顺序**都必须精确相等。
+
+    顺序也是 schema：`calibration_artifact_json_bytes_v1` 用 `sort_keys=False`，重排会
+    改变最终字节。`dict` 相等比较忽略键序，挡不住这件事。
+    """
+    if type(payload) is not dict:
+        raise ValueError(f"{where} 必须是 dict，实得 {type(payload).__name__}")
+    if tuple(payload) != expected:
+        extra = sorted(set(payload) - set(expected))
+        missing = sorted(set(expected) - set(payload))
+        raise ValueError(
+            f"{where} 的键不符合冻结 schema（多 {len(extra)} 少 {len(missing)}，"
+            f"或顺序不符）: 多={extra} 少={missing}"
+        )
+
+
+def _require_sha256(value: Any, where: str) -> None:
+    if type(value) is not str or not SHA256_HEX_RE.fullmatch(value):
+        raise ValueError(f"{where} 必须是 64 位小写十六进制单值")
+
+
+def assert_public_manifest_schema_v1(manifest: Any) -> None:
+    """公开 batch manifest 的精确递归 schema（`#37` §10.1）。"""
+    _require_exact_keys(manifest, PUBLIC_MANIFEST_KEYS_V1, "公开 manifest 顶层")
+
+    if type(manifest["batch_files"]) is not list or len(manifest["batch_files"]) != 2:
+        raise ValueError("batch_files 必须是恰好 2 项的 list")
+    for index, entry in enumerate(manifest["batch_files"]):
+        _require_exact_keys(entry, BATCH_FILE_ENTRY_KEYS_V1, f"batch_files[{index}]")
+        _require_sha256(entry["sha256"], f"batch_files[{index}].sha256")
+        if type(entry["record_count"]) is not int:
+            raise ValueError(f"batch_files[{index}].record_count 必须是 int")
+
+    _require_sha256(manifest["private_batch_bundle_sha256"], "private_batch_bundle_sha256")
+
+    groups = manifest["selection_groups"]
+    if type(groups) is not dict or tuple(groups) != SELECTION_GROUP_ORDER:
+        raise ValueError("selection_groups 必须是冻结七组，且按冻结顺序")
+    for name, group in groups.items():
+        _require_exact_keys(group, SELECTION_GROUP_KEYS_V1, f"selection_group[{name}]")
+        if group["batch"] not in ("batch1", "batch2"):
+            raise ValueError(f"selection_group[{name}].batch 取值非法")
+        rule = group["target_rule"]
+        if rule not in TARGET_RULES_V1 and not FILL_TO_RE.fullmatch(str(rule)):
+            raise ValueError(f"selection_group[{name}].target_rule 不在冻结枚举中")
+        # 单值聚合摘要。list 在这里必须炸——那是「公开逐条 digest」的退化形态。
+        _require_sha256(group["candidate_id_digest"], f"selection_group[{name}].candidate_id_digest")
+
+    distribution = manifest["occurrence_count_distribution"]
+    if type(distribution) is not dict:
+        raise ValueError("occurrence_count_distribution 必须是 dict")
+    for key, value in distribution.items():
+        # 动态数字字符串键是本 schema 唯一的键集合特例（`#37` §6.2）。
+        if type(key) is not str or not key.isdigit() or type(value) is not int:
+            raise ValueError("occurrence_count_distribution 只允许数字字符串键与 int 值")
+
+    if manifest["contains_source_text"] is not False:
+        raise ValueError("contains_source_text 必须是布尔假本身，不接受 0/''/None")
+    if manifest["private_payload_location"] != PRIVATE_PAYLOAD_LOCATION_V1:
+        raise ValueError("private_payload_location 必须等于冻结常量")
+
+
+def assert_annotation_preview0_schema_v1(preview: Any) -> None:
+    """annotation preview.0 的精确递归 schema（`#37` §10.1 / §5）。"""
+    _require_exact_keys(preview, PREVIEW0_KEYS_V1, "preview.0 顶层")
+
+    if preview["annotation_state_version"] != "preview.0":
+        raise ValueError("annotation_state_version 必须是 preview.0")
+    if preview["source_decision_artifact"] is not None:
+        raise ValueError("preview.0 的 source_decision_artifact 必须是 null，不能是 {}")
+
+    _require_exact_keys(
+        preview["source_decision_counts"], SOURCE_DECISION_COUNTS_KEYS_V1,
+        "source_decision_counts",
+    )
+    for key, value in preview["source_decision_counts"].items():
+        if type(value) is not int:
+            raise ValueError(f"source_decision_counts[{key}] 必须是 int（bool 明确排除）")
+
+    _require_sha256(preview["private_batch_bundle_sha256"], "private_batch_bundle_sha256")
+    if type(preview["batch_total_candidate_count"]) is not int:
+        raise ValueError("batch_total_candidate_count 必须是 int")
+    if preview["source_annotation_complete"] is not (
+        preview["source_decision_counts"]["pending"] == 0
+    ):
+        raise ValueError("source_annotation_complete 必须等于 pending == 0")

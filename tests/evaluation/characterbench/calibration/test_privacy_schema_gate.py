@@ -20,6 +20,8 @@ manifest 与 preview 是**两套独立 schema**——batch manifest 明确不得
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from evaluation.characterbench.calibration.build_calibration_set import (
@@ -46,6 +48,9 @@ from tests.evaluation.characterbench.calibration.test_build_calibration_set impo
 from tests.evaluation.characterbench.calibration.test_public_manifest import (
     PIPELINE_METADATA,
 )
+
+#: 测试自己的一份模式，不 import 生产的那个常量——两边同源时注入会一起变。
+SHA_LIKE = re.compile(r"[0-9a-f]{64}")
 
 
 @pytest.fixture
@@ -233,3 +238,41 @@ def test_manifest_gate_rejects_a_preview_and_vice_versa(artifacts):
         assert_public_manifest_schema_v1(preview)
     with pytest.raises(ValueError):
         assert_annotation_preview0_schema_v1(manifest)
+
+
+@pytest.mark.parametrize(
+    "field, embed",
+    [
+        pytest.param("private_batch_bundle_sha256", lambda s: f"selected={s}", id="bundle_prefix"),
+        pytest.param("private_batch_bundle_sha256", lambda s: f"{s}\n", id="bundle_trailing_lf"),
+    ],
+)
+def test_sha_fields_use_fullmatch_not_search(artifacts, field, embed):
+    """合法 SHA **嵌在更长串里**必须被拒。
+
+    初版夹具里没有任何这种值，于是把 `fullmatch` 改成 `search` 的注入**零失败**——
+    两者在当前输入上同解。这与 `#37` §6.2 记的 `occurrence_count_distribution` 同类：
+    夹具没有区分度时，门禁看起来有牙齿其实没有。
+
+    `"selected=<sha>"` 正是 §10.3 点名的形态；尾随换行则是 `$` 与 `fullmatch` 的经典
+    差别（`$` 在末尾换行**之前**匹配）。
+    """
+    manifest, _ = artifacts
+    embedded = embed(manifest[field])
+    assert SHA_LIKE.search(embedded), "前提：串内确实含一个合法 SHA"
+    assert not SHA_LIKE.fullmatch(embedded), "前提：整体不是合法 SHA"
+
+    with pytest.raises(ValueError, match=field):
+        assert_public_manifest_schema_v1({**manifest, field: embedded})
+
+
+def test_group_digest_also_uses_fullmatch(artifacts):
+    manifest, _ = artifacts
+    groups = dict(manifest["selection_groups"])
+    name = next(iter(groups))
+    groups[name] = {
+        **groups[name],
+        "candidate_id_digest": f"selected={groups[name]['candidate_id_digest']}",
+    }
+    with pytest.raises(ValueError, match="candidate_id_digest"):
+        assert_public_manifest_schema_v1({**manifest, "selection_groups": groups})
