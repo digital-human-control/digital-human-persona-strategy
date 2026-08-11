@@ -193,12 +193,18 @@ def test_output_order_equals_insertion_order():
 def test_reordered_keys_change_the_bytes():
     """键序改变必须改变字节——这是 `sort_keys=False` 真正在起作用的证明。
 
-    同时钉住：`dict` 相等比较**挡不住**这件事。若哪天有人误把 `sort_keys` 改成 `True`，
-    只测"输出好看"的用例会全绿，只有这一条会红。
+    同时钉住：`dict` 相等比较**挡不住**这件事。
+
+    **比较对象必须是两次调用的结果，不能是 golden 字面量。** 初版写成
+    `f(reordered) != GOLDEN_BYTES`，实测在 `sort_keys=True` 注入下**仍然全绿**——那时
+    `f(reordered)` 是字母序输出，本来就不等于插入序的 golden，断言照样成立，可它想证明
+    的「键序会改变输出」恰恰已经不成立了。这里要的是单射性质，不是与某个固定值不等。
     """
     reordered = {key: GOLDEN_PAYLOAD[key] for key in reversed(list(GOLDEN_PAYLOAD))}
     assert reordered == GOLDEN_PAYLOAD, "键序不同但内容相同时 dict 仍然相等"
-    assert calibration_artifact_json_bytes_v1(reordered) != GOLDEN_BYTES
+    assert calibration_artifact_json_bytes_v1(reordered) != calibration_artifact_json_bytes_v1(
+        GOLDEN_PAYLOAD
+    )
 
 
 def test_sort_keys_true_would_change_the_bytes():
