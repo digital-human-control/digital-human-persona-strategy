@@ -268,3 +268,94 @@ def test_identity_survives_a_mutation_attempt_unchanged(bundle, final_bytes):
         bundle.total_candidate_count,
     ) == before
     assert bundle.batch_files[0].sha256 == hashlib.sha256(final_bytes[0]).hexdigest()
+
+
+# ---------------------------------------------------------------- 两个版本字段（2B-FIX）
+#
+# `#37` §8 冻结的 BundleIdentity 是**五个字段**，2B 只落了三个。补齐之前，
+# calibration_batch_version 与 batch_bundle_digest_version 由 manifest/preview 各自从
+# 模块常量取——三个 binding 字段来自三个 authority，而合同要求它们同出一源。
+
+
+def _rewrite_version(payload, version):
+    """同内容、只换 calibration_batch_version 的 wrapper。键序保持不变。"""
+    return {
+        key: (version if key == "calibration_batch_version" else value)
+        for key, value in payload.items()
+    }
+
+
+def test_mismatched_wrapper_versions_are_rejected(payloads):
+    """`#37` §2.2 的硬不变量：两文件的 `calibration_batch_version` 必须完全相同。
+
+    `build_bundle_identity_v1` 已经 decode 了两份最终 bytes，是唯一能做这条校验的地方。
+    不等就意味着两个私有文件属于不同批次版本，而 bundle 声称它们是一份 bundle。
+    """
+    with pytest.raises(ValueError, match="calibration_batch_version"):
+        build_bundle_identity_v1(
+            calibration_artifact_json_bytes_v1(payloads.batch1),
+            calibration_artifact_json_bytes_v1(
+                _rewrite_version(payloads.batch2, "a3_mc_batch_v0.2")
+            ),
+        )
+
+
+def test_version_mismatch_error_does_not_echo_record_content(payloads):
+    with pytest.raises(ValueError) as excinfo:
+        build_bundle_identity_v1(
+            calibration_artifact_json_bytes_v1(payloads.batch1),
+            calibration_artifact_json_bytes_v1(
+                _rewrite_version(payloads.batch2, "a3_mc_batch_v0.2")
+            ),
+        )
+    message = str(excinfo.value)
+    assert "cand:" not in message
+    assert "persona_" not in message
+
+
+def test_identity_carries_the_calibration_batch_version(bundle):
+    assert bundle.calibration_batch_version == "a3_mc_batch_v0.1"
+
+
+def test_calibration_batch_version_comes_from_the_bytes_not_a_constant(payloads):
+    """**这一条是本档的核心。**
+
+    两份 wrapper 都写成一个非生产版本时，identity 必须报出**那个**值。若实现直接塞
+    模块常量，会出现这种假通过：
+
+        batch1 bytes    v0.2
+        batch2 bytes    v0.2
+        module constant v0.1
+        identity        v0.1   ← 私有文件与公开 binding 已经分叉，identity 看不出来
+
+    权威链只能是「两份最终字节 → 相等校验 → identity」。
+    """
+    sentinel = "a3_mc_batch_vSENTINEL"
+    identity = build_bundle_identity_v1(
+        calibration_artifact_json_bytes_v1(_rewrite_version(payloads.batch1, sentinel)),
+        calibration_artifact_json_bytes_v1(_rewrite_version(payloads.batch2, sentinel)),
+    )
+    assert identity.calibration_batch_version == sentinel
+
+
+def test_identity_carries_the_bundle_digest_algorithm_version(bundle):
+    """它不是从字节推出的，而是产生当前 bundle SHA 的**算法身份**，来自冻结常量。
+
+    冻进 identity 的理由是 authority 完整性：manifest 与 preview 的三个 binding 字段
+    应当同出一源，而不是一个来自 identity、两个来自模块常量。
+    """
+    assert bundle.batch_bundle_digest_version == "batch_bundle_digest_v1"
+
+
+def test_artifact_serialization_version_is_not_part_of_bundle_identity(bundle):
+    """边界：它描述「四类 artifact 如何变成 bytes」，与「哪两份私有字节 + 哪套 bundle
+    摘要」不是同一个 identity domain，不扩进来。
+    """
+    assert not hasattr(bundle, "artifact_serialization_version")
+
+
+def test_new_version_fields_are_also_immutable(bundle):
+    for field in ("calibration_batch_version", "batch_bundle_digest_version"):
+        with pytest.raises(Exception):
+            setattr(bundle, field, "tampered")
+        assert getattr(bundle, field) != "tampered"
