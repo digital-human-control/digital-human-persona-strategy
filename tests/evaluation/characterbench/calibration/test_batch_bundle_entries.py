@@ -70,9 +70,21 @@ def test_zero_record_count_is_legal():
     assert validate_batch_bundle_entries_v1(make_entries({"record_count": 0})) is None
 
 
-def test_input_is_not_mutated():
-    """校验器不得就地改写调用方的 entry（例如「顺手」小写化 sha256）。"""
-    entries = make_entries()
+def test_input_is_neither_reordered_nor_rewritten():
+    """校验器不得就地改写调用方的 entries。
+
+    **输入刻意用逆序。** `make_entries()` 本来就是 batch1/batch2 序，若校验器「顺手」
+    `entries.sort(key=...)`，在正序输入上完全观察不到。排序是
+    `batch_bundle_digest_payload_v1` 的职责，校验器越权排序会改掉调用方手里的顺序。
+    列表相等比较是顺序敏感的，所以下面一条断言同时覆盖顺序与内容。
+
+    **这条测不到的一类，说清楚：** 对已经合法的输入做幂等归一化（例如再 `.lower()`
+    一次 sha256）在任何能走到那一步的输入上都是空操作，本条永远抓不到——实测注入后
+    483 全绿。真正危险的是「先归一化再校验」，那会让大写 sha 被接受，由
+    `test_sha256_must_be_64_lowercase_hex[64_uppercase]` 抓住。两种注入分别落在两条上，
+    不是同一条测试的两种表现。
+    """
+    entries = make_entries()[::-1]
     snapshot = [dict(entry) for entry in entries]
     validate_batch_bundle_entries_v1(entries)
     assert entries == snapshot
