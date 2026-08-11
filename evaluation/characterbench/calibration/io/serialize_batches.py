@@ -23,9 +23,11 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from ..build_calibration_set import (
@@ -272,4 +274,58 @@ def build_private_batch_payloads_v1(build: CalibrationCoreBuild) -> PrivateBatch
             group.name: candidate_id_digest_v1(group.candidate_ids)
             for group in build.selection_groups
         },
+    )
+
+
+# ---------------------------------------------------------------------------
+# §8 Bundle identity（最小骨架：happy path 之外的合同在 RED-2B-2 落地）
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class BatchFileIdentity:
+    """一个私有批次文件的身份。**内部结构，不 re-export。**"""
+
+    path: str
+    sha256: str
+    record_count: int
+
+
+@dataclass
+class BundleIdentity:
+    """两个私有批次文件合起来的身份。**内部结构，不 re-export。**"""
+
+    batch_files: tuple
+    private_batch_bundle_sha256: str
+    total_candidate_count: int
+
+
+def build_bundle_identity_v1(batch1_bytes: bytes, batch2_bytes: bytes) -> BundleIdentity:
+    """最终字节 → bundle identity。
+
+    **只收 bytes。** `sha256` 与 `record_count` 都能从字节自己推出，让调用方传进来等于
+    主动制造第二事实源。
+    """
+    files = tuple(
+        BatchFileIdentity(
+            path=path,
+            sha256=hashlib.sha256(raw).hexdigest(),
+            record_count=json.loads(raw.decode("utf-8"))["record_count"],
+        )
+        for path, raw in zip(BATCH_BUNDLE_PATHS_V1, (batch1_bytes, batch2_bytes))
+    )
+    entries = [
+        {
+            "path": identity.path,
+            "sha256": identity.sha256,
+            "record_count": identity.record_count,
+        }
+        for identity in files
+    ]
+    return BundleIdentity(
+        batch_files=files,
+        private_batch_bundle_sha256=hashlib.sha256(
+            batch_bundle_digest_payload_v1(entries)
+        ).hexdigest(),
+        total_candidate_count=sum(identity.record_count for identity in files),
     )
