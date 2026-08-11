@@ -10,7 +10,9 @@
 - 大模型接口：由两个小组共同维护；
 - 黄宁：负责跨模块协调以及 `main` 分支的最终审核与合并。
 
-> 当前已经完成共享人设约束契约 `persona_schema v0.1`、CharacterBench A1 数据预处理基线、A3-L1 确定性规则映射和 A3-L1.5 数据契约。真实模型调用、P snapshot 正式发布、在线一致性检测和公共编排仍按 GitHub Issue 分阶段实现。
+> 当前已经完成共享人设约束契约 `persona_schema v0.1`、CharacterBench A1 数据预处理基线、A3-L1 确定性规则映射、A3-L1.5 数据契约，以及 A3-MC 映射风险分层与人工校准集的**内存构建核心**。真实模型调用、P snapshot 正式发布、在线一致性检测和公共编排仍按 GitHub Issue 分阶段实现。
+>
+> A3-MC（`#24`）第二阶段的批次落盘、公开 manifest 与人工标注尚未开始，详见[第三节](#三characterbench-离线链)。
 
 ## 一、目录架构
 
@@ -39,6 +41,11 @@ digital-human-persona-strategy/
 │     ├─ README.md
 │     ├─ preprocessing/             # A1：数据预处理与审核任务生成
 │     ├─ mapping/                   # A3-L1 / A3-L1.5
+│     ├─ calibration/               # A3-MC：人工校准集内存核心（不写盘）
+│     │  ├─ schema.py               #   标注数据合同与 pending 记录构造
+│     │  ├─ validation.py           #   四态标注矩阵与 evidence 校验
+│     │  ├─ sampling.py             #   确定性语义组轮转（无随机种子）
+│     │  └─ build_calibration_set.py#   七个 selection group 的内存构建
 │     ├─ audits/                    # 版本化规则审计与 manifest
 │     └─ artifacts/                 # P snapshot / benchmark 发布说明
 │
@@ -64,13 +71,15 @@ digital-human-persona-strategy/
 │  ├─ persona_schema/
 │  └─ evaluation/characterbench/
 │     ├─ preprocessing/
-│     └─ mapping/
+│     ├─ mapping/
+│     └─ calibration/               # 含 test_calibration_boundary.py：无写盘边界门禁
 │
 └─ docs/
    ├─ architecture.md
    ├─ persona_schema_v0.1.md
    └─ characterbench/
-      └─ layer1_5_design.md
+      ├─ layer1_5_design.md
+      └─ a3_mc_calibration_design.md   # A3-MC 校准集设计与冻结合同
 ```
 
 ## 二、核心架构
@@ -153,19 +162,20 @@ A1 完成 decision 外置或跨平台换行修复后，如输出字节或候选�
 
 ### A3-L1 当前结果
 
-当前固定输入下：
+**统计值同样不在本文档里复述**，理由与上一节相同。`total_candidates` / `auto_mapped` / `needs_review` 全部由权威 manifest 给出：
 
-```text
-mapping_candidates = 1899
-auto_mapped = 34
-needs_review = 1865
+```bash
+python -c "import json;m=json.load(open('evaluation/characterbench/audits/layer1_v4_17/manifest.json'));\
+print({k:m[k] for k in ('total_candidates','auto_mapped','needs_review')})"
 ```
+
+> 本节原先内联的是 `1899 / 34 / 1865`——那是 `#39` **之前**的分布。`#39` 让 9 条不可映射记录退出候选全集后它就失效了，却一直摆到这里被清掉为止。**这正是上一节那条「不复述」规则要防的东西**，所以统计值与身份值一样，一份都不留。
 
 审计记录保存在：
 
 [`evaluation/characterbench/audits/layer1_v4_14/`](evaluation/characterbench/audits/layer1_v4_14/)
 
-4.15 流水线的发布 manifest 单独放在 [`evaluation/characterbench/audits/layer1_v4_15/`](evaluation/characterbench/audits/layer1_v4_15/)，通过 `reused_audit_artifact` 加 SHA-256 引用上面那份审计记录——#24 未改动规则层和 candidate ID，34 条记录无需重新生成。
+当前发布 manifest 是 [`evaluation/characterbench/audits/layer1_v4_17/`](evaluation/characterbench/audits/layer1_v4_17/)（版本号最大的那份即权威），通过 `reused_audit_artifact` 加 SHA-256 引用上面那份 v4.14 审计记录——`layer1_rule_version` 保持 `4.1`，`dedup_key` / candidate ID / `mapping_status` 均未改动，34 条审计记录逐条继续有效，无需重新生成。
 
 完整运行方法见：
 
@@ -184,21 +194,56 @@ mapping_risk_flags
 
 MR0-MR5 只描述映射风险，不定义发布审计池。发布审计池始终是全部 `mapping_status == auto_mapped` 候选，避免 `auto_mapped + persona_resolution_pending → MR0` 时漏出审计门禁。
 
-当前固定输入下的分布：
+分布同样只由权威 manifest 给出，见其 `mapping_risk_tier_counts`（MR0–MR5）与 `mapping_risk_flag_counts`（`persona_resolution_pending` / `context_dependent` / `both`）。
 
-```text
-MR0=92  MR1=247  MR2=994  MR3=472  MR4=60  MR5=34
-MR0 拆分：persona_resolution_pending=35  context_dependent=58  both=1
-```
+> 这里原先内联的 `MR1=247 MR2=994 MR3=472` 也是 `#39` 之前的值，与上一节同批清理。
 
 MR0 是本轮唯一的发布阻塞项，也是 #24 第二阶段两批人工校准集的划分依据。**该校准集尚未构建，#24 不能因为本轮合并而关闭。**
 
 等级口径与正交性说明见
 [`evaluation/characterbench/mapping/README.md`](evaluation/characterbench/mapping/README.md)。
 
-### 已知换行问题
+### A3-MC 人工校准集当前进度
 
-Windows 本地重跑旧 A1 基线时可能生成 CRLF，而当前冻结输入使用 LF。内容一致但 SHA-256 不同。#6 完成前，不应用本地重生成哈希覆盖当前 manifest；#6 完成后必须按新产物统一重跑下游统计。
+设计与冻结合同见 [`docs/characterbench/a3_mc_calibration_design.md`](docs/characterbench/a3_mc_calibration_design.md)。第二阶段拆成四个 PR：
+
+| | 范围 | 状态 |
+| --- | --- | --- |
+| PR1 (`#28`) | `SourceOccurrence` 来源快照与共享映射链 | 已合并 |
+| PR2 (`#29`) | 标注数据合同、四态校验、确定性抽样、七组内存构建 | 已合并 |
+| PR3 | 私有批次序列化、公开 manifest、固定输入 149 条验收、字节级确定性 | 未开始 |
+| PR4 | 人工决策摄入、完整性校验、决策统计与阶段完成度 | 未开始 |
+
+**当前只有内存核心，没有任何批次文件。** PR2 的边界由 `tests/evaluation/characterbench/calibration/test_calibration_boundary.py` 强制：
+
+```text
+calibration/*.py     纯内存 core，不得出现写盘调用，也不得依赖 calibration.io
+calibration/io/      PR3/PR4 的持久化适配层，PR3 才创建
+```
+
+方向只允许 `calibration.io → core`。`io/` 是**唯一**获准存在的 Python 子包——否则任何人都能新建 `storage/writer.py` 把写盘藏进非递归 glob 之外。
+
+固定输入下的目标批次为 149 条（Batch 1 = 58，Batch 2 = 91），分七个 selection group。**该数字是 PR3 的验收基线，不在 PR2 生产逻辑中硬编码**——它是输入身份、风险分布与抽样算法共同产生的实测值，三者任一变化都必须重新实测。
+
+#### 数据边界
+
+`mapping_candidate_id` 形如 `cand:persona_<角色名>_<6位sha1>:<16位摘要>`，**明文包含角色名**。因此公开 manifest 不保存 candidate ID 列表，也不保存逐条哈希，只保存**聚合**摘要、计数与版本号。批次正文含逐字原文，只留在本地 gitignore 的 `data/` 下。
+
+代价要说清楚：去掉 ID 列表后，「七组两两不相交」不再能从公开 manifest 自证，它下沉为 builder 内部断言和持有私有批次一侧的回归测试。
+
+### 行尾与字节确定性：三条责任线，不要混为一谈
+
+```text
+#31   仓库文本文件的 checkout / commit 行尾      .gitattributes 统一为 LF
+#35   运行时 JSON serializer 的落盘字节合同       已解决
+#6    A1 serializer 与 canonical 证据边界         已解决
+```
+
+**`#31` 管的是 Git，不是运行时。** `.gitattributes` 约束 Git 对仓库源文件的 checkout / commit 行尾规范化，**不约束 Python 运行时以文本模式写出的文件**——两者是不同的东西，`#31` 不能代 `#35` 或 `#6` 勾选。
+
+**`#35` 已解决。** `run_layer1.py` 曾用 `Path.write_text()`（文本模式）写三个 JSON 产物，Windows 把 `\n` 翻成 `\r\n` 而 Linux 不翻，同一份 payload 因平台不同得到不同字节与 SHA-256。现由 `evaluation/characterbench/artifact_io.py` 的 `characterbench_pipeline_json_bytes_v1` 统一落盘，并由 `tests/evaluation/characterbench/test_artifact_io_gate.py` 的静态门禁防止写法回退。
+
+**`#6` 已解决。** A1 侧使用同一个序列化合同；canonical 全量数据的端到端复验只能在持有本地 `data/` 的环境进行，CI 上相关 integration 以 `skipif` + reason 显式跳过，**不用 `--ignore` 把它们从 CI 视野里抹掉**。
 
 ## 四、分支说明
 
