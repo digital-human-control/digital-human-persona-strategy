@@ -254,7 +254,13 @@ def test_newline_collision_is_real_and_is_blocked_by_the_shape_layer():
 
 
 def test_non_str_element_raises_type_error():
-    with pytest.raises(TypeError):
+    """`match` 不是装饰：裸的 `raises(TypeError)` 在这里会因为**第二个原因**变绿。
+
+    实测（注入"删掉形状校验"后）：`sorted(["cand:...", 12345])` 自己就抛
+    `TypeError: '<' not supported between instances of 'int' and 'str'`。也就是说没有
+    形状层时这条仍然是绿的，它证明不了自己想证明的事。钉住形状层的消息才有鉴别力。
+    """
+    with pytest.raises(TypeError, match="必须是 str"):
         candidate_id_digest_v1([SORTED_IDS[0], 12345])
 
 

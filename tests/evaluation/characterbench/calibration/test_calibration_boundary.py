@@ -79,7 +79,7 @@ _ALLOWED_PYTHON_SUBPACKAGES = frozenset({"io"})
 
 _KNOWN_MODULES = frozenset({
     "__init__.py", "schema.py", "validation.py", "sampling.py",
-    "build_calibration_set.py",
+    "build_calibration_set.py", "candidate_identity.py",
 })
 
 # 精确名单只放"名字本身不带 write 前缀"的写盘/落盘入口；write 家族整体交给下面的
