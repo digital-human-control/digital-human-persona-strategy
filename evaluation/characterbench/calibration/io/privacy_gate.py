@@ -207,3 +207,71 @@ def assert_no_privacy_sentinels_v1(final_bytes: bytes) -> None:
     )
     if hits:
         raise ValueError(f"公开产物字节中出现隐私哨兵，命中 {len(hits)} 类: {hits}")
+
+
+# ---------------------------------------------------------------------------
+# §10.3 结构递归扫描（第三道门）
+# ---------------------------------------------------------------------------
+
+#: candidate ID 的形状。**用 `search` 而不是 `fullmatch`**：`"selected=cand:persona_…"`
+#: 这类拼接子串会被 `fullmatch` 放过，而拼接正是诊断信息最常见的产生方式。
+CANDIDATE_ID_SHAPE_RE = re.compile(r"cand:persona_[\w一-鿿]*_[0-9a-f]{6}:[0-9a-f]{16}")
+
+#: `#37` §10.3 的禁止键名，**含单数形式**——单数是最容易漏的那一半。
+FORBIDDEN_PUBLIC_KEYS_V1 = frozenset({
+    "mapping_candidate_id", "candidate_id", "candidate_ids", "candidate_hashes",
+    "persona_id", "persona_ids", "character_name", "character_names",
+    "source_fact_text", "raw_fact_text", "source_occurrences", "evidence",
+    "record_uid", "record_uids",
+})
+
+#: 表面含 `candidate_id` 字样却合法的公开字段。它的**值**只能是单个聚合摘要。
+AGGREGATE_DIGEST_KEY = "candidate_id_digest"
+
+
+def _scan_node(node: object, path: str) -> None:
+    if isinstance(node, str):
+        if CANDIDATE_ID_SHAPE_RE.search(node):
+            # 只报位置与类别，不回显命中的串——它就是要防止外泄的那个东西。
+            raise ValueError(f"{path} 出现 candidate ID 形状的字符串")
+        return
+    if isinstance(node, dict):
+        for key, value in node.items():
+            # 键与值都要扫：candidate ID 完全可以被当作对象键使用。
+            _scan_node(key, f"{path}.<key>")
+            if key in FORBIDDEN_PUBLIC_KEYS_V1:
+                raise ValueError(f"{path} 出现禁止键名: {key}")
+            if key == AGGREGATE_DIGEST_KEY and isinstance(value, (list, tuple, dict, set)):
+                # **只拒集合/逐条结构。** 值是不是合法 SHA 由 §10.1 的 schema 门禁管；
+                # 在这里再写一份 SHA validator 会让两处各自漂移。初版写成
+                # `not isinstance(value, str)` 越界拒掉了 int，实测撞红
+                # test_legal_lookalike_keys_pass[candidate_id_digest]。
+                raise ValueError(
+                    f"{path}.{AGGREGATE_DIGEST_KEY} 必须是单个聚合摘要，"
+                    f"不得是 {type(value).__name__} 这类逐条结构"
+                )
+            _scan_node(value, f"{path}.{key}")
+        return
+    if isinstance(node, (list, tuple)):
+        for index, item in enumerate(node):
+            _scan_node(item, f"{path}[{index}]")
+        return
+    # int / bool / None 等 JSON 标量：直接安全返回。**不做 str(node) 再正则**——
+    # 字符串化会把某个对象 repr 里的内部字段当成公开内容扫描，既不稳定又扩大输入域。
+
+
+def assert_no_structural_leak_v1(public_object: object) -> None:
+    """公开对象的任意位置都不得出现结构性敏感信息（`#37` §10.3）。
+
+    收 **decoded 对象**而不是最终字节：字节层的原样哨兵是第二道门（§10.2）的职责，
+    本层管的是「即使不是哨兵，也不能出现的结构」。
+
+    三件事：
+    - 任意位置（dict 键、dict 值、list/tuple 元素、任意深度）不得有 candidate ID 形状的
+      字符串。尤其**不得出现由 ID 形状字符串构成的 list**——那是「公开 candidate_ids
+      列表」这个已被否决设计的退化形态，哨兵抓不到它（那时是真 ID 而非哨兵）。
+    - 禁止键名按**精确键名**匹配，不按子串。`selected_unique_persona_count`、
+      `candidate_id_digest` 都是合法键且含敏感词，子串匹配会杀掉真实 manifest。
+    - `candidate_id_digest` 的值必须是单值，不得退化成逐条 digest 集合。
+    """
+    _scan_node(public_object, "public")
