@@ -185,8 +185,13 @@ def test_the_gate_does_not_fold_case_or_decode(real_artifacts):
 
 
 def test_input_must_be_bytes_not_str():
-    """只接收最终字节。收 `str` 时若静默 encode，调用方就可能喂进未定稿的中间形态。"""
-    with pytest.raises(TypeError):
+    """只接收最终字节。收 `str` 时若静默 encode，调用方就可能喂进未定稿的中间形态。
+
+    **`match` 不是装饰。** 实测：删掉显式类型检查后，`sentinel.encode() in <str>` 自己
+    会抛 `TypeError: a bytes-like object is required`，裸 `raises(TypeError)` 照样全绿——
+    它证明不了那道检查存在。钉住我们自己的消息才有鉴别力。
+    """
+    with pytest.raises(TypeError, match="最终字节"):
         assert_no_privacy_sentinels_v1(json.dumps({"note": "ok"}))
 
 

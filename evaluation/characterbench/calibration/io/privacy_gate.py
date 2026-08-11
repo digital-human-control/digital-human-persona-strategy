@@ -161,3 +161,49 @@ def assert_annotation_preview0_schema_v1(preview: Any) -> None:
         preview["source_decision_counts"]["pending"] == 0
     ):
         raise ValueError("source_annotation_complete 必须等于 pending == 0")
+
+
+# ---------------------------------------------------------------------------
+# §10.2 隐私哨兵（第二道门）
+# ---------------------------------------------------------------------------
+
+#: `#37` §10.2 的五类哨兵，互不相似。名称 → 值。
+#:
+#: **只承诺原样泄漏。** `.lower()`、截断、拆成多段、base64/hex 编码都能绕过——这正是
+#: 合同把它定为**第二道**门而不是唯一一道门的原因。不要为了「更安全」在这里加大小写
+#: 折叠或编码探测：那会让本层与 §10.3 的结构扫描混成一个威胁模型，并引入合法内容的
+#: 假阳性（`selected_unique_persona_count`、`candidate_id_digest` 都含敏感词）。
+PRIVACY_SENTINELS_V1 = {
+    "candidate_id": "cand:persona_LEAK_CHARACTER_deadbe:0123456789abcdef",
+    "persona_id": "persona_LEAK_PERSONA",
+    "character_name": "LEAK_CHARACTER_NAME",
+    "source_fact_text": "LEAK_SOURCE_FACT_TEXT",
+    "record_uid": "LEAK_RECORD_UID",
+}
+
+
+def assert_no_privacy_sentinels_v1(final_bytes: bytes) -> None:
+    """最终 UTF-8 字节中不得原样出现五类哨兵（`#37` §10.2）。
+
+    **只收字节，且只做子串包含。** 不 `json.loads`、不重序列化——重序列化会把「实际将被
+    写出的那串字节」换成另一串，本层就不再是在检查真正落盘的东西。
+
+    子串而非相等：`"selected=cand:persona_… (group=batch2_mr1)"` 这类拼接产生的诊断
+    是最常见的泄漏形态，只比较完整值会全部漏过。
+
+    只报**类别与数量**，不回显命中的正文——哨兵在合成环境里无害，但同一条消息在真实
+    环境下会带着真实 ID 进日志。
+    """
+    if type(final_bytes) is not bytes:
+        raise TypeError(
+            f"哨兵门禁只接收最终字节，实得 {type(final_bytes).__name__}"
+            "（静默 encode 会让调用方喂进未定稿的中间形态）"
+        )
+
+    hits = sorted(
+        name
+        for name, sentinel in PRIVACY_SENTINELS_V1.items()
+        if sentinel.encode("utf-8") in final_bytes
+    )
+    if hits:
+        raise ValueError(f"公开产物字节中出现隐私哨兵，命中 {len(hits)} 类: {hits}")
