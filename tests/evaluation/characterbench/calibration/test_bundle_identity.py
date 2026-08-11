@@ -121,3 +121,150 @@ def test_seam_takes_only_bytes(final_bytes):
     assert len(parameters) == 2
     for name in parameters:
         assert "sha" not in name and "count" not in name, name
+
+
+# ---------------------------------------------------------------- 行为合同（RED-2B-2）
+#
+# 下面这些红的性质与上面那批不同：seam 已经存在且 happy path 已绿，它们失败是因为
+# **行为不对**，不是因为符号不存在。
+
+
+@pytest.fixture
+def payloads(make_candidate, monkeypatch):
+    patch_context(monkeypatch, synthetic_context(make_candidate))
+    return build_private_batch_payloads_v1(build_calibration_core([]))
+
+
+def test_declared_count_must_equal_actual_records(payloads):
+    """`decoded["record_count"] != len(decoded["records"])` 必须立即失败。
+
+    没有这一条，一个写错的 wrapper——`{"record_count": 58, "records": [...57 条...]}`
+    ——仍会被合法写进 bundle identity，而那个数字要进公开 manifest 当承诺。
+
+    这也是「identity 的 count 必须来自通过一致性检查后的实际 records 数，不能从旁路
+    取值」的唯一可证伪点：检查在时两者恒等，谁也看不出用的是哪一个。
+    """
+    broken = dict(payloads.batch1)
+    broken["records"] = broken["records"][:-1]          # 少一条，但 record_count 不改
+    assert broken["record_count"] != len(broken["records"])
+
+    with pytest.raises(ValueError, match="record_count"):
+        build_bundle_identity_v1(
+            calibration_artifact_json_bytes_v1(broken),
+            calibration_artifact_json_bytes_v1(payloads.batch2),
+        )
+
+
+def test_declared_count_mismatch_is_checked_on_both_files(payloads):
+    """两个文件都要查，不是只查第一个。"""
+    broken = dict(payloads.batch2)
+    broken["records"] = broken["records"][:-1]
+
+    with pytest.raises(ValueError, match="record_count"):
+        build_bundle_identity_v1(
+            calibration_artifact_json_bytes_v1(payloads.batch1),
+            calibration_artifact_json_bytes_v1(broken),
+        )
+
+
+def test_count_mismatch_error_does_not_echo_record_content(payloads):
+    """异常消息只报类别与数量，不复述记录正文——它含 candidate ID 与角色 slug。"""
+    broken = dict(payloads.batch1)
+    broken["records"] = broken["records"][:-1]
+
+    with pytest.raises(ValueError) as excinfo:
+        build_bundle_identity_v1(
+            calibration_artifact_json_bytes_v1(broken),
+            calibration_artifact_json_bytes_v1(payloads.batch2),
+        )
+    message = str(excinfo.value)
+    assert "cand:" not in message
+    assert "persona_" not in message
+
+
+# ---- 字节身份 ≠ 语义 JSON 身份 -----------------------------------------------
+
+def test_file_identity_binds_bytes_not_decoded_json(payloads):
+    """同一份 JSON、不同字节 → file sha 与 bundle sha 都必须不同。
+
+    真实生产路径只会喂 canonical bytes，所以这个 synthetic case 存在的唯一目的是证明
+    2B **没有**偷偷把字节合同降级成语义 JSON 合同——若实现写成
+    `sha256(json.dumps(json.loads(raw), ...))`，两者会算出同一个 sha。
+    """
+    import json
+
+    canonical = calibration_artifact_json_bytes_v1(payloads.batch1)
+    same_json_other_bytes = (
+        json.dumps(payloads.batch1, ensure_ascii=False, indent=4) + "\n"
+    ).encode("utf-8")
+
+    assert same_json_other_bytes != canonical, "前提：字节确实不同"
+    assert json.loads(same_json_other_bytes) == json.loads(canonical), "前提：语义相同"
+
+    batch2 = calibration_artifact_json_bytes_v1(payloads.batch2)
+    first = build_bundle_identity_v1(canonical, batch2)
+    second = build_bundle_identity_v1(same_json_other_bytes, batch2)
+
+    assert first.batch_files[0].sha256 != second.batch_files[0].sha256
+    assert first.private_batch_bundle_sha256 != second.private_batch_bundle_sha256
+    assert first.batch_files[0].record_count == second.batch_files[0].record_count, (
+        "两者计数相同——所以上面两条不等只可能来自字节，不可能来自计数"
+    )
+
+
+def test_swapping_the_two_files_changes_the_bundle_sha(payloads):
+    """位置即身份：batch1/batch2 的字节互换后 bundle 摘要必须变。"""
+    first_bytes = calibration_artifact_json_bytes_v1(payloads.batch1)
+    second_bytes = calibration_artifact_json_bytes_v1(payloads.batch2)
+
+    forward = build_bundle_identity_v1(first_bytes, second_bytes)
+    swapped = build_bundle_identity_v1(second_bytes, first_bytes)
+    assert forward.private_batch_bundle_sha256 != swapped.private_batch_bundle_sha256
+
+
+# ---- 深不可变 ----------------------------------------------------------------
+
+def test_bundle_top_level_fields_cannot_be_reassigned(bundle):
+    with pytest.raises(Exception):
+        bundle.total_candidate_count = 999
+    with pytest.raises(Exception):
+        bundle.private_batch_bundle_sha256 = "0" * 64
+
+
+def test_batch_files_cannot_be_appended_or_replaced(bundle):
+    with pytest.raises(AttributeError):
+        bundle.batch_files.append(bundle.batch_files[0])
+    with pytest.raises(Exception):
+        bundle.batch_files = ()
+
+
+def test_inner_file_identity_cannot_be_mutated(bundle):
+    """深不可变：顶层冻住但内层可改，等于身份仍然可以被就地改写。"""
+    with pytest.raises(Exception):
+        bundle.batch_files[0].sha256 = "0" * 64
+    with pytest.raises(Exception):
+        bundle.batch_files[0].record_count = 0
+
+
+def test_identity_survives_a_mutation_attempt_unchanged(bundle, final_bytes):
+    """尝试改写之后值必须原封不动——只断言"抛异常"挡不住"先改再抛"。"""
+    before = (
+        bundle.batch_files[0].sha256,
+        bundle.batch_files[0].record_count,
+        bundle.private_batch_bundle_sha256,
+        bundle.total_candidate_count,
+    )
+    for attempt in (
+        lambda: setattr(bundle, "total_candidate_count", 999),
+        lambda: setattr(bundle.batch_files[0], "sha256", "0" * 64),
+    ):
+        with pytest.raises(Exception):
+            attempt()
+
+    assert (
+        bundle.batch_files[0].sha256,
+        bundle.batch_files[0].record_count,
+        bundle.private_batch_bundle_sha256,
+        bundle.total_candidate_count,
+    ) == before
+    assert bundle.batch_files[0].sha256 == hashlib.sha256(final_bytes[0]).hexdigest()
