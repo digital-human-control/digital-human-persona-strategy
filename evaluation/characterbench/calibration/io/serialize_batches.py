@@ -26,6 +26,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection
+from typing import Any, NamedTuple
+
+from ..build_calibration_set import (
+    CalibrationCoreBuild,
+    assert_calibration_core_invariants,
+)
+from ..candidate_identity import candidate_id_digest_v1
 
 # ---------------------------------------------------------------------------
 # §1.5 产物字节
@@ -185,3 +192,84 @@ def batch_bundle_digest_payload_v1(entries: Collection[dict]) -> bytes:
         allow_nan=False,
     )
     return text.encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# §2 私有批次装配（内存 payload，不写盘）
+# ---------------------------------------------------------------------------
+
+#: 两份私有批次共用的批次版本。写进每个 wrapper 顶层，供文件独立判断自己属于哪一版。
+CALIBRATION_BATCH_VERSION_V1 = "a3_mc_batch_v0.1"
+
+
+class PrivateBatchPayloads(NamedTuple):
+    """装配结果。**内部结构，不是公共合同**，不 re-export 到包的 `__all__`。
+
+    `group_candidate_digests` 按 `SELECTION_GROUP_ORDER` 保序，供 manifest 层消费。
+    """
+
+    batch1: dict[str, Any]
+    batch2: dict[str, Any]
+    group_candidate_digests: dict[str, str]
+
+
+def _wrapper(batch_id: str, envelopes: list[dict[str, Any]]) -> dict[str, Any]:
+    # 键的写入顺序就是 BATCH_WRAPPER_KEYS。`calibration_artifact_json_bytes_v1` 用
+    # sort_keys=False，所以这里的字面量顺序直接决定最终文件字节。
+    return {
+        "calibration_batch_version": CALIBRATION_BATCH_VERSION_V1,
+        "batch_id": batch_id,
+        "record_count": len(envelopes),
+        "records": envelopes,
+    }
+
+
+def build_private_batch_payloads_v1(build: CalibrationCoreBuild) -> PrivateBatchPayloads:
+    """完整 `CalibrationCoreBuild` → 两份 wrapper payload + 每组候选聚合摘要。
+
+    **必须收完整 build，不能只收 records 列表**（`#37` §2.4）。`selection_group` 归属
+    只能从完整 build 唯一推导；只给 records 时实现者只剩「按计数切连续片段」或「解析
+    `sampling_reason` 文本」两条路，两者都是把合同交给实现者去猜。envelope 存在的理由
+    也在这里——`CalibrationRecord` 本身没有 `selection_group` 字段。
+
+    **core 不变量先跑，且在摘要之前。** 手工拼出来的 build 是 PR3 的真实入口，它没有
+    任何不变量先跑过；先算摘要再校验，等于在一个可能自相矛盾的分组上已经产出了值。
+
+    **records 保持 builder 的输出顺序，这里不二次排序。** 重排会改变文件字节与两个
+    批次 SHA，而 `#37` §2.2 把顺序也写进了合同。
+
+    送进 `candidate_id_digest_v1` 的是 `group.candidate_ids`（有序 tuple）**原样**。
+    不得先 `set()`／`sorted(set())`：摘要原语的签名是 `Collection[str]`，`set` 是合法
+    `Collection`，它没有能力发现调用方已经把重复信息丢掉了。
+    """
+    if type(build) is not CalibrationCoreBuild:
+        raise TypeError(
+            "私有批次装配必须收完整 CalibrationCoreBuild，"
+            f"实得 {type(build).__name__}（组归属无法从裸 records 列表推导）"
+        )
+
+    assert_calibration_core_invariants(build)
+
+    group_of_candidate = {
+        candidate_id: group.name
+        for group in build.selection_groups
+        for candidate_id in group.candidate_ids
+    }
+
+    def envelopes(records) -> list[dict[str, Any]]:
+        return [
+            {
+                "selection_group": group_of_candidate[record.mapping_candidate_id],
+                "calibration_record": record.to_dict(),
+            }
+            for record in records
+        ]
+
+    return PrivateBatchPayloads(
+        batch1=_wrapper("batch1", envelopes(build.batch1_records)),
+        batch2=_wrapper("batch2", envelopes(build.batch2_records)),
+        group_candidate_digests={
+            group.name: candidate_id_digest_v1(group.candidate_ids)
+            for group in build.selection_groups
+        },
+    )
