@@ -37,27 +37,35 @@ from evaluation.characterbench.calibration.io.serialize_batches import (
     batch_bundle_digest_payload_v1,
 )
 
-BATCH1_SHA = "1" * 64
-BATCH2_SHA = "abcdef0123456789" * 4
+#: batch1 的 sha 刻意**大于** batch2 的，batch1 的 record_count 也刻意大于 batch2 的。
+#: 这样「按 path 排序」与「按 sha256 排序」「按 record_count 排序」给出**相反**的次序，
+#: 排序键写错时才会转红。
+#:
+#: 初版用的是 `"1"*64` 与 `"abcdef…"`、58 与 91，三种排序键**恰好同解**——注入「改成
+#: 按 sha256 排序」时 505 条全绿。这与 `#37` §6.2 记录的
+#: `occurrence_count_distribution` 是同一类陷阱：真实数据上三种算法碰巧一致，缺陷因此
+#: 不可见。计数也换成明显合成的 7 / 3，免得与真实的 58 / 91 两批规模混淆。
+BATCH1_SHA = "f" * 64
+BATCH2_SHA = "0123456789abcdef" * 4
 
 ENTRIES = [
-    {"path": "batch1.json", "sha256": BATCH1_SHA, "record_count": 58},
-    {"path": "batch2.json", "sha256": BATCH2_SHA, "record_count": 91},
+    {"path": "batch1.json", "sha256": BATCH1_SHA, "record_count": 7},
+    {"path": "batch2.json", "sha256": BATCH2_SHA, "record_count": 3},
 ]
 
 #: 手工冻结的 canonical payload。写成分段字面量是为了让「无空格、键按字母序、无缩进」
 #: 直接可读；`"".join` 不引入任何分隔符。
 GOLDEN_PAYLOAD = "".join([
     '[',
-    '{"path":"batch1.json","record_count":58,"sha256":"', BATCH1_SHA, '"}',
+    '{"path":"batch1.json","record_count":7,"sha256":"', BATCH1_SHA, '"}',
     ',',
-    '{"path":"batch2.json","record_count":91,"sha256":"', BATCH2_SHA, '"}',
+    '{"path":"batch2.json","record_count":3,"sha256":"', BATCH2_SHA, '"}',
     ']',
 ]).encode("utf-8")
 
 #: 独立算出后粘贴，用来校验上面这段拼装本身。
-GOLDEN_PAYLOAD_LENGTH = 235
-GOLDEN_BUNDLE_SHA256 = "ef7ae128737891acce219ba31deda11b6b1af46e5786e665fe8fbbc8f8f6f36c"
+GOLDEN_PAYLOAD_LENGTH = 233
+GOLDEN_BUNDLE_SHA256 = "8f654412f685ae985f2d472e9cf611089590c7cd6ef82b74e16ccafb8da5d4f9"
 
 
 def reordered_keys(entry):
@@ -79,6 +87,46 @@ def test_fixture_entry_key_order_is_not_alphabetical():
     否则 `sort_keys=True` 与 `False` 输出相同，这份 golden 就证明不了那个参数。
     """
     assert list(ENTRIES[0]) != sorted(ENTRIES[0])
+
+
+def test_fixture_discriminates_between_candidate_sort_keys():
+    """`key=path` 的可证伪前提：三种排序键必须给出不同次序。
+
+    初版 fixture（`"1"*64` / `"abcdef…"`，58 / 91）上三者**同解**，注入「改成按 sha256
+    排序」时 505 条全绿。这条把区分度本身钉成断言，防止日后有人「顺手」把 fixture 改回
+    看起来整齐的值，让排序键的证明悄悄失效。
+    """
+    by_path = [entry["path"] for entry in sorted(ENTRIES, key=lambda e: e["path"])]
+    by_sha = [entry["path"] for entry in sorted(ENTRIES, key=lambda e: e["sha256"])]
+    by_count = [entry["path"] for entry in sorted(ENTRIES, key=lambda e: e["record_count"])]
+
+    assert by_path == ["batch1.json", "batch2.json"]
+    assert by_sha != by_path
+    assert by_count != by_path
+
+
+def test_ensure_ascii_is_unfalsifiable_for_this_input_domain():
+    """`ensure_ascii=False` 在本函数上**无法证伪**，如实记下来而不是假装覆盖了。
+
+    校验层把输入域限死成纯 ASCII：`path` 只能是两个冻结逻辑名，`sha256` 只能是十六进制，
+    `record_count` 是整数，三个键名也都是 ASCII。因此 payload 永远不含非 ASCII 字符，
+    `ensure_ascii` 取 `True` 或 `False` 输出完全相同——实测注入 `ensure_ascii=True` 后
+    505 条全绿。
+
+    这与 `#37` §6.2 的 `occurrence_count_distribution` 是同一类记录：**不能**因为"测试
+    全绿"就认为这个参数受到了保护。它在 `calibration_artifact_json_bytes_v1` 那边是被
+    真实覆盖的（那里的载荷含中文），本合同这一份靠的是输入域约束。
+
+    本条**刻意不调用生产函数**：它陈述的是 fixture 与 `json` 的性质，不是生产行为。
+    掺进一次生产调用会让它在任何别的注入下也跟着变红，失败信息就不再只有一个含义。
+    """
+    normalized = sorted(ENTRIES, key=lambda entry: entry["path"])
+    common = {"sort_keys": True, "separators": (",", ":"), "allow_nan": False}
+
+    assert json.dumps(normalized, ensure_ascii=False, **common) == json.dumps(
+        normalized, ensure_ascii=True, **common
+    )
+    assert GOLDEN_PAYLOAD.decode("utf-8").isascii()
 
 
 # ---------------------------------------------------------------- golden vector
@@ -243,8 +291,8 @@ def test_input_is_neither_reordered_nor_rewritten():
 @pytest.mark.parametrize(
     "mutation",
     [
-        pytest.param({"record_count": 59}, id="record_count"),
-        pytest.param({"sha256": "2" * 64}, id="sha256"),
+        pytest.param({"record_count": 8}, id="record_count"),
+        pytest.param({"sha256": "e" * 64}, id="sha256"),
     ],
 )
 def test_any_field_change_changes_the_digest(mutation):

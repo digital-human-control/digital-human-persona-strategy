@@ -137,3 +137,51 @@ def validate_batch_bundle_entries_v1(entries: Collection[dict]) -> None:
             "batch bundle 的 path 必须恰好是 "
             f"{BATCH_BUNDLE_PATHS_V1[0]} 与 {BATCH_BUNDLE_PATHS_V1[1]}"
         )
+
+
+def batch_bundle_digest_payload_v1(entries: Collection[dict]) -> bytes:
+    """两个私有批次文件 → bundle 摘要的 canonical 载荷（`#37` §1.4）。
+
+    调用方对载荷取 SHA-256 得到 `private_batch_bundle_sha256`：
+
+        private_batch_bundle_sha256 = hashlib.sha256(
+            batch_bundle_digest_payload_v1(entries)
+        ).hexdigest()
+
+    **这里刻意只提供载荷，不提供一个叫 `batch_bundle_digest_v1` 的函数。** 合同冻结的
+    是载荷构造、上面那行 SHA-256、以及**算法版本名**；那个版本名写进公开 manifest 的
+    版本字段，不是一个必须存在的 Python 符号。
+
+    归一化有**两个维度**，缺一不可：
+
+    - 条目**之间**：按 `path` 升序。
+    - 条目**之内**：`sort_keys=True`。`#37` §1.4 点名——只按 `path` 排序解决不了条目内
+      键序，实测相同值、不同键序会产生不同字节与不同摘要。仅写「compact JSON」等于把一个
+      未定义术语换成另一个。
+
+    字节形态与 `calibration_artifact_json_bytes_v1` **几乎处处相反**：紧凑分隔符、无缩进、
+    **无尾随 LF**、不写盘。两者是两份合同，不要抽成一个「通用 canonical serializer」。
+
+    只摘三个键是归一化的一部分，不是容错：多余键在上面的校验层就被拒绝了，走不到这里。
+    """
+    validate_batch_bundle_entries_v1(entries)
+
+    normalized = sorted(
+        [
+            {
+                "path": entry["path"],
+                "sha256": entry["sha256"],
+                "record_count": entry["record_count"],
+            }
+            for entry in entries
+        ],
+        key=lambda entry: entry["path"],
+    )
+    text = json.dumps(
+        normalized,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return text.encode("utf-8")
