@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from evaluation.characterbench.mapping.layer1_mapper import (
     _VALID_MAPPING_STATUSES,
@@ -22,6 +23,104 @@ from evaluation.characterbench.mapping.source_occurrence import SourceOccurrence
 # 命名常量，只能在这里列一份。test_schema.py 用一条测试把它钉死在
 # mapping_risk_tier() 真正能产出的集合上，这样这份副本不会静默漂移。
 VALID_RISK_FLAGS = frozenset({"context_dependent", "persona_resolution_pending"})
+
+
+# ---------------------------------------------------------------------------
+# mapping_candidate_id 的两层校验（#37 §7.3）
+# ---------------------------------------------------------------------------
+#
+# 为什么是两层而不是一个函数：摘要函数 candidate_id_digest_v1() 的输入是**一组 ID**，
+# 没有、也不应该有 record_persona_id。若只有一个两参数 validator，实现者只能四选一
+# ——改摘要签名、给 validator 加可选参数、让摘要路径绕开校验、或写两个同名不同行为的
+# 函数——四条路都会让"统一 validator"名存实亡。
+#
+#   parse_mapping_candidate_id(cid)                   形状层  → candidate_id_digest_v1()
+#   validate_mapping_candidate_binding(cid, persona)  绑定层  → CalibrationRecord 校验
+#
+# 绑定层**内部调用**形状层，不复制正则：两套正则各自演化正是本节要防的事。
+#
+# 形状取自生成器（layer1_mapper 的 _slugify_persona_id / _stable_candidate_id）：
+#
+#   persona_id           = f"persona_{safe_name}_{short_hash}"   short_hash = sha1(名)[:6]
+#   mapping_candidate_id = f"cand:{persona_id}:{digest}"         digest = sha256(dedup_key)[:16]
+
+#: safe_name 用 `*` 而非 `+`：角色名全空白时生成器产出 `persona__<6hex>`。
+#: 这不是宽松——生成器能产出的形状，校验就必须接受，否则真实数据会被自己的门禁挡住。
+#:
+#: **存的是模式字符串，不是 `re.compile()` 的产物。** `#37` §7.3 的示例写的是
+#: `PERSONA_ID_RE = re.compile(...)`，但无写盘门禁把 `compile` 列在
+#: `_BANNED_DYNAMIC_NAMES` 里（它要拦的是内建 `compile()` 这条动态派发逃逸），
+#: 而门禁的 `_called_name()` 只能拿到属性名 `compile`，分不清 `re.compile`。
+#: 实测：写成 `re.compile(...)` 时 `test_module_makes_no_write_or_dynamic_dispatch_call[schema.py]`
+#: 直接转红。
+#:
+#: `re.fullmatch(pattern, s)` 与 `re.compile(pattern).fullmatch(s)` **语义完全相同**
+#: （`re` 模块内部缓存已编译对象），因此这是写法差异而非合同差异——冻结的是**模式**
+#: 与 **fullmatch 语义**，不是 `re.compile` 这个调用形态。
+#:
+#: **没有为了迁就本模块去放松那条门禁。** 门禁的注释记录了它的枚举/前缀规则都是被真实
+#: 绕过打出来的，为一次便利去松它不划算。
+PERSONA_ID_PATTERN = r"^persona_[\w一-鿿]*_[0-9a-f]{6}$"
+DIGEST_PATTERN = r"^[0-9a-f]{16}$"
+
+
+class ParsedCandidateId(NamedTuple):
+    persona_id: str
+    digest: str
+
+
+def parse_mapping_candidate_id(cid: str) -> ParsedCandidateId:
+    """形状层。**不接触记录**，因此摘要路径可以调用。
+
+    形状校验是 `candidate_id_digest_v1` 的前置条件而不是额外检查：不做它时存在已实测的
+    真实碰撞——`["a", "b"]` 与 `["a\\nb"]` 的 `"\\n".join(sorted(...))` payload 都是
+    `b"a\\nb"`，摘要完全相同。三段 `fullmatch` 拒绝换行，该防护由本层**单独**提供，
+    不依赖跨字段绑定（摘要路径永远拿不到 record_persona_id）。
+    """
+    if type(cid) is not str:
+        raise TypeError(
+            f"mapping_candidate_id 必须是 str，收到 {type(cid).__name__}"
+        )
+
+    parts = cid.split(":")
+    if len(parts) != 3:
+        # 恰好三段：persona_id 不可能含 `:`——safe_name 由 re.sub(r"[^\w一-鿿]", "_", ...)
+        # 产生，冒号会被替换成 `_`，所以按 `:` 切分无歧义。
+        raise ValueError(
+            f"mapping_candidate_id 必须恰好三段 cand:persona:digest，实得 {len(parts)} 段"
+        )
+
+    prefix, persona_id, digest = parts
+    if prefix != "cand":
+        raise ValueError("mapping_candidate_id 的第一段必须是 cand")
+    if not re.fullmatch(PERSONA_ID_PATTERN, persona_id):
+        raise ValueError(
+            "mapping_candidate_id 内嵌的 persona_id 不符合生成器形状 "
+            "persona_<safe_name>_<6 位小写十六进制>"
+        )
+    if not re.fullmatch(DIGEST_PATTERN, digest):
+        raise ValueError(
+            "mapping_candidate_id 的 digest 必须是 16 位小写十六进制"
+        )
+    return ParsedCandidateId(persona_id, digest)
+
+
+def validate_mapping_candidate_binding(cid: str, record_persona_id: str) -> None:
+    """绑定层。形状层 + 跨字段一致性，供 `CalibrationRecord` 校验调用。
+
+    挡的是最危险的一类：**结构看起来像 ID、但属于另一个 persona** 的记录——它能一路
+    通过摘要与覆盖检查。形状层按设计放行这一类（它没有记录可比），两层结论相反正是
+    分层生效的证据。
+
+    **本层挡不住「两者一致但共同错误」**，即 `persona_id != _slugify_persona_id(character_name)`
+    的记录。该关系由 builder 在生成时保证（两字段同源产出）。若将来出现 builder 之外的
+    记录构造路径，必须在那条路径上补这条校验，**不得默认继承本函数的保证**。
+    """
+    parsed = parse_mapping_candidate_id(cid)
+    if parsed.persona_id != record_persona_id:
+        raise ValueError(
+            "mapping_candidate_id 内嵌的 persona_id 与记录顶层 persona_id 不一致"
+        )
 
 
 class AnnotationDecision(str, Enum):

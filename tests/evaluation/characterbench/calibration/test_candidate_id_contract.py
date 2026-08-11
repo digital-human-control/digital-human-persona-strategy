@@ -225,14 +225,37 @@ def test_binding_delegates_shape_rejection(cid):
         validate_mapping_candidate_binding(cid, "persona_a_aabbcc")
 
 
-def test_binding_uses_fullmatch_not_search():
+@pytest.mark.parametrize("segment", ["persona", "digest"])
+def test_shape_layer_uses_fullmatch_not_search(segment):
     """`#37` §7.3 第 2 条点名 `fullmatch` 而非 `search`。
 
-    用 `search` 时「前后带垃圾但中间形状合法」的串会被放行；这条构造的正是那种输入。
+    **这条测试初版通过的原因是错的**，留作教训：原来构造的是 `f"XX{cid}YY"`，它被
+    `prefix != "cand"` 拦下，**根本没走到正则**——一条声称在测 fullmatch 的测试，
+    实际测的是前缀检查。
+
+    正则本身带 `^` 与 `$`，所以「中间合法、前后有垃圾」在 `search` 下也不通过。
+    `fullmatch` 与 `search` 唯一的行为差是**尾随换行**：`$` 会在末尾换行**之前**匹配，
+    于是 `search` 放行而 `fullmatch` 拒绝。实测：
+
+        P.fullmatch("persona_a_aabbcc\\n")  →  None
+        P.search   ("persona_a_aabbcc\\n")  →  <Match 'persona_a_aabbcc'>
+
+    因此这里把换行放进**段内**，段数与前缀都保持合法，让失败只可能来自该段的正则。
     """
-    _, cid = make_candidate_identity("epsilon", 7)
+    persona_id = "persona_a_aabbcc"
+    digest = "0123456789abcdef"
+    if segment == "persona":
+        cid = f"cand:{persona_id}\n:{digest}"
+    else:
+        cid = f"cand:{persona_id}:{digest}\n"
+
+    assert len(cid.split(":")) == 3, "构造必须保持三段，否则会被段数检查顺便拦下"
+    assert cid.split(":")[0] == "cand", "构造必须保持合法前缀，否则测不到正则"
+
     with pytest.raises(ValueError):
-        validate_mapping_candidate_binding(f"XX{cid}YY", "persona_epsilon_"[:0] or "x")
+        parse_mapping_candidate_id(cid)
+    with pytest.raises(ValueError):
+        validate_mapping_candidate_binding(cid, persona_id)
 
 
 # ---------------------------------------------------------------- 拆层证明（最关键）
