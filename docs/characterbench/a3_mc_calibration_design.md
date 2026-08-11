@@ -898,13 +898,31 @@ PR4  摄入，产出新的 preview.N（或 final），human_confirmed 对下游�
 
 **聚合摘要**则不同：它是对整组 ID 集合的一次哈希，要匹配就必须先猜中完整子集，组合空间上不可行；而持有私有批次的人可以直接重算并比对，完整性验证能力不受影响。
 
-`candidate_id_digest_v1` 定义（写进 manifest 顶层，随算法变更递增）：
+`candidate_id_digest_v1` 定义（算法名；写进 manifest 顶层的**字段名**是 `candidate_id_digest`，**版本字段**是 `candidate_id_digest_version`，三者不是一回事）：
 
 ```python
-def candidate_id_digest(candidate_ids: Iterable[str]) -> str:
+def candidate_id_digest_v1(candidate_ids: Collection[str]) -> str:
     payload = "\n".join(sorted(candidate_ids))          # 码位升序，与插入顺序无关
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 ```
+
+> **本节代码只定义「已通过合法输入校验的 candidate ID 集合」上的摘要变换，不定义合法输入域。**
+> 完整输入域、重复拒绝与 candidate ID shape validation 以
+> [`a3_mc_pr3_serialization_contract.md`](a3_mc_pr3_serialization_contract.md) §1.3 为准：
+>
+> ```text
+> candidate IDs 唯一（拒绝重复，不静默去重）
+>   → 每个 ID 通过 parse_mapping_candidate_id()
+>   → Unicode 码位排序
+>   → "\n".join(...)
+>   → UTF-8
+>   → SHA-256
+> ```
+>
+> **不得把本节简写解读为「接受任意字符串 iterable」。** 缺形状校验时存在已实测的真实碰撞：
+> `["a", "b"]` 与 `["a\nb"]` 的 payload 都是 `b"a\nb"`，摘要完全相同。合法输入域不是可省略的
+> 实现细节，它是摘要正确性的前提。签名用 `Collection[str]` 而非 `AbstractSet[str]`，正是为了
+> 让重复输入能被拒绝而不是被调用方悄悄 `set()` 掉。
 
 **代价要说清楚：** 去掉 ID 列表后，「七组两两不相交」这条不变量**不再能从公开 manifest 自证**。它下沉为 builder 内部断言（第 8 节）和持有私有批次的回归测试。这是隐私边界带来的真实损失，不要假装公开 manifest 仍然具备该能力。
 
@@ -1118,6 +1136,16 @@ assert sorted({o.segment_index for o in occ}) == c.segment_indices
 - 不做实体消解：`owner.entity_name` 是给人读的名字，不解析成 entity_id；
 - 不处理 A3-L1 已有产物的跨平台字节确定性（属 `#35`），也不处理 manifest 哈希自动生成及一致性门禁（属 `#32`，排在 PR3 冻结产物合同之后）。
 
-  **原文「跨平台 LF 已由 `#31` 完成」是错误的，已删除。** `#31` 只改了 `.gitattributes`、`.gitignore` 和 `pr-path-check.yml`，约束的是 **Git 对仓库源文件**的 checkout / commit 行尾规范化；它不约束 **Python 运行时以文本模式写出的文件**。`run_layer1.py` 生成三个 JSON 时仍使用 `Path.write_text()`，Windows 把 `\n` 翻成 `\r\n`、Linux 不翻，同一 payload 跨平台字节不同——这正是 `#35` 承接的问题。
+  **原文「跨平台 LF 已由 `#31` 完成」是错误的，已删除。** `#31` 只改了 `.gitattributes`、`.gitignore` 和 `pr-path-check.yml`，约束的是 **Git 对仓库源文件**的 checkout / commit 行尾规范化；它不约束 **Python 运行时以文本模式写出的文件**。
+
+  三条责任线各管各的，这才是本段要保留的东西：
+
+  ```text
+  #31    Git 对仓库源文件的 checkout / commit 行尾规范化
+  #35    A3-L1 运行时 JSON 产物的落盘字节         characterbench_pipeline_json_bytes_v1
+  本轮    A3-MC 校准产物的落盘字节                calibration_artifact_json_bytes_v1
+  ```
+
+  **`#35` 已解决（历史时态）：** A3-L1 曾因 `run_layer1.py` 用 `Path.write_text()` 产生平台相关字节——Windows 把 `\n` 翻成 `\r\n`、Linux 不翻，同一 payload 跨平台字节不同。该问题已由 `#35` 修复并于 2026-08-05 关闭，当前经 `evaluation/characterbench/artifact_io.py` 的 `write_characterbench_pipeline_json_v1` 落盘。**本段保留责任边界，不再描述已不存在的实现状态。**
 
   A3-MC 自身的产物字节确定性由本 Issue 的 `calibration_artifact_json_bytes_v1` 负责，与 `#35` 的 A3-L1 序列化器**版本独立、实现不共用**：A3-L1 产物已有冻结的发布审计记录，两者合并会一次性改变两条链的字节。详见 [`a3_mc_pr3_serialization_contract.md`](a3_mc_pr3_serialization_contract.md) 第 13 章。

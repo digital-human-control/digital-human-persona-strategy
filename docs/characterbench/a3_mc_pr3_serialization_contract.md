@@ -190,7 +190,53 @@ def calibration_artifact_json_bytes_v1(value: object) -> bytes:
 
 #### 先冻结总原则：`calibration_batch_version` 只对**已发布**的批次身份递增
 
-**首个 `a3_mc_batch_v0.1` 产物生成之前，合同修订与冻结基线修正仍归入待发布的 v0.1，不预先递增。** 首批真实批次发布之后，任何会改变私有批次字节、公开 manifest 或 bundle 摘要的修改才递增批次版本。
+**首批 `a3_mc_batch_v0.1` 批次身份发布之前，合同修订与冻结基线修正仍归入待发布的 v0.1，不预先递增。** 首批真实批次发布之后，任何会改变私有批次字节、公开 manifest 或 bundle 摘要的修改才递增批次版本。
+
+> **订正记录：** 本句原写作「首个 `a3_mc_batch_v0.1` **产物生成**之前」。该节小标题、下一句与结论句用的都是「**已发布** / 发布」，只有这一处写成「产物生成」——**是本节内部的措辞不一致，不是两套判据**。按本节自己的结论句「判据是有没有已发布的身份被破坏」对齐为「发布」，并在 1.6.1 冻结「发布」的定义。
+
+#### 1.6.1 三层语义：generation ≠ release candidate ≠ published identity
+
+不定义这三层，会出现两种相反的错误：把本地第一次试跑当成发布（版本立刻冻死，review 阶段修一个真实 bug 就被迫升 v0.2，**版本沦为 PR 尝试次数计数器**），或者反过来为了方便开发而放松 §9.1 的不覆盖门禁。**两者都不接受。**
+
+| 层 | 定义 | `calibration_batch_version` |
+| --- | --- | --- |
+| **generation** | 任意一次产物生成，含开发期试跑 | 不受影响 |
+| **release candidate** | 在 fresh staging root 上生成、并通过全部 schema / bytes / privacy / 149 / digest 门禁的一组产物 | 仍是 v0.1；candidate 可丢弃重生 |
+| **published identity** | 已进入正式基线的不可变身份 | 一旦成立即冻结，此后改动必须递增 |
+
+**「published」冻结为这个可审计事件：**
+
+> 当 PR3 的正式 `calibration_batch_v0.1.json` **随 PR 合入 `dev-persona`**，且对应的真实 private bundle identity 与 release evidence **已登记**时，`a3_mc_batch_v0.1` 首次成为 published batch identity。
+
+```text
+PR3 merge 之前     v0.1 是 release candidate version
+                   可以重新生成 candidate，但**永不原地覆盖**
+PR3 merge + evidence 登记后
+                   v0.1 published / frozen
+                   此后若必须改变 batch1 / batch2 / manifest / 批次身份 → v0.2
+                   不允许改写 v0.1
+```
+
+**推到 GitHub PR branch 上不等于 publication**，那是 review candidate。否则 reviewer 要求修一个真实 bug，就被迫因为一次未合并的候选升 v0.2。
+
+#### 1.6.2 这三层**不放松** §9.1 的任何一条
+
+```text
+writer 的 no-overwrite 从第一天成立：目标路径已存在 → writer fail，永不自动覆盖
+
+开发期反复测试   每次使用**新的** tmp / staging output root
+                 不要反复往 data/characterbench/calibration/ 正式目录试跑
+                 → 每次都是干净目录，永远撞不上残留
+
+失败的未发布 scratch   可以由**操作者显式删除**
+                       writer 自己不得帮忙清理、覆盖或「修正」
+                       （§9.1 第 5 条的「尽力清理」只清**本次调用创建**的文件，
+                         不是清理上一次运行的遗留）
+
+正式发布         写入正式目录，**一生只写一次**
+```
+
+release candidate 因 review 变更而需要重生时：**丢弃旧 candidate，换一个 fresh staging root 重新生成**，不在原地重跑。版本仍是 v0.1——因为还没有任何 published identity 被破坏，这与本节判据完全一致。
 
 没有这条原则，下表最后几行会立刻自相矛盾。实际已经发生过一次：`#39` 收紧 mapping eligibility 后，第 4 章三组 `population_count` 由 247 / 994 / 472 变为 **244 / 983 / 469**，而这三个数直接出现在公开 manifest 的 `selection_groups` 里；按「导致 manifest 产物变化即递增」的字面读法，`calibration_batch_version` 当时就该升到 v0.2。实际裁决是保持 `a3_mc_batch_v0.1`——因为第一份真实批次尚未生成，没有任何已发布身份会被这次修改破坏（第 3 章已按同一理由说明 `calibration_schema_version` 升到 v0.2 而批次版本不动）。
 
@@ -857,6 +903,10 @@ if written != len(final_bytes):
 **合同明确不声称整组原子提交。** 进程被强杀仍可能留下半套产物。私有产物与公开产物跨两个目录，没有天然的多文件原子提交。
 
 **再次运行遇到残留文件必须失败**，并提示先执行显式清理——不得「存在就跳过」，不得自动覆盖。
+
+> **开发期不靠放松本条来解决，靠换目录。** 每次试跑使用新的 tmp / staging output root，
+> 就永远撞不上残留；正式目录一生只写一次。上面第 5 条的「尽力清理」只清**本次调用创建**
+> 的文件，**不清理上一次运行的遗留**——那属于操作者的显式动作。三层发布语义见 1.6.1 / 1.6.2。
 
 PR3 之后可再决定是否引入同卷 staging + 目录 rename，或由最后写入的 commit marker 表示整组可消费。本合同先冻结「预检查 + 独占创建 + 不覆盖 + 尽力清理」。
 
