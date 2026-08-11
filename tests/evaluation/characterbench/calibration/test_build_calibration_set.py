@@ -13,12 +13,40 @@ from evaluation.characterbench.calibration.build_calibration_set import (
     build_calibration_core,
 )
 from evaluation.characterbench.calibration.sampling import SamplingResult
+from evaluation.characterbench.calibration.schema import (
+    validate_mapping_candidate_binding,
+)
 from evaluation.characterbench.calibration.validation import validate_calibration_record
 from evaluation.characterbench.mapping.run_layer1 import (
     MappingRunContext,
     auto_mapped_audit_pool,
 )
 from evaluation.characterbench.mapping.source_occurrence import SourceOccurrence
+
+from tests.evaluation.characterbench.calibration.candidate_identity_fixtures import (
+    make_candidate_identity,
+)
+
+
+def identity(label, ordinal=1):
+    """返回可直接展开进 `make_candidate` 的一对绑定字段。
+
+    `#37` §7.3 的绑定层要求「ID 内嵌的 persona == 记录顶层 persona」。这里一次性产出
+    两者，调用点不可能拼出两份不一致的 authority——用手写 fixture 去测绑定层，等于让
+    测试自己制造被测缺陷。
+
+    `label` 决定 persona 身份，`ordinal` 决定同 persona 内的词法序（固定 16 位，词法序
+    == 数值序）。迁移时 label 取自原 fixture 的 persona_id，ordinal 取自原 ID 在同
+    persona 内的词法排名——这样 persona 的**区分结构**与组内**选中顺序**都不变。
+    """
+    persona_id, candidate_id = make_candidate_identity(label, ordinal)
+    return {"candidate_id": candidate_id, "persona_id": persona_id}
+
+
+def cid(label, ordinal=1):
+    """只要 ID 时用，仍由 `identity()` 同一套拼法产出。"""
+    return identity(label, ordinal)["candidate_id"]
+
 
 # 一条候选在 _dedup() 聚合之前的两个来源快照。两条的 record_uid 与
 # mapping_confidence 都与候选自身的扁平字段不同（候选是 uid_001 + 0.6），
@@ -61,8 +89,7 @@ _PRE_AGGREGATION_OCCURRENCES = (
 def synthetic_context(make_candidate, reverse=False):
     candidates = [
         make_candidate(
-            candidate_id="cand:mr0:context",
-            persona_id="persona_context",
+            **identity("context"),
             mapping_risk_tier="MR0",
             mapping_risk_flags=["context_dependent"],
             context_dependent=True,
@@ -75,8 +102,7 @@ def synthetic_context(make_candidate, reverse=False):
             source_occurrences=list(_PRE_AGGREGATION_OCCURRENCES),
         ),
         make_candidate(
-            candidate_id="cand:mr0:persona",
-            persona_id="persona_collision",
+            **identity("collision", 2),
             mapping_risk_tier="MR0",
             mapping_risk_flags=["persona_resolution_pending"],
             persona_resolution_pending=True,
@@ -88,16 +114,14 @@ def synthetic_context(make_candidate, reverse=False):
         # 不得重叠当场违约"。它必须归 batch1（全部 context_dependent），不进
         # batch2 core。
         make_candidate(
-            candidate_id="cand:mr0:both",
-            persona_id="persona_collision",
+            **identity("collision", 1),
             mapping_risk_tier="MR0",
             mapping_risk_flags=["persona_resolution_pending", "context_dependent"],
             persona_resolution_pending=True,
             context_dependent=True,
         ),
         make_candidate(
-            candidate_id="cand:mr1:parent",
-            persona_id="persona_mr1_a",
+            **identity("mr1_a"),
             mapping_risk_tier="MR1",
             constraint_type_candidate="relationship",
             subtype_candidate=None,
@@ -107,8 +131,7 @@ def synthetic_context(make_candidate, reverse=False):
             value=None,
         ),
         make_candidate(
-            candidate_id="cand:mr1:sibling",
-            persona_id="persona_mr1_b",
+            **identity("mr1_b"),
             mapping_risk_tier="MR1",
             constraint_type_candidate="relationship",
             subtype_candidate=None,
@@ -117,22 +140,21 @@ def synthetic_context(make_candidate, reverse=False):
             subject="乙",
             value=None,
         ),
-        make_candidate(candidate_id="cand:mr2:a", source_domain="domain_a", mapping_risk_tier="MR2", constraint_type_candidate="unknown", subtype_candidate=None, value=None),
-        make_candidate(candidate_id="cand:mr2:b", source_domain="domain_b", mapping_risk_tier="MR2", constraint_type_candidate="unknown", subtype_candidate=None, value=None),
-        make_candidate(candidate_id="cand:mr3:bg1", mapping_risk_tier="MR3", subtype_candidate="background"),
-        make_candidate(candidate_id="cand:mr3:bg2", mapping_risk_tier="MR3", subtype_candidate="background"),
+        make_candidate(**identity("shared", 1), source_domain="domain_a", mapping_risk_tier="MR2", constraint_type_candidate="unknown", subtype_candidate=None, value=None),
+        make_candidate(**identity("shared", 2), source_domain="domain_b", mapping_risk_tier="MR2", constraint_type_candidate="unknown", subtype_candidate=None, value=None),
+        make_candidate(**identity("shared", 3), mapping_risk_tier="MR3", subtype_candidate="background"),
+        make_candidate(**identity("shared", 4), mapping_risk_tier="MR3", subtype_candidate="background"),
         # 第三条 background 不会被选中（two_per_group 只要 4 条），它的作用是让
         # MR3 层的池子大小 5 与选中条数 4 不相等。其余六个组都恰好"池子多大就选
         # 多少"，把 population_count 写成抽样后的大小在它们身上一点差别都看不出，
         # 而 population_count 正是覆盖率的分母，PR3 会把它冻进 manifest 基线。
-        make_candidate(candidate_id="cand:mr3:bg3", mapping_risk_tier="MR3", subtype_candidate="background"),
-        make_candidate(candidate_id="cand:mr3:int1", mapping_risk_tier="MR3", subtype_candidate="interest"),
-        make_candidate(candidate_id="cand:mr3:int2", mapping_risk_tier="MR3", subtype_candidate="interest"),
+        make_candidate(**identity("shared", 5), mapping_risk_tier="MR3", subtype_candidate="background"),
+        make_candidate(**identity("shared", 6), mapping_risk_tier="MR3", subtype_candidate="interest"),
+        make_candidate(**identity("shared", 7), mapping_risk_tier="MR3", subtype_candidate="interest"),
     ]
     for index in range(1, 7):
         candidates.append(make_candidate(
-            candidate_id=f"cand:mr4:a{index}",
-            persona_id=f"persona_mr4_a_{index}",
+            **identity(f"mr4_a_{index}"),
             source_domain="domain_a",
             mapping_risk_tier="MR4",
             constraint_type_candidate="value_boundary",
@@ -143,8 +165,7 @@ def synthetic_context(make_candidate, reverse=False):
         ))
     for index in range(1, 5):
         candidates.append(make_candidate(
-            candidate_id=f"cand:mr4:b{index}",
-            persona_id=f"persona_mr4_b_{index}",
+            **identity(f"mr4_b_{index}"),
             source_domain="domain_b",
             mapping_risk_tier="MR4",
             constraint_type_candidate="value_boundary",
@@ -155,8 +176,7 @@ def synthetic_context(make_candidate, reverse=False):
         ))
     candidates.extend([
         make_candidate(
-            candidate_id="cand:auto:parent",
-            persona_id="persona_auto_a",
+            **identity("auto_a"),
             mapping_risk_tier="MR5",
             mapping_status="auto_mapped",
             mapping_confidence=0.9,
@@ -168,8 +188,7 @@ def synthetic_context(make_candidate, reverse=False):
             value=None,
         ),
         make_candidate(
-            candidate_id="cand:auto:sibling",
-            persona_id="persona_auto_b",
+            **identity("auto_b"),
             mapping_risk_tier="MR5",
             mapping_status="auto_mapped",
             mapping_confidence=0.9,
@@ -181,8 +200,7 @@ def synthetic_context(make_candidate, reverse=False):
             value=None,
         ),
         make_candidate(
-            candidate_id="cand:auto:mr0",
-            persona_id="persona_auto_mr0",
+            **identity("auto_mr0"),
             mapping_risk_tier="MR0",
             mapping_status="auto_mapped",
             mapping_confidence=0.9,
@@ -209,6 +227,21 @@ def patch_context(monkeypatch, context):
         "evaluation.characterbench.calibration.build_calibration_set.prepare_risk_calibrated_candidates",
         lambda records: context,
     )
+
+
+def test_every_synthetic_candidate_satisfies_the_id_contract(make_candidate):
+    """迁移后的夹具必须**真的**过两层校验（`#37` §7.3），不只是长得像。
+
+    没有这一条，本文件的 ID 只是「看起来合法」：下一个人加一条 `cand:mr5:x` 不会有任何
+    人发现，直到 PR3 assembly 在真实运行时炸掉。绑定层同时覆盖形状与「ID 内嵌 persona
+    == 记录顶层 persona」——后者正是 `identity()` 一次产出两个字段所要保证的。
+    """
+    context = synthetic_context(make_candidate)
+    assert context.all_candidates, "非空守卫：候选为空时下面的循环一次都不执行"
+    for candidate in context.all_candidates:
+        validate_mapping_candidate_binding(
+            candidate.mapping_candidate_id, candidate.persona_id
+        )
 
 
 def test_build_creates_exactly_seven_groups_in_fixed_order(make_candidate, monkeypatch):
@@ -279,7 +312,7 @@ def test_auto_control_excludes_mr0_auto_candidate(make_candidate, monkeypatch):
     patch_context(monkeypatch, synthetic_context(make_candidate))
     build = build_calibration_core([])
     assert set(build.group("auto_control").candidate_ids) == {
-        "cand:auto:parent", "cand:auto:sibling"
+        cid("auto_a"), cid("auto_b"),
     }
 
 
@@ -475,8 +508,7 @@ def test_invariant_rejects_batch2_core_diverging_from_pending_minus_context(make
     patch_context(monkeypatch, context)
     build = build_calibration_core([])
     drifted = make_candidate(
-        candidate_id="cand:drift:pending_not_mr0",
-        persona_id="persona_drift",
+        **identity("drift"),
         mapping_risk_tier="MR1",
         persona_resolution_pending=True,
     )
@@ -502,8 +534,7 @@ def test_invariant_rejects_auto_control_candidate_outside_audit_pool(make_candid
     # auto_mapped_audit_pool() 推导出来的"会留下的痕迹。
     build = legit_build(make_candidate, monkeypatch)
     outsider = make_candidate(
-        candidate_id="cand:outside:audit_pool",
-        persona_id="persona_outsider",
+        **identity("outsider"),
         mapping_risk_tier="MR3",
     )
     auto_control = build.group("auto_control")
@@ -836,23 +867,23 @@ def test_auto_control_pool_keeps_auto_mapped_off_tier_candidates(make_candidate)
     # 也是上游口径漂移。哪天定级规则改成"高置信度自动映射不再一定落最低等级"，
     # 按等级筛的写法会静默把这类候选漏出审计门禁，而这条测试会立刻报警。
     off_tier = make_candidate(
-        candidate_id="cand:auto:off_tier",
+        **identity("probe_off_tier"),
         mapping_risk_tier="MR3",
         mapping_status="auto_mapped",
     )
     lowest_tier = make_candidate(
-        candidate_id="cand:auto:lowest_tier",
+        **identity("probe_lowest_tier"),
         mapping_risk_tier="MR5",
         mapping_status="auto_mapped",
     )
     blocking = make_candidate(
-        candidate_id="cand:auto:blocking",
+        **identity("probe_blocking"),
         mapping_risk_tier="MR0",
         mapping_status="auto_mapped",
         persona_resolution_pending=True,
     )
     manual = make_candidate(
-        candidate_id="cand:manual:mr3",
+        **identity("probe_manual"),
         mapping_risk_tier="MR3",
         mapping_status="needs_review",
     )
@@ -864,7 +895,7 @@ def test_auto_control_pool_keeps_auto_mapped_off_tier_candidates(make_candidate)
     # off_tier 必须留下（审计范围按 mapping_status 定，不按等级），blocking 必须
     # 被排除（已被两个全覆盖组拿走），manual 从来就不在审计池里。
     assert [c.mapping_candidate_id for c in pool] == [
-        "cand:auto:off_tier", "cand:auto:lowest_tier",
+        cid("probe_off_tier"), cid("probe_lowest_tier"),
     ]
 
 
