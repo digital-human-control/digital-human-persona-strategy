@@ -96,16 +96,20 @@ def walk_keys(node):
             yield from walk_keys(item)
 
 
-def walk_strings(node):
+def walk_values(node):
+    """递归收集全部字符串**值**。
+
+    刻意不收键：`selected_unique_persona_count` 这个合法字段名里含 `persona_`，把键
+    一起扫会让下面的泄漏断言在一个正确的产物上转红——那是假阳性，不是发现。
+    """
     if isinstance(node, str):
         yield node
     elif isinstance(node, dict):
-        for key, value in node.items():
-            yield key
-            yield from walk_strings(value)
+        for value in node.values():
+            yield from walk_values(value)
     elif isinstance(node, list):
         for item in node:
-            yield from walk_strings(item)
+            yield from walk_values(item)
 
 
 # ---------------------------------------------------------------- 顶层 22 键
@@ -238,7 +242,7 @@ def test_private_payload_location_is_the_frozen_constant(manifest):
 
 def test_no_candidate_id_appears_anywhere(manifest):
     """公开 manifest 只发布聚合摘要——整份产物里不得出现任何 candidate ID。"""
-    for text in walk_strings(manifest):
+    for text in walk_values(manifest):
         assert "cand:" not in text
         assert "persona_" not in text
 
@@ -251,7 +255,7 @@ def test_no_annotation_state_field_anywhere(manifest, field):
 
 # ---------------------------------------------------------------- occurrence 分布
 
-def test_occurrence_count_distribution_uses_numeric_key_order(make_candidate, monkeypatch):
+def test_occurrence_count_distribution_uses_numeric_key_order(assembled):
     """assembly 层再验一次数值键序，用 10/2 这组能区分三种算法的合成分布。
 
     真实的 `{1: …, 2: …}` 上数值序、字符串序、首次出现序**三者同解**（`#37` §6.2），
@@ -261,20 +265,18 @@ def test_occurrence_count_distribution_uses_numeric_key_order(make_candidate, mo
         字符串序    ["10", "2"]   ← 必须不同
         首次出现序  由构造顺序决定 ← 用「10 先出现」证明它不决定输出
 
-    前面 primitive 层已经测过 `occurrence_count_distribution_keys()`；这一条测的是
-    **manifest assembler 真的用了它**，而不是自己就地 `Counter` 一把。
-    """
-    context = synthetic_context(make_candidate)
-    for index, candidate in enumerate(context.all_candidates):
-        candidate.occurrence_count = 10 if index < 3 else 2   # 10 先出现
-    patch_context(monkeypatch, context)
+    前面 primitive 层已经测过键序函数；这一条测的是 **manifest assembler 真的用了
+    数值序**，而不是自己就地 `Counter` 一把。
 
-    build = build_calibration_core([])
-    payloads = build_private_batch_payloads_v1(build)
-    bundle = build_bundle_identity_v1(
-        calibration_artifact_json_bytes_v1(payloads.batch1),
-        calibration_artifact_json_bytes_v1(payloads.batch2),
-    )
+    **在 build/payloads/bundle 都已冻结之后**才改 `occurrence_count`：这个字段同时受
+    `CalibrationRecord` 的「occurrence_count == len(source_occurrences)」不变量约束，
+    在建记录之前改会撞上那条真实校验（实测 `2 != 1`）。分布是从 context 派生的，改在
+    装配之后既不动记录，也精确测到了本条想测的派生逻辑。
+    """
+    build, payloads, bundle = assembled
+    for index, candidate in enumerate(build.context.all_candidates):
+        candidate.occurrence_count = 10 if index < 3 else 2   # 10 先出现
+
     manifest = build_public_manifest_v1(build, payloads, bundle, PIPELINE_METADATA)
 
     distribution = manifest["occurrence_count_distribution"]
@@ -287,3 +289,56 @@ def test_distribution_keys_are_strings_and_counts_are_ints(manifest):
     for key, value in manifest["occurrence_count_distribution"].items():
         assert type(key) is str
         assert type(value) is int
+
+
+# ---------------------------------------------------------------- 投影 vs 重算
+#
+# 上面两条「等于 2A/2B 的值」在**重算**实现下也会通过：重算用的是同一套算法，当前
+# 数据上必然得到同一个值。实测——把 manifest 里的 candidate digest 改成就地
+# `sha256("\n".join(sorted(ids)))` 之后，585 条全绿。
+#
+# 所以要证明「投影」，必须喂一个**重算不可能复现**的哨兵值。这两条测的正是
+# 「manifest 发布的是它收到的冻结值，而不是自己又算了一遍」。
+
+def test_group_digest_is_published_verbatim_not_recomputed(assembled):
+    """七组摘要必须原样发布收到的值。
+
+    哨兵值刻意不是任何 ID 集合的真实 SHA——重算实现无论用什么算法都产不出它。
+    """
+    build, payloads, bundle = assembled
+    sentinels = {
+        group.name: f"{index:064x}" for index, group in enumerate(build.selection_groups)
+    }
+    tampered = payloads._replace(group_candidate_digests=sentinels)
+
+    manifest = build_public_manifest_v1(build, tampered, bundle, PIPELINE_METADATA)
+
+    for name, group in manifest["selection_groups"].items():
+        assert group["candidate_id_digest"] == sentinels[name]
+
+
+def test_batch_files_and_bundle_sha_are_published_verbatim_not_recomputed(assembled):
+    """`batch_files` 与 bundle 摘要同理：发布的是 identity 里的值，不是重新 hash。
+
+    没有这一条，一个「从最终字节重新算一遍 SHA」的实现会全绿——它当前必然算出同一个
+    值，但那意味着 manifest 与 identity 是两个独立事实源。
+    """
+    import dataclasses
+
+    build, payloads, bundle = assembled
+    sentinel_files = tuple(
+        dataclasses.replace(identity, sha256=f"{index:064x}")
+        for index, identity in enumerate(bundle.batch_files)
+    )
+    tampered = dataclasses.replace(
+        bundle,
+        batch_files=sentinel_files,
+        private_batch_bundle_sha256="f" * 64,
+    )
+
+    manifest = build_public_manifest_v1(build, payloads, tampered, PIPELINE_METADATA)
+
+    assert [entry["sha256"] for entry in manifest["batch_files"]] == [
+        identity.sha256 for identity in sentinel_files
+    ]
+    assert manifest["private_batch_bundle_sha256"] == "f" * 64
