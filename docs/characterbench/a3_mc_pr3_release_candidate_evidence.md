@@ -286,7 +286,28 @@ raw_fact_text / record_uid / source_occurrences / evidence
 
 ---
 
-## 8. 已知缺口
+## 8. Staging 处置
+
+RC-A / RC-B 两个 staging root 在 §14 五十八项证据回填完成后，做过一次**只读**复核
+（目录枚举、四文件 RC-A/RC-B 逐字节比较、两条 SHA 闭环、preview 绑定、58/91/149，
+全部成立，未重新 generation），随后：
+
+```
+staging evidence inspected and then explicitly removed by operator.
+No writer cleanup semantics were involved.
+```
+
+第二句是刻意加的：这次删除是**操作者的显式动作**，与 `#37` §9.1 第 5/6 条的
+writer cleanup（只删本次调用创建的文件、绝不删既有文件）没有任何关系，两者不应混为
+一谈。删除后从 filesystem 直接确认 `data/_rc_staging/rc-a`、`rc-b` 及其父目录均不存在
+——不用 `git status` 证明，它们本来就在 gitignored 区域。
+
+本文件记录的全部聚合值在删除前已完成转录与复核；重新取证需要按同样流程生成新的
+release candidate，而非恢复这两个已删除的 root。
+
+---
+
+## 9. 已知缺口
 
 | 编号 | 内容 | 处置 |
 | --- | --- | --- |
