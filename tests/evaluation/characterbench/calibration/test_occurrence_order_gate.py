@@ -171,7 +171,10 @@ def test_the_gate_rejects_instead_of_silently_sorting(build):
     两种实现都能产出确定字节，所以「产物里的 occurrences 是有序的」这类断言对它们
     同解。只有 raises 能区分——`sorted()` 修正版本在上面两条直接 DID NOT RAISE。
 
-    第二半堵的是「原地排好再继续」：那种实现同样不抛错，但还会顺手改写调用方的对象。
+    **下半段的两条断言按构造不可证伪，如实记在这里而不是让它们冒充守卫**：
+    `source_occurrences` 是 frozen dataclass 上的 `tuple`，既没有 `.sort()` 也不能
+    重新绑定，「原地排好再继续」这条路在类型层面就不存在。留着它们是因为字段类型
+    将来一旦松成 `list`，这条会立刻变成真守卫；现在它们只值一句前提断言的钱。
     """
     tampered = unsorted_batch1(build)
     index = multi_occurrence_index(tampered.batch1_records)

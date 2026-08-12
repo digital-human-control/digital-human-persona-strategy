@@ -218,6 +218,34 @@ class PrivateBatchPayloads(NamedTuple):
     group_candidate_digests: dict[str, str]
 
 
+def _assert_occurrences_sorted(record, group_name: str, index: int) -> None:
+    """`#37` §7.4：序列化前拒绝未按 `sort_key()` 排序的 `source_occurrences`。
+
+    **拒绝，不是静默排序。** 两种实现都能让最终字节确定，但静默排序会把顺序合同从
+    可观察行为里抹掉：调用方永远看不出自己交进来的记录违约，于是「直接构造」这条
+    路径可以一直产出乱序记录而没有任何反馈。§7.4 明写「序列化前必须拒绝」。
+
+    **检查落在这里，不落在 `CalibrationRecord.__post_init__`。** 乱序在纯内存 core
+    里不构成错误——只有在要产出字节时才是。把它搬进 core validator 会扩大 core 的
+    语义，而 core 的不变量集合是 PR2 已冻结的。
+
+    判据是**非降序**而不是严格递增。`sort_key()` 末项是全部 11 个字段的 canonical
+    JSON，两条 occurrence 的键相等 ⟹ 全字段相同 ⟹ 已被 `__post_init__` 的
+    `occurrence_id` 唯一性拒绝，因此二者在合法输入域上同解，取更弱的那个。
+
+    诊断只带 `selection_group` 与序号（`#37` §10.5 的允许清单），不带任何 occurrence
+    内容。release boundary 之后还会再净化一次，那是纵深，不是在这里放松的理由。
+    """
+    keys = [occurrence.sort_key() for occurrence in record.source_occurrences]
+    for position in range(1, len(keys)):
+        if keys[position - 1] > keys[position]:
+            raise ValueError(
+                f"selection_group={group_name} 第 {index} 条记录的 source_occurrences "
+                f"未按 sort_key() 排序（首个逆序位置 {position}）；"
+                "序列化前必须拒绝，不得静默排序"
+            )
+
+
 def _wrapper(batch_id: str, envelopes: list[dict[str, Any]]) -> dict[str, Any]:
     # 键的写入顺序就是 BATCH_WRAPPER_KEYS。`calibration_artifact_json_bytes_v1` 用
     # sort_keys=False，所以这里的字面量顺序直接决定最终文件字节。
@@ -262,13 +290,18 @@ def build_private_batch_payloads_v1(build: CalibrationCoreBuild) -> PrivateBatch
     }
 
     def envelopes(records) -> list[dict[str, Any]]:
-        return [
-            {
-                "selection_group": group_of_candidate[record.mapping_candidate_id],
+        built = []
+        for index, record in enumerate(records):
+            group_name = group_of_candidate[record.mapping_candidate_id]
+            # 放在 to_dict() 之前只是不做无用功——两种次序都会抛同一个异常，
+            # **没有任何测试能区分它们**（to_dict() 无副作用），所以这不是一条合同，
+            # 别把它写成合同。真正的合同是「抛，而不是排序」。
+            _assert_occurrences_sorted(record, group_name, index)
+            built.append({
+                "selection_group": group_name,
                 "calibration_record": record.to_dict(),
-            }
-            for record in records
-        ]
+            })
+        return built
 
     return PrivateBatchPayloads(
         batch1=_wrapper("batch1", envelopes(build.batch1_records)),
