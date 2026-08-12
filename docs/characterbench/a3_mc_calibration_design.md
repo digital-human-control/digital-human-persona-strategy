@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | PR1 | `SourceOccurrence` 来源快照结构与共享映射链 | PR #28，`feature/issue-24-pr1-source-occurrence` |
 | PR2 | 校准集核心：分层抽样、不变量断言、`pending` 模板 | PR #29，`feature/issue-24-pr2-calibration-core` |
-| PR3 | 私有批次序列化、公开 manifest、真实固定输入下的 149 条验收 | 待开 |
+| PR3 | 私有批次序列化、公开 manifest、真实固定输入下的 149 条验收 | 已实现，PR `#65` 评审中 |
 | PR4 | `completed_decisions.json` 摄入（阶段性与最终两种状态） | 待开 |
 
 **PR1/PR2 只使用构造数据。** 真实固定输入的条数（149 及其分解）在 PR3 之前不进入任何生产代码或测试——包括「不等于某个数」这类反向断言，那同样是在赋予它意义。第 2 节的固定数据基线是 **PR3 的验收基线**，不是 PR1/PR2 的。

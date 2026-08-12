@@ -155,9 +155,10 @@ G 真实输入        4    PASS  4    PARTIAL 0
 ## Non-blocking gaps discovered during PR3 acceptance
 
 以下缺口在验收过程中发现。**四个已在 A14-7 / A14-8 / A14-32 / A14-53 尾档关闭**，
-标 RESOLVED 而不是删除——审计链要能看出「发现过、怎么关的」。仍开放的两个均不阻塞 PR3。
+标 RESOLVED 而不是删除——审计链要能看出「发现过、怎么关的」。`ENV-SYMLINK-1314` 已由
+ubuntu-latest 实跑关闭；唯一仍开放的 `GAP-A1-VERSION-AUTHORITY` 已由 `#66` 承接，不阻塞 PR3。
 
-### `GAP-A1-VERSION-AUTHORITY`
+### `GAP-A1-VERSION-AUTHORITY` —— **已由 `#66` 承接**
 
 - **内容**：`mapping_pipeline_version = 4.17`、`layer1_rule_version = 4.1`、
   `mapping_risk_schema_version = a3_mc_v0.1` 三个字段在代码里没有权威常量，
@@ -170,6 +171,8 @@ G 真实输入        4    PASS  4    PARTIAL 0
   **不得**写成「已验证代码版本就是 4.17」。
 - **PR3 disposition**：non-blocking。Owner/scope：upstream A1 版本 / audit 治理。
   Follow-up required：yes。No PR3 implementation change。
+- **Follow-up**：`#66`。发现与风险说明原样保留——本条从「无主 gap」升级为
+  「已由 Issue 承接」，不是被删除或降级。
 
 ### `GAP-NEWLINE-GATE-SCOPE`（§14 #7）—— **RESOLVED，commit `2366586`**
 

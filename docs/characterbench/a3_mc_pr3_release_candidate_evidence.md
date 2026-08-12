@@ -89,6 +89,10 @@ calibration 侧没有独立的 freshness gate 能发现这三个版本字段陈�
 **PR3 处置**：non-blocking，不扩范围。属于版本发布治理 / A1 audit freshness，
 不是 PR3 序列化实现缺陷。
 
+**Follow-up：`#66`**（`[P1][CHORE] A1 版本字段 authority 与 audit freshness 门禁`）。
+上面的发现与风险说明原样保留——本条从「无主 gap」升级为「已由 Issue 承接」，
+不是被删除或降级。
+
 ---
 
 ## 2. PRE-2 基线

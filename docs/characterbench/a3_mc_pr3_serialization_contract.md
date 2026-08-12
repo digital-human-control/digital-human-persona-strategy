@@ -1061,77 +1061,83 @@ LEAK_RECORD_UID
 
 代码与测试全部就位、且下列每一条都有**实跑输出**为证之后，PR3 才可进入正式评审。
 
+> **PR #65 技术验收：58 / 58 PASS。** 逐项证据（test node / commit / release-candidate）
+> 见 [`a3_mc_pr3_section14_evidence.md`](a3_mc_pr3_section14_evidence.md)。
+> 项数、每个引用的 test node 与 commit SHA 均为脚本实测，非手数。
+> 其中 `#43` 的真实 OS symlink 用例本地因 `WinError 1314` 跳过，由 ubuntu-latest 上的
+> CI run `31599941472` 实跑关闭。
+
 **字节确定性**
 
-- [ ] 三类产物均通过 `calibration_artifact_json_bytes_v1` 单一入口写出
-- [ ] 输出不含 `b"\r"`（**不是** `b"\r\n"`——合同写的是「仅 LF」，孤立 CR 同样违反。`json.dumps` 会把正文中的 `\r` 转义成 `\\r`，因此合法输出的最终字节里不可能出现裸 `0x0D`）
-- [ ] 输出不以 UTF-8 BOM 开头
-- [ ] 恰好一个尾随 LF
-- [ ] 同一 payload 重复生成字节完全一致
-- [ ] 文件 SHA 等于对 `read_bytes()` 直接计算的 SHA
-- [ ] 门禁禁止受哈希产物使用未指定 `newline` 的文本模式写入
-- [ ] 6.2 的 **17 组**键序常量每一组都有字面量断言；改任一层键序 golden 转红（红绿双证）
-- [ ] `occurrence_count_distribution` 的键按整数值升序，且键序被断言（不是只断言键集合）
-- [ ] annotation 状态产物顶层**不含** `covers_full_batch` / `covered_candidate_count`；两者只出现在 `source_decision_artifact` 内
-- [ ] preview.0 的 `source_decision_artifact` 为 `null`
+- [x] 三类产物均通过 `calibration_artifact_json_bytes_v1` 单一入口写出
+- [x] 输出不含 `b"\r"`（**不是** `b"\r\n"`——合同写的是「仅 LF」，孤立 CR 同样违反。`json.dumps` 会把正文中的 `\r` 转义成 `\\r`，因此合法输出的最终字节里不可能出现裸 `0x0D`）
+- [x] 输出不以 UTF-8 BOM 开头
+- [x] 恰好一个尾随 LF
+- [x] 同一 payload 重复生成字节完全一致
+- [x] 文件 SHA 等于对 `read_bytes()` 直接计算的 SHA
+- [x] 门禁禁止受哈希产物使用未指定 `newline` 的文本模式写入
+- [x] 6.2 的 **17 组**键序常量每一组都有字面量断言；改任一层键序 golden 转红（红绿双证）
+- [x] `occurrence_count_distribution` 的键按整数值升序，且键序被断言（不是只断言键集合）
+- [x] annotation 状态产物顶层**不含** `covers_full_batch` / `covered_candidate_count`；两者只出现在 `source_decision_artifact` 内
+- [x] preview.0 的 `source_decision_artifact` 为 `null`
 
 **摘要**
 
-- [ ] `candidate_id_digest_v1` 空集 golden 等于 `e3b0c442…`
-- [ ] 重复 ID 输入转红
-- [ ] 非法格式 ID 输入转红
-- [ ] `batch_bundle_digest_v1` 拒绝路径集合不等于 `{batch1.json, batch2.json}`
-- [ ] 拒绝重复 path、额外键、缺失键
-- [ ] 拒绝 `record_count` 为 bool
-- [ ] `record_count != len(records)` 转红
-- [ ] 条目内键序变化不改变摘要（`sort_keys=True` 生效的证明）
-- [ ] **`sha256` 反向门禁四条**：短于 64 位拒绝；64 位大写拒绝；含非十六进制字符的 64 位串拒绝；非 `str`（int / None）拒绝。四条各自必须抛错，**不得只是产出不同摘要**
-- [ ] 条目非 `dict`（如三元素 list）时抛 `TypeError`，且错误信息指向条目类型而非索引失败
-- [ ] `path` 非 `str` 时拒绝
+- [x] `candidate_id_digest_v1` 空集 golden 等于 `e3b0c442…`
+- [x] 重复 ID 输入转红
+- [x] 非法格式 ID 输入转红
+- [x] `batch_bundle_digest_v1` 拒绝路径集合不等于 `{batch1.json, batch2.json}`
+- [x] 拒绝重复 path、额外键、缺失键
+- [x] 拒绝 `record_count` 为 bool
+- [x] `record_count != len(records)` 转红
+- [x] 条目内键序变化不改变摘要（`sort_keys=True` 生效的证明）
+- [x] **`sha256` 反向门禁四条**：短于 64 位拒绝；64 位大写拒绝；含非十六进制字符的 64 位串拒绝；非 `str`（int / None）拒绝。四条各自必须抛错，**不得只是产出不同摘要**
+- [x] 条目非 `dict`（如三元素 list）时抛 `TypeError`，且错误信息指向条目类型而非索引失败
+- [x] `path` 非 `str` 时拒绝
 
 **结构与交叉一致性**
 
-- [ ] `wrapper.batch_id` == 公开 `batch` == `calibration_record.batch`，三层逐条相等
-- [ ] envelope 的 `selection_group` 与内存中唯一组归属逐条相等
-- [ ] `batch1.json` 只含 `batch1_context_dependent`
-- [ ] `batch2.json` 只含其余六组
-- [ ] 两文件 ID 并集 == 七组 ID 并集 == `total_count` == 149
-- [ ] `sum(batch_files.record_count)` == `sum(selected_count)` == `total_count`
-- [ ] PR3 接收手工构造的 `CalibrationCoreBuild` 时仍调用 core 不变量断言
+- [x] `wrapper.batch_id` == 公开 `batch` == `calibration_record.batch`，三层逐条相等
+- [x] envelope 的 `selection_group` 与内存中唯一组归属逐条相等
+- [x] `batch1.json` 只含 `batch1_context_dependent`
+- [x] `batch2.json` 只含其余六组
+- [x] 两文件 ID 并集 == 七组 ID 并集 == `total_count` == 149
+- [x] `sum(batch_files.record_count)` == `sum(selected_count)` == `total_count`
+- [x] PR3 接收手工构造的 `CalibrationCoreBuild` 时仍调用 core 不变量断言
 
 **Schema**
 
-- [ ] 全部整数字段拒绝 bool（`type(v) is int`）
-- [ ] `mapping_risk_flags` 只接受四种规范序列
-- [ ] `candidate_id_digest_v1()` 只调用 `parse_mapping_candidate_id()`，**不接收也不需要** `record_persona_id`
-- [ ] `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()`
-- [ ] 「形状合法但属于另一个 persona」的 ID：绑定层**拒绝**、形状层**放行**——两条各有测试，证明分层生效而非退化成同一个函数
-- [ ] 含换行的 ID 在形状层即被拒（证明 `["a","b"]` / `["a\nb"]` 碰撞防护不依赖绑定层）
-- [ ] 未排序 `source_occurrences` 被拒
+- [x] 全部整数字段拒绝 bool（`type(v) is int`）
+- [x] `mapping_risk_flags` 只接受四种规范序列
+- [x] `candidate_id_digest_v1()` 只调用 `parse_mapping_candidate_id()`，**不接收也不需要** `record_persona_id`
+- [x] `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()`
+- [x] 「形状合法但属于另一个 persona」的 ID：绑定层**拒绝**、形状层**放行**——两条各有测试，证明分层生效而非退化成同一个函数
+- [x] 含换行的 ID 在形状层即被拒（证明 `["a","b"]` / `["a\nb"]` 碰撞防护不依赖绑定层）
+- [x] 未排序 `source_occurrences` 被拒
 
 **Writer**
 
-- [ ] 使用 `open("xb")`，不使用 `Path.write_bytes()`
-- [ ] 短写检测
-- [ ] created 登记发生在 `open("xb")` 成功的瞬间
-- [ ] 预检查发现任一目标存在时，零字节被写出
-- [ ] 失败时清理本次创建的文件，不动既有文件
-- [ ] 清理异常与原始异常分别报告
-- [ ] 生产入口拒绝解析后不等于 `data/characterbench/calibration/` 的私有输出目录（含 `..`、子目录与符号链接逃逸）
-- [ ] 公开产物固定写到 `evaluation/characterbench/calibration/manifests/`，CLI 无法重定向
-- [ ] 私有与公开两套路径判据是两份实现，不共用一个校验函数
+- [x] 使用 `open("xb")`，不使用 `Path.write_bytes()`
+- [x] 短写检测
+- [x] created 登记发生在 `open("xb")` 成功的瞬间
+- [x] 预检查发现任一目标存在时，零字节被写出
+- [x] 失败时清理本次创建的文件，不动既有文件
+- [x] 清理异常与原始异常分别报告
+- [x] 生产入口拒绝解析后不等于 `data/characterbench/calibration/` 的私有输出目录（含 `..`、子目录与符号链接逃逸）
+- [x] 公开产物固定写到 `evaluation/characterbench/calibration/manifests/`，CLI 无法重定向
+- [x] 私有与公开两套路径判据是两份实现，不共用一个校验函数
 
 **隐私**
 
-- [ ] 每种公开产物各有精确 allowlist
-- [ ] 五类哨兵在最终字节中零命中
-- [ ] 递归扫描覆盖 key 与 value，使用 `search` 而非 `fullmatch`
-- [ ] 公开产物中不存在 ID 形状字符串构成的 list
-- [ ] `contains_source_text is False`（不是 `not value`）
-- [ ] `private_payload_location` 等于固定值
-- [ ] stdout / stderr / 异常文本零泄漏
-- [ ] 仓库内 golden 全部为合成数据，无 CharacterBench 内容
-- [ ] 生成命令返回四个 artifact 的完整路径清单，测试枚举**两个**目录并断言无额外文件
+- [x] 每种公开产物各有精确 allowlist
+- [x] 五类哨兵在最终字节中零命中
+- [x] 递归扫描覆盖 key 与 value，使用 `search` 而非 `fullmatch`
+- [x] 公开产物中不存在 ID 形状字符串构成的 list
+- [x] `contains_source_text is False`（不是 `not value`）
+- [x] `private_payload_location` 等于固定值
+- [x] stdout / stderr / 异常文本零泄漏
+- [x] 仓库内 golden 全部为合成数据，无 CharacterBench 内容
+- [x] 生成命令返回四个 artifact 的完整路径清单，测试枚举**两个**目录并断言无额外文件
 
 **真实输入验收（本地受控环境，非公开 CI）**
 
@@ -1143,7 +1149,7 @@ LEAK_RECORD_UID
 >
 > **某组无法构造时，应先判断数据构成和合同适用范围是否变化，不得默认归因于抽样器缺陷。**
 
-- [ ] 58 / 91 / 149
-- [ ] 七组计数 58 / 34 / 17 / 10 / 10 / 10 / 10
-- [ ] `selected_unique_persona_count` 29 / 3 / 17 / 10 / 5 / 10 / 8
-- [ ] `second_round_used` 仅 `batch2_mr3`、`batch2_mr4` 为 true
+- [x] 58 / 91 / 149
+- [x] 七组计数 58 / 34 / 17 / 10 / 10 / 10 / 10
+- [x] `selected_unique_persona_count` 29 / 3 / 17 / 10 / 5 / 10 / 8
+- [x] `second_round_used` 仅 `batch2_mr3`、`batch2_mr4` 为 true
