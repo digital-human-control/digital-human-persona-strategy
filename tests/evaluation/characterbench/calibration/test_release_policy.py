@@ -306,12 +306,23 @@ def test_no_extra_file_appears_in_either_directory(fake_repo, build):
 
 
 def test_rerunning_into_a_populated_directory_fails(fake_repo, build):
-    """§9.1：再次运行遇残留必须失败，不跳过、不覆盖。"""
+    """§9.1：再次运行遇残留必须失败，不跳过、不覆盖。
+
+    writer 在诊断边界**之内**（§10.5 的裁定），所以生产入口这一层看到的是
+    `SafeReleaseError` 而不是底层的 `FileExistsError`。可操作信号没有丢——它由白名单
+    里的「错误类别」字段带出来，操作者据此知道是「已经存在」而不是别的失败。
+
+    底层 `FileExistsError` 本身没有变，由 `test_writer_lifecycle.py` 直接对 writer
+    钉住；这里钉的是它穿过生产边界之后的形态。
+    """
     root, private, public = fake_repo
     release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
     before = {path.name: path.read_bytes() for path in private.iterdir()}
-    with pytest.raises(FileExistsError):
+
+    with pytest.raises(release.SafeReleaseError) as excinfo:
         release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+
+    assert "FileExistsError" in str(excinfo.value), "可操作信号必须保留"
     assert {path.name: path.read_bytes() for path in private.iterdir()} == before
 
 

@@ -45,6 +45,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,54 @@ from .writer import write_resolved_plan_v1
 #: 隐私边界。两者当前取值相同，由测试各持字面量交叉核对。
 PRIVATE_ROOT_RELATIVE = ("data", "characterbench", "calibration")
 PUBLIC_ROOT_RELATIVE = ("evaluation", "characterbench", "calibration", "manifests")
+
+
+class SafeReleaseError(Exception):
+    """生产入口对外唯一的失败类型（`#37` §10.5）。
+
+    它的消息由**白名单事实重建**，不含任何原始异常文本。
+    """
+
+
+@contextmanager
+def diagnostic_boundary(stage: str):
+    """production 诊断边界：内部的任何 `Exception` 都不得原样透传出去。
+
+    `#37` §10.5 点名了两个真实泄漏源——`build_calibration_set.py` 的组重叠异常回显
+    `sorted(overlap)` 全部候选 ID，`sampling.py` 的重复异常回显该 candidate ID。
+    它们的详细诊断在 core 里**有价值且保留**；不该出去的是「生产入口把它原样打给
+    用户」这件事。
+
+    **安全消息是重建的，不是清洗出来的。** 这里刻意不出现 `str(error)`、
+    `repr(error)`、`re.sub(..., str(error))`：那类方案永远依赖黑名单的完整性，而
+    `#37` §10.4 已经写过为什么那种完整性无法证明。可用的只有白名单事实——阶段名与
+    错误类别，两者都不是从异常文本里解析出来的。
+
+    §10.5 把 `selection_group` / 期望计数 / 实际计数列为**允许**输出，不是必须。
+    当前两个泄漏源都是普通 `AssertionError` / `ValueError`，调用点没有独立的结构化
+    安全信息；从异常字符串里解析组名与计数等于重新依赖敏感字符串的格式，所以不做。
+
+    `from None` 不是装饰：没有它，原始异常会作为 `__context__` 出现在正常 traceback
+    展示链里（"During handling of the above exception…"），敏感文本照样到达 stderr。
+
+    **本层不打印任何东西。** stdout / stderr 的安全性因此可以直接推理：真实 CLI 只需
+    捕获 `SafeReleaseError`、打印这条已经安全的消息、非零退出，且不调用 traceback。
+
+    只 catch `Exception`——`KeyboardInterrupt` / `SystemExit` 不是业务失败，与 2E-2 的
+    writer 是同一条纪律。
+    """
+    try:
+        yield
+    except SafeReleaseError:
+        # 已经净化过的异常原样抛出。再包一层会把内层写好的阶段信息换成外层那句泛化
+        # 文本，诊断价值凭空消失。
+        raise
+    except Exception as error:
+        raise SafeReleaseError(
+            f"校准发布失败：{stage}（错误类别 {type(error).__name__}）。"
+            "详细诊断只在直接调用 core 时可见——生产入口不透传可能含候选 ID 集合的"
+            "原始消息"
+        ) from None
 
 
 def _repo_root() -> Path:
@@ -134,23 +183,27 @@ def release_calibration_artifacts_v1(
     返回值原样来自 writer。`tuple(w.target for w in plan.writes)` 在 writer 只写了三份
     时仍会报告四条——那份清单是后续发布门禁唯一的核验起点，不能由计划冒充。
     """
-    # 路径策略先跑。放在 prepare 之后也能得到同样的最终结果，但那时一个非法路径要等
-    # 整套装配与门禁跑完才报错，而它本可以立刻报。
+    # 路径策略**不进诊断边界**。它的消息由我们按路径事实构造，不含任何候选内容，
+    # 而调用方必须看得出是哪条路径规则被违反——把一个纯粹的参数错误一起泛化成
+    # 「发布失败」会让它无法自助修复。
+    #
+    # 放在最前面还有一层好处：一个非法路径立刻报错，不必等整套装配与门禁跑完。
     private_root = _validate_private_output_dir(private_output_dir)
     public_root = _validate_public_destination()
 
-    prepared = prepare_release_artifacts(build, pipeline_metadata)
+    with diagnostic_boundary("产物准备与写出"):
+        prepared = prepare_release_artifacts(build, pipeline_metadata)
 
-    # mkdir 只在全部策略通过之后。反过来写会出现「业务校验失败，但正式目录已经被
-    # 创建」——文件系统被改了，而这次运行什么都没产出。
-    #
-    # 只建两个 root 本身。逻辑文件名无目录成分（2E-1 已钉、binder 再钉一次），
-    # 所以这里不需要、也不应该从产物路径推导任何嵌套目录。
-    private_root.mkdir(parents=True, exist_ok=True)
-    public_root.mkdir(parents=True, exist_ok=True)
+        # mkdir 只在全部策略通过之后。反过来写会出现「业务校验失败，但正式目录已经
+        # 被创建」——文件系统被改了，而这次运行什么都没产出。
+        #
+        # 只建两个 root 本身。逻辑文件名无目录成分（2E-1 已钉、binder 再钉一次），
+        # 所以这里不需要、也不应该从产物路径推导任何嵌套目录。
+        private_root.mkdir(parents=True, exist_ok=True)
+        public_root.mkdir(parents=True, exist_ok=True)
 
-    plan = bind_to_output_roots(prepared, private_root, public_root)
-    return write_resolved_plan_v1(plan)
+        plan = bind_to_output_roots(prepared, private_root, public_root)
+        return write_resolved_plan_v1(plan)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
