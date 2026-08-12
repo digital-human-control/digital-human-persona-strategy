@@ -103,10 +103,55 @@ def test_the_gate_is_pointed_at_the_right_module():
     assert _MODULE_PATH.parent.name == "io"
 
 
-def test_writer_module_names_no_production_root():
-    """生产 `/data/` 边界属于 2E-3。writer 里出现那个路径字面量，说明职责漂了。"""
-    source = _MODULE_PATH.read_text(encoding="utf-8")
-    assert "data/characterbench" not in source
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    """所有 docstring 常量节点的 id。"""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            first = node.body[0] if node.body else None
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                found.add(id(first.value))
+    return found
+
+
+def test_writer_holds_no_production_root_literal():
+    """生产 `/data/` 边界属于 2E-3。writer 里出现那个路径**常量**，说明职责漂了。
+
+    只查**可执行的**字符串常量，不查整个源码文本。初版写成
+    `assert "data/characterbench" not in source`，被本模块解释「这条边界属于 2E-3」
+    的那句 docstring 直接判红——**在正确的实现上转红的门禁，抓的是散文不是行为**。
+    """
+    tree = ast.parse(_MODULE_PATH.read_text(encoding="utf-8"))
+    docstrings = _docstring_nodes(tree)
+    literals = [
+        node.value for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstrings
+    ]
+    assert not [text for text in literals if "data/characterbench" in text]
+
+
+def test_the_docstring_exemption_does_not_swallow_real_literals():
+    """上一条的可证伪前提：非 docstring 位置的同一个字面量必须被抓到。
+
+    豁免写错时（比如把整个模块都当成 docstring）上一条会永远绿，而这条会红。
+    """
+    source = 'ROOT = "data/characterbench/calibration/"\n'
+    tree = ast.parse(source)
+    docstrings = _docstring_nodes(tree)
+    hits = [
+        node.value for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstrings
+        and "data/characterbench" in node.value
+    ]
+    assert hits == ["data/characterbench/calibration/"]
 
 
 # ---------------------------------------------------------------- 正控

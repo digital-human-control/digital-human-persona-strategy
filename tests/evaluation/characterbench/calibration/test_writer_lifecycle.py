@@ -129,9 +129,12 @@ def seam(monkeypatch):
     state = {"opened": []}
 
     def install(**probe_kwargs):
+        # 在**安装时**取出 hook。写成在 replacement 里 pop 会让它只在第一次调用时
+        # 生效——「第二个文件上失败」那类夹具会因此静默变成 happy path。
+        hook = probe_kwargs.pop("before_open", None)
+
         def replacement(path):
             state["opened"].append(path)
-            hook = probe_kwargs.pop("before_open", None)
             if hook is not None:
                 hook(path)
             return StreamProbe(real(path), **probe_kwargs)
@@ -171,8 +174,21 @@ def test_all_targets_are_created_with_the_exact_bytes(tmp_path):
 
 
 def test_returned_paths_are_the_targets_in_plan_order(tmp_path):
-    plan = four_file_plan(tmp_path)
-    assert write_resolved_plan_v1(plan) == tuple(w.target for w in plan.writes)
+    """计划顺序刻意**不是**字典序。
+
+    实测：用 a/b/c/d 这种本身有序的名字时，把返回值换成 `tuple(sorted(created))`
+    的注入**零失败**——两种实现在那份夹具上同解。真实的四个逻辑名同样不是字典序
+    （batch1 / batch2 / calibration_batch… / calibration_annotation…），返回值一旦
+    被排序，调用方按位置取路径就会拿错。
+    """
+    plan = plan_for(
+        tmp_path,
+        ("d.json", PAYLOAD_D), ("b.json", PAYLOAD_B),
+        ("c.json", PAYLOAD_C), ("a.json", PAYLOAD_A),
+    )
+    returned = write_resolved_plan_v1(plan)
+    assert returned == tuple(w.target for w in plan.writes)
+    assert returned != tuple(sorted(returned)), "前提：夹具的计划顺序不是字典序"
 
 
 def test_no_extra_file_is_created(tmp_path):
@@ -430,37 +446,67 @@ def test_dual_failure_keeps_both_exceptions(tmp_path, seam, monkeypatch):
     assert cleanup_boom in inner, "清理异常没有被报告"
 
 
-def test_cleanup_error_does_not_prevent_reporting(tmp_path, seam, monkeypatch):
-    """清理第一个文件时抛错，不得让后面的清理与最终报告一起消失。"""
-    boom = InjectedFailure("原始失败")
-    seam(before_open=lambda path: (_ for _ in ()).throw(boom)
-         if path.name == "b.json" else None)
+def test_a_cleanup_error_does_not_abort_the_remaining_cleanup(tmp_path, seam, monkeypatch):
+    """清理是「尽力」的：第一个文件删不掉，第二个仍然必须被尝试。
 
-    calls = []
-    real_unlink = Path.unlink
+    `for p in created: p.unlink()` 不套 try 时，第一个 unlink 抛错就会让后面的文件
+    连尝试都没有——而它们同样是本次调用创建的。
+    """
+    boom = InjectedFailure("第三个文件失败")
+    target_c = tmp_path / "c.json"
+
+    def fail_on_c(path):
+        if path == target_c:
+            raise boom
+
+    seam(before_open=fail_on_c)
+
+    attempted: list[str] = []
 
     def flaky_unlink(self, *args, **kwargs):
-        calls.append(self)
+        attempted.append(self.name)
         raise InjectedFailure(f"清理 {self.name} 失败")
 
     monkeypatch.setattr(Path, "unlink", flaky_unlink)
 
-    with pytest.raises(ExceptionGroup):
+    with pytest.raises(ExceptionGroup) as excinfo:
         write_resolved_plan_v1(plan_for(
-            tmp_path, ("a.json", PAYLOAD_A), ("b.json", PAYLOAD_B)
+            tmp_path, ("a.json", PAYLOAD_A), ("b.json", PAYLOAD_B), ("c.json", PAYLOAD_C)
         ))
-    assert calls, "清理必须被尝试过"
-    assert real_unlink is not None
+
+    assert attempted == ["a.json", "b.json"], "两个本次创建的文件都必须被尝试清理"
+    assert boom in list(excinfo.value.exceptions)
+    assert len(excinfo.value.exceptions) == 3, "原异常 + 两条清理异常"
 
 
-def test_base_exceptions_are_not_wrapped(tmp_path, seam):
+def test_base_exceptions_pass_through_untouched(tmp_path, seam):
     """只 catch `Exception`。
 
-    把 `KeyboardInterrupt` / `SystemExit` 也卷进 `BaseExceptionGroup` 会让 Ctrl-C
-    变成一个需要 `except*` 才能处理的东西。代价是这时不做清理——`#37` §9 已经明写
-    「进程被强杀仍可能留下半套产物」，那是声明过的边界，不是缺陷。
+    把 `KeyboardInterrupt` / `SystemExit` 也卷进 group 会让 Ctrl-C 变成一个需要
+    `except*` 才能处理的东西。代价是这时不做清理——`#37` §9 已明写「进程被强杀仍可能
+    留下半套产物」，那是声明过的边界，不是缺陷。
+
+    **这一条单独存在时没有鉴别力**：把 `except Exception` 改成 `except BaseException`
+    后，清理成功、裸 `raise` 原样抛出，`raises(KeyboardInterrupt)` 照样绿（实测零失败）。
+    分叉只发生在清理**也**失败的时候——见下一条。
     """
     seam(on_write=KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        write_resolved_plan_v1(plan_for(tmp_path, ("a.json", PAYLOAD_A)))
+
+
+def test_a_base_exception_is_not_wrapped_even_when_cleanup_fails(tmp_path, seam, monkeypatch):
+    """上一条的鉴别力补足：`BaseException` + 清理失败。
+
+    `except BaseException` 的实现在这里会走进 `ExceptionGroup([KeyboardInterrupt, …])`,
+    而 `ExceptionGroup` 拒绝容纳非 `Exception`，于是 Ctrl-C 变成一个 `TypeError`——
+    用户按下的中断被换成了一个看起来像 bug 的东西。
+    """
+    seam(on_write=KeyboardInterrupt())
+    monkeypatch.setattr(
+        Path, "unlink",
+        lambda self, *a, **k: (_ for _ in ()).throw(InjectedFailure("清理失败")),
+    )
     with pytest.raises(KeyboardInterrupt):
         write_resolved_plan_v1(plan_for(tmp_path, ("a.json", PAYLOAD_A)))
 
