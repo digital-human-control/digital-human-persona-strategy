@@ -1,0 +1,344 @@
+"""生产边界：仓库根、私有路径策略、公开固定位置、CLI（`#24` PR3 RED-2E-3）。
+
+## §9.2 补正后的两条边界，目的不同因而实现分开
+
+    private   CLI 显式接收，解析后必须**等于** <repo>/data/characterbench/calibration
+              拒 `..` / symlink / 子目录            目的：隐私
+    public    固定 <repo>/evaluation/characterbench/calibration/manifests
+              CLI 不可重定向；仍查 symlink 不得出仓库   目的：位置固定
+
+**两套判据共用一个函数只有两种结局**：要么把公开产物一起拖进 `/data/`（回到补正前的
+矛盾），要么把 containment 判据放松到能容纳 `manifests/`（隐私边界当场失效）。所以
+本文件既钉「公开 manifests 目录作为私有 root 必须被拒」，也钉 happy path 必须成功——
+后者会在有人把公开 root 也送进私有校验时立刻转红。
+
+## 仓库根只有一个 authority，而测试用另一种方法推导它
+
+生产按 `__file__` 的固定层数上溯。测试**不得**用同样方式算期望值——那时层数写错，
+两边会一起错。测试改为从自己出发向上找 `AGENTS.md` 这个仓库标记文件。
+
+## symlink：本机拿不到权限，如实登记并换一条等强度的证明
+
+实测本机 `Path.symlink_to` 抛 `OSError [WinError 1314] 客户端没有所需的特权`。真实
+symlink 用例因此带条件跳过（**这是环境限制，不是合同豁免**）。同一条逻辑另用
+`Path.resolve` 层的劫持模拟覆盖：让 canonical 目录解析到仓库之外，containment 检查
+必须拦下。它证明的正是「路径名字在仓库内、解析后不在」这一类攻击。
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import pytest
+
+from evaluation.characterbench.calibration.build_calibration_set import (
+    build_calibration_core,
+)
+from evaluation.characterbench.calibration.io import release
+from evaluation.characterbench.calibration.io.release import (
+    build_arg_parser,
+    canonical_private_root,
+    canonical_public_root,
+    release_calibration_artifacts_v1,
+)
+
+from tests.evaluation.characterbench.calibration.test_build_calibration_set import (
+    patch_context,
+    synthetic_context,
+)
+from tests.evaluation.characterbench.calibration.test_public_manifest import (
+    PIPELINE_METADATA,
+)
+
+#: 测试侧自己的字面量。import 生产常量时两边会一起漂。
+PRIVATE_RELATIVE = ("data", "characterbench", "calibration")
+PUBLIC_RELATIVE = ("evaluation", "characterbench", "calibration", "manifests")
+
+PRIVATE_NAMES = ["batch1.json", "batch2.json"]
+PUBLIC_NAMES = [
+    "calibration_annotation_v0.1-preview.0.json",
+    "calibration_batch_v0.1.json",
+]
+
+
+def symlinks_available(directory: Path) -> bool:
+    probe = directory / "_symlink_probe"
+    target = directory / "_symlink_target"
+    target.mkdir(exist_ok=True)
+    try:
+        probe.symlink_to(target, target_is_directory=True)
+    except OSError:
+        return False
+    probe.unlink()
+    return True
+
+
+def repo_root_by_marker() -> Path:
+    """与生产**不同**的推导方式：向上找仓库标记文件，而不是数目录层数。"""
+    for candidate in Path(__file__).resolve().parents:
+        if (candidate / "AGENTS.md").is_file():
+            return candidate
+    raise AssertionError("找不到仓库标记 AGENTS.md")
+
+
+@pytest.fixture
+def build(make_candidate, monkeypatch):
+    patch_context(monkeypatch, synthetic_context(make_candidate))
+    return build_calibration_core([])
+
+
+@pytest.fixture
+def fake_repo(tmp_path, monkeypatch):
+    """在 tmp 里造一个仓库形状，并把生产的仓库根 authority 指过来。
+
+    不在真实仓库里建目录、造 symlink——那会把测试变成一次对工作树的写操作。
+    """
+    root = tmp_path / "repo"
+    private = root.joinpath(*PRIVATE_RELATIVE)
+    public = root.joinpath(*PUBLIC_RELATIVE)
+    root.mkdir()
+    monkeypatch.setattr(release, "_repo_root", lambda: root)
+    return root, private, public
+
+
+def hijack_resolve(monkeypatch, victim: Path, destination: Path) -> None:
+    """让某个具体路径的 `resolve()` 指到别处——模拟 symlink 劫持。"""
+    real = Path.resolve
+    victim_key = real(victim)
+
+    def fake(self, *args, **kwargs):
+        resolved = real(self, *args, **kwargs)
+        return destination if resolved == victim_key else resolved
+
+    monkeypatch.setattr(Path, "resolve", fake)
+
+
+def names_in(directory: Path) -> list[str]:
+    return sorted(entry.name for entry in directory.iterdir())
+
+
+# ---------------------------------------------------------------- 仓库根与冻结位置
+
+def test_repo_root_points_at_the_repository():
+    """层数写错时这条转红。期望值由**另一种**推导方式给出。"""
+    assert release._repo_root().resolve() == repo_root_by_marker()
+
+
+def test_canonical_roots_are_the_frozen_relative_paths(fake_repo):
+    root, private, public = fake_repo
+    assert canonical_private_root() == private
+    assert canonical_public_root() == public
+
+
+def test_the_two_canonical_roots_are_not_the_same_directory(fake_repo):
+    assert canonical_private_root() != canonical_public_root()
+
+
+# ---------------------------------------------------------------- 私有边界
+
+def test_the_exact_private_root_is_accepted(fake_repo, build):
+    root, private, public = fake_repo
+    assert release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+
+
+def test_a_subdirectory_of_the_private_root_is_rejected(fake_repo, build):
+    """§9.2 补正：必须是该目录**本身**。
+
+    写进 `…/calibration/run-123/` 会让公开 manifest 冻结的
+    `"private_payload_location": "data/characterbench/calibration/"` 不再准确描述位置。
+    """
+    root, private, public = fake_repo
+    with pytest.raises(ValueError, match="私有输出目录"):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, private / "run-123")
+
+
+def test_a_dot_dot_escape_is_rejected(fake_repo, build):
+    root, private, public = fake_repo
+    escaped = private / ".." / ".." / ".." / "elsewhere"
+    with pytest.raises(ValueError, match="私有输出目录"):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, escaped)
+
+
+def test_a_path_outside_the_repository_is_rejected(fake_repo, build, tmp_path):
+    with pytest.raises(ValueError, match="私有输出目录"):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, tmp_path / "anywhere")
+
+
+def test_the_public_manifests_dir_is_rejected_as_a_private_root(fake_repo, build):
+    """**最能分层的一条。**
+
+    `manifests/` 在仓库内，所以任何「只要在 repo 里就行」的宽判据都会放行它——而那正是
+    把 CharacterBench 正文写进受跟踪目录的路径。私有判据必须是**精确等于**，
+    不是 containment。
+    """
+    root, private, public = fake_repo
+    with pytest.raises(ValueError, match="私有输出目录"):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, public)
+
+
+# ---------------------------------------------------------------- symlink 劫持
+
+def test_a_hijacked_public_root_is_rejected(fake_repo, build, tmp_path, monkeypatch):
+    root, private, public = fake_repo
+    outside = tmp_path / "outside_public"
+    outside.mkdir()
+    hijack_resolve(monkeypatch, victim=public, destination=outside)
+    with pytest.raises(ValueError, match="公开"):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+
+
+def test_a_hijacked_private_canonical_root_is_rejected(fake_repo, build, tmp_path, monkeypatch):
+    """名字在仓库内、解析后在仓库外。
+
+    **只比对「用户参数 resolve 后 == canonical resolve 后」抓不到它**：canonical 自己
+    被劫持时，两边一起解析到同一个仓库外位置，相等成立。所以必须另有一条独立事实——
+    解析后的 canonical 仍须落在解析后的仓库根之内。
+    """
+    root, private, public = fake_repo
+    outside = tmp_path / "outside_private"
+    outside.mkdir()
+    hijack_resolve(monkeypatch, victim=private, destination=outside)
+    with pytest.raises(ValueError, match="私有"):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+
+
+@pytest.mark.skipif(
+    not symlinks_available(Path(__file__).parent),
+    reason="本机无 symlink 创建权限（实测 OSError [WinError 1314]）；"
+           "同一条逻辑由 resolve 层劫持模拟覆盖",
+)
+def test_a_real_symlinked_private_root_is_rejected(fake_repo, build, tmp_path):
+    root, private, public = fake_repo
+    outside = tmp_path / "real_outside"
+    outside.mkdir()
+    private.parent.mkdir(parents=True, exist_ok=True)
+    private.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="私有"):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+
+
+# ---------------------------------------------------------------- 策略先于任何文件系统改动
+
+def test_an_invalid_private_root_creates_no_directory(fake_repo, build, monkeypatch):
+    root, private, public = fake_repo
+    calls = []
+    monkeypatch.setattr(
+        release, "write_resolved_plan_v1",
+        lambda plan: calls.append(plan) or (),
+    )
+    with pytest.raises(ValueError):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, private / "run-1")
+    assert not private.exists() and not public.exists()
+    assert calls == [], "writer 一次都不该被调用"
+
+
+def test_an_invalid_public_root_creates_no_directory_either(
+    fake_repo, build, tmp_path, monkeypatch
+):
+    """私有合法、公开被劫持。
+
+    「先 mkdir 私有再校验公开」的实现在这里转红：业务校验尚未通过就已经改了文件系统。
+    """
+    root, private, public = fake_repo
+    outside = tmp_path / "outside_public"
+    outside.mkdir()
+    hijack_resolve(monkeypatch, victim=public, destination=outside)
+    with pytest.raises(ValueError):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+    assert not private.exists(), "公开校验失败时私有目录也不该被创建"
+
+
+# ---------------------------------------------------------------- happy path 与返回值
+
+def test_four_files_land_in_two_directories(fake_repo, build):
+    root, private, public = fake_repo
+    release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+    assert names_in(private) == PRIVATE_NAMES
+    assert names_in(public) == PUBLIC_NAMES
+
+
+def test_written_bytes_equal_the_prepared_bytes(fake_repo, build):
+    from evaluation.characterbench.calibration.io.prepare_release import (
+        prepare_release_artifacts,
+    )
+
+    root, private, public = fake_repo
+    returned = release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+    expected = {
+        artifact.logical_name: artifact.final_bytes
+        for artifact in prepare_release_artifacts(build, PIPELINE_METADATA).artifacts
+    }
+    for path in returned:
+        assert path.read_bytes() == expected[path.name]
+
+
+def test_the_returned_list_is_the_writer_result_not_the_plan(fake_repo, build, monkeypatch):
+    """§11.2 要的是**实际生成**的路径清单。
+
+    `return tuple(w.target for w in plan.writes)` 在 writer 只写了三份时仍会报告四条。
+    所以返回值必须原样来自 writer。
+    """
+    root, private, public = fake_repo
+    sentinel = (Path("sentinel-from-writer"),)
+    monkeypatch.setattr(release, "write_resolved_plan_v1", lambda plan: sentinel)
+    assert release_calibration_artifacts_v1(build, PIPELINE_METADATA, private) is sentinel
+
+
+def test_the_returned_paths_are_exactly_the_files_that_exist(fake_repo, build):
+    root, private, public = fake_repo
+    returned = release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+    assert len(returned) == 4
+    assert all(path.is_file() for path in returned)
+    assert sorted(path.name for path in returned) == sorted(PRIVATE_NAMES + PUBLIC_NAMES)
+
+
+def test_no_extra_file_appears_in_either_directory(fake_repo, build):
+    root, private, public = fake_repo
+    release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+    assert len(names_in(private)) == 2 and len(names_in(public)) == 2
+
+
+def test_rerunning_into_a_populated_directory_fails(fake_repo, build):
+    """§9.1：再次运行遇残留必须失败，不跳过、不覆盖。"""
+    root, private, public = fake_repo
+    release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+    before = {path.name: path.read_bytes() for path in private.iterdir()}
+    with pytest.raises(FileExistsError):
+        release_calibration_artifacts_v1(build, PIPELINE_METADATA, private)
+    assert {path.name: path.read_bytes() for path in private.iterdir()} == before
+
+
+# ---------------------------------------------------------------- CLI 只暴露私有目录
+
+def test_cli_requires_the_private_output_dir():
+    with pytest.raises(SystemExit):
+        build_arg_parser().parse_args([])
+
+
+def test_cli_accepts_the_private_output_dir():
+    parsed = build_arg_parser().parse_args(["--private-output-dir", "somewhere"])
+    assert parsed.private_output_dir == "somewhere"
+
+
+def test_cli_rejects_a_public_output_dir():
+    """**行为测试，不是查 help 文本。**
+
+    公开位置是仓库 schema 的一部分，不是运行时选择。有人偷偷加一个 override 时这条
+    转红——只断言 `"--public-output-dir" not in parser.format_help()` 抓不到一个用
+    `dest=` 改了名的选项。
+    """
+    with pytest.raises(SystemExit):
+        build_arg_parser().parse_args([
+            "--private-output-dir", "a", "--public-output-dir", "b",
+        ])
+
+
+def test_cli_exposes_no_option_naming_a_public_location():
+    parser = build_arg_parser()
+    options = [
+        option
+        for action in parser._actions
+        for option in action.option_strings
+    ]
+    assert not [option for option in options if "public" in option]
+    assert isinstance(parser, argparse.ArgumentParser)
