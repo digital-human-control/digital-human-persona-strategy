@@ -206,14 +206,14 @@ MR0 是本轮唯一的发布阻塞项，也是 #24 第二阶段两批人工校�
 | --- | --- | --- |
 | PR1 (`#28`) | `SourceOccurrence` 来源快照与共享映射链 | 已合并 |
 | PR2 (`#29`) | 标注数据合同、四态校验、确定性抽样、七组内存构建 | 已合并 |
-| PR3 | 私有批次序列化、公开 manifest、固定输入 149 条验收、字节级确定性 | 未开始 |
+| PR3 (`#65`) | 私有批次序列化、公开 manifest、固定输入 149 条验收、字节级确定性 | 已实现，PR `#65` 正式评审中；§14 技术验收 58/58 PASS，待非作者 APPROVED 后合入 `dev-persona` |
 | PR4 | 人工决策摄入、完整性校验、决策统计与阶段完成度 | 未开始 |
 
-**当前只有内存核心，没有任何批次文件。** PR2 的边界由 `tests/evaluation/characterbench/calibration/test_calibration_boundary.py` 强制：
+**PR2 阶段只有内存核心；PR3 已新增 `calibration/io/` 持久化适配层。** 真实 `batch1.json` / `batch2.json` 仍只生成在 gitignored `/data/` 受控环境，不进入公开仓库。核心的无写盘边界由 `tests/evaluation/characterbench/calibration/test_calibration_boundary.py` 强制：
 
 ```text
 calibration/*.py     纯内存 core，不得出现写盘调用，也不得依赖 calibration.io
-calibration/io/      PR3/PR4 的持久化适配层，PR3 才创建
+calibration/io/      持久化适配层，已由 PR3 创建；唯一获准的 Python 子包
 ```
 
 方向只允许 `calibration.io → core`。`io/` 是**唯一**获准存在的 Python 子包——否则任何人都能新建 `storage/writer.py` 把写盘藏进非递归 glob 之外。

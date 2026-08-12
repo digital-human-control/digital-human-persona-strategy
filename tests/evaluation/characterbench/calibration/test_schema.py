@@ -134,10 +134,19 @@ def test_pending_record_serializes_occurrence_id_plus_eleven_fields(make_candida
     assert "mapping_status" in occurrence
 
 
-def test_source_occurrence_payload_order_is_stable(make_candidate):
-    occurrence = make_candidate().source_occurrences[0]
-    payload = source_occurrence_to_dict(occurrence)
-    assert list(payload) == ["occurrence_id", *occurrence.canonical_payload().keys()]
+# `test_source_occurrence_payload_order_is_stable` 已删除（`#37` §6.1 点名要求替换）。
+#
+# 原断言是自指的：
+#
+#     assert list(payload) == ["occurrence_id", *occurrence.canonical_payload().keys()]
+#
+# 生产代码与期望值从同一个 `canonical_payload()` 取序，内部重排时两边一起变、测试仍绿
+# ——它只钉住了 `occurrence_id` 排在第一位。替代品在
+# `test_frozen_key_orders.py::test_source_occurrence_to_dict_helper_key_order`，
+# 期望值取自 `frozen_key_orders.SOURCE_OCCURRENCE_TO_DICT_KEYS` 字面量。
+#
+# 不在这里改成引用字面量，是为了避免两个文件各存一份同义断言——键序合同集中在
+# `test_frozen_key_orders.py` 一处维护。
 
 
 def test_pending_record_sorts_occurrences_by_pr1_sort_key(make_candidate):
