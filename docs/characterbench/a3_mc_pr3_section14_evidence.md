@@ -99,7 +99,7 @@
 | 40 | 预检查发现任一目标存在时，零字节被写出 | PASS | test + mutation + RC | `T:test_writer_lifecycle.py::test_precheck_is_one_pass_before_any_open`、`::test_retry_with_residual_writes_nothing`；`M:E2-1`/`E2-2`/`E2-3`；`RC:§6.2` | 夹具让**第四个**目标预先存在——只让第一个存在时「一次性预检查」与「边写边查」同解 |
 | 41 | 失败时清理本次创建的文件，不动既有文件 | PASS | test + mutation | `T:test_writer_lifecycle.py::test_a_file_appearing_after_the_precheck_still_fails`、`::test_a_foreign_file_is_never_removed`、`::test_failure_on_a_later_file_cleans_up_the_earlier_ones`；`M:E2-10`（删整个 plan 4 红）、`M:E2-11` | 竞态夹具让 plan 里出现一个**不是**本次创建的目标，「删本次创建」与「删整个 plan」立刻分叉 |
 | 42 | 清理异常与原始异常分别报告 | PASS | test + mutation | `T:test_writer_lifecycle.py::test_the_original_exception_is_reraised_unchanged`、`::test_dual_failure_keeps_both_exceptions`、`::test_a_cleanup_error_does_not_abort_the_remaining_cleanup`、`::test_a_base_exception_is_not_wrapped_even_when_cleanup_fails`；`M:E2-12`/`E2-13`/`E2-14`/`E2-15b` | `is boom` 而非类型断言：重包装成 `RuntimeError(str(boom))` 在类型断言下可能仍通过 |
-| 43 | 生产入口拒绝解析后不等于 `data/characterbench/calibration/` 的私有输出目录（含 `..`、子目录与符号链接逃逸） | **PARTIAL** | test + mutation（真实 OS symlink 本地 SKIPPED） | `T:test_release_policy.py::test_the_exact_private_root_is_accepted`、`::test_a_subdirectory_of_the_private_root_is_rejected`、`::test_a_dot_dot_escape_is_rejected`、`::test_a_path_outside_the_repository_is_rejected`、`::test_the_public_manifests_dir_is_rejected_as_a_private_root`、`::test_a_hijacked_private_canonical_root_is_rejected`；`M:E3-7`/`E3-8`/`E3-10`；本地 SKIPPED：`::test_a_real_symlinked_private_root_is_rejected` | `real symlink OS case: SKIPPED locally — WinError 1314`；`resolve-level escape semantics: PASS, mutation-proven`。**disposition**：local environment evidence partial; production semantics covered; await non-Windows/privileged CI execution for 58/58。精确相等、子目录、`..`、仓库外、`manifests/` 五类全部 PASS 并经注入证明；唯一未取得的是**在本机实际调用 OS symlink API**。合同要求的是语义而非特定 OS 调用，但本表按原样保留 skip，**不得记为「真实 symlink PASS」** |
+| 43 | 生产入口拒绝解析后不等于 `data/characterbench/calibration/` 的私有输出目录（含 `..`、子目录与符号链接逃逸） | PASS | test + mutation + CI 实跑 | `T:test_release_policy.py::test_the_exact_private_root_is_accepted`、`::test_a_subdirectory_of_the_private_root_is_rejected`、`::test_a_dot_dot_escape_is_rejected`、`::test_a_path_outside_the_repository_is_rejected`、`::test_the_public_manifests_dir_is_rejected_as_a_private_root`、`::test_a_hijacked_private_canonical_root_is_rejected`、`::test_a_real_symlinked_private_root_is_rejected`（**CI 上实际执行并通过**）；`M:E3-7`/`E3-8`/`E3-10`；CI run `31599941472`（ubuntu-latest） | 本地 Windows 因 `WinError 1314` 跳过真实 OS symlink 用例，该缺口已由 GitHub Actions ubuntu-latest 的 `workflow_dispatch` 实跑关闭，详见文末「跨平台实跑」。resolve 层语义另有 `E3-10` / `E3-11` 注入证明 |
 | 44 | 公开产物固定写到 `evaluation/characterbench/calibration/manifests/`，CLI 无法重定向 | PASS | test + mutation + RC | `T:test_release_policy.py::test_canonical_roots_are_the_frozen_relative_paths`、`::test_cli_rejects_a_public_output_dir`、`::test_cli_exposes_no_option_naming_a_public_location`、`::test_a_hijacked_public_root_is_rejected`；`M:E3-11`/`E3-16`；`RC:§6.1` | CLI 拒绝写成**行为测试**（argparse 退出）而非查 help 文本——后者抓不到用 `dest=` 改名的选项 |
 | 45 | 私有与公开两套路径判据是两份实现，不共用一个校验函数 | PASS | test + mutation | `T:test_release_policy.py::test_the_public_manifests_dir_is_rejected_as_a_private_root` + `::test_the_exact_private_root_is_accepted`（happy path）；`M:E3-9`（共用一个 7 红） | 共用时公开产物当场无处可写 |
 
@@ -135,20 +135,20 @@ A 字节确定性     11    PASS 11    PARTIAL 0
 B 摘要           11    PASS 11    PARTIAL 0
 C 结构交叉        7    PASS  7    PARTIAL 0
 D Schema          7    PASS  7    PARTIAL 0
-E Writer          9    PASS  8    PARTIAL 1   （#43 real OS symlink）
+E Writer          9    PASS  9    PARTIAL 0
 F 隐私            9    PASS  9    PARTIAL 0
 G 真实输入        4    PASS  4    PARTIAL 0
 ------------------------------------------------
-合计             58    PASS 57    PARTIAL 1
+合计             58    PASS 58    PARTIAL 0
                        SKIPPED 0   GAP 0（GAP 单列，不占 checkbox）
 ```
 
-`PASS + PARTIAL + SKIPPED + GAP = 57 + 1 + 0 + 0 = 58` ✓
+`PASS + PARTIAL + SKIPPED + GAP = 58 + 0 + 0 + 0 = 58` ✓
 
-**可勾 `[x]` 的数量 = PASS 数 = 57。** 唯一的 `PARTIAL`（#43）**不勾**。
+**可勾 `[x]` 的数量 = PASS 数 = 58。**
 
-**不得把整体写成 58/58。** 达到 58/58 的条件是 `#43` 的真实 OS symlink 用例在
-非 Windows / 有特权的 CI 环境实际执行并通过；在那之前本表的结论就是 57 PASS + 1 PARTIAL。
+`#43` 是最后关闭的一项：本地 Windows 拿不到 symlink 权限，该缺口由 ubuntu-latest 上的
+实跑关闭，而不是由「语义等价所以算过」关闭。达成条件已经满足，见下节。
 
 ---
 
@@ -210,7 +210,7 @@ G 真实输入        4    PASS  4    PARTIAL 0
   字符串碰巧等于某个已登记值」，CI 里也没有 `data/` 可供 diff；它建立的是可审计
   provenance——新增必须先登记，登记即一次显式人工确认。
 
-### `ENV-SYMLINK-1314`（§14 #43）—— **仍开放**
+### `ENV-SYMLINK-1314`（§14 #43）—— **RESOLVED，CI run `31599941472`**
 
 - **内容**：本机 `Path.symlink_to` 抛 `OSError [WinError 1314] 客户端没有所需的特权`，
   真实 OS symlink 用例 SKIPPED。
@@ -218,10 +218,20 @@ G 真实输入        4    PASS  4    PARTIAL 0
 - **记法**：`real symlink OS case: SKIPPED — WinError 1314` +
   `resolve-level escape semantics: tested and mutation-proven`。
   **不得记为「完全通过」。**
-- **PR3 disposition**：local environment evidence partial；production semantics covered；
-  await non-Windows/privileged CI execution for 58/58。合同要求的是语义而非特定 OS 调用，
-  因此这不是实现缺陷；关闭点是 CI 上真实执行该用例。**在那之前本表结论是 57 PASS +
-  1 PARTIAL，不得写成 58/58。**
+- **处置结果**：
+
+  ```
+  Local Windows:
+    real OS symlink case skipped — WinError 1314
+
+  GitHub Actions / ubuntu-latest (run 31599941472):
+    real symlink test executed and passed
+
+  resolve-level escape semantics:
+    mutation-proven (E3-10 / E3-11)
+  ```
+
+  关闭点是**实跑**，不是「语义等价所以算过」。
 
 ---
 
@@ -269,6 +279,37 @@ PASS + PARTIAL + SKIPPED + GAP == 58
 引用 test node          167 去重   全部存在于 pytest --collect-only
 引用 commit SHA         49         全部 git cat-file 可解析
 ```
+
+## 跨平台实跑（`workflow_dispatch`，关闭 `#43`）
+
+```
+run          31599941472        workflow_dispatch on feat/issue-24-pr3-serialization
+runner       ubuntu-latest      Python 3.13
+步骤         compileall + pytest 全绿
+结果         1903 passed, 7 skipped
+```
+
+**skip 逐条核对，不只看绿灯**：7 条全部归属 `tests/evaluation/characterbench/preprocessing/`
+的本地资产用例（`test_a1_artifact_bytes` ×2、`test_manifest_bindings` ×1、
+`test_pipeline_regression` ×1、`test_private_asset_registry` ×3），即「CI 零 `data/`」
+那一档——CharacterBench 无明确再分发许可，原始数据与私有词表都不进仓库。
+**calibration 全档在 CI 上零 skip。**
+
+`#43` 的真实 symlink 用例**实际执行并通过**，三条独立证据：
+
+```
+1  该用例的 skip 原因串在 -ra 全量输出里命中 0 次
+   （-ra 会打印每一条 skip 及原因，若跳过必然出现）
+2  calibration 目录在 CI 的 skip 清单里零命中
+3  计数对账：本地 1909 passed − 7（data 资产转 skip）+ 1（symlink 转 pass）= 1903
+   与 CI 实测精确一致；两侧用例总数同为 1910
+```
+
+**这次 `workflow_dispatch` 不替代正式 PR 的 CI。** 按 AGENTS.md §5，业务链 PR 仍须由
+其自身触发的 CI 全绿 + 非作者正式 APPROVED 之后才可合并，且作者不自行合并。本次运行
+的唯一定位是取得 `#43` 的 Linux 环境证据。
+
+---
 
 RC-A / RC-B 在删除前做过一次**只读**复核（未重新 generation）：两个 root 各自
 private 2 文件 / public 2 文件 / 递归总数 4；四文件 RC-A == RC-B 逐字节；两条 SHA
