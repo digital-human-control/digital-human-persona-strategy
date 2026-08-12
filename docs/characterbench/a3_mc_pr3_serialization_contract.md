@@ -910,15 +910,35 @@ if written != len(final_bytes):
 
 PR3 之后可再决定是否引入同卷 staging + 目录 rename，或由最后写入的 commit marker 表示整组可消费。本合同先冻结「预检查 + 独占创建 + 不覆盖 + 尽力清理」。
 
-### 9.2 输出目录边界
+### 9.2 私有输出目录与公开产物固定位置
 
-生产入口必须校验**解析后**的输出目录位于 `data/characterbench/calibration/` 之内，并拒绝：
+> **本节是一致性补正。** 原文写的是**单数**「生产入口必须校验解析后的输出目录位于
+> `data/characterbench/calibration/` 之内」。该写法与本合同及设计文档中四处已冻结的
+> authority 冲突，属于本合同的内部不一致，不是新增约束、不是范围扩大：
+>
+> | 出处 | 内容 |
+> | --- | --- |
+> | 本合同 §9.1 | 「私有产物与公开产物**跨两个目录**，没有天然的多文件原子提交」 |
+> | 本合同 §3 / §5 | 公开文件名冻结为 `manifests/calibration_batch_v0.1.json` 与 `manifests/calibration_annotation_v0.1-preview.0.json` |
+> | 设计 §5.1 | 公开产物画在 `evaluation/characterbench/calibration/manifests/` |
+> | 设计 §5.2 | 私有批次画在 `data/characterbench/calibration/`，**不进入公开仓库** |
+>
+> 再加上 §1.6.1 把 published identity 定义为「正式 `calibration_batch_v0.1.json`
+> **随 PR 合入 `dev-persona`**」——一个位于 gitignored `/data/` 内的文件不可能满足这条。
+> 因此单 root 读法与「公开 manifest 可提交」不能同时成立，按上述 authority 补正为下面两条。
+
+**私有输出目录：生产 CLI 显式接收，且必须解析到 `data/characterbench/calibration/` 本身。** 拒绝：
 
 - `..` 逃逸；
-- 解析后落到 `/data/` 之外的路径；
-- 通过符号链接逃逸到仓库之外。
+- 解析后落到 `data/characterbench/calibration/` 之外的路径；
+- 通过符号链接逃逸；
+- 该目录的**子目录**（例如 `…/calibration/run-123/`）。公开 manifest 已冻结 `"private_payload_location": "data/characterbench/calibration/"`，设计 §5.2 也把 `batch1.json` / `batch2.json` 画成该目录的直接子文件；写进子目录会让公开 manifest 不再准确描述位置。**fresh staging 的做法是换一个 staging root（§1.6.2），在那个 root 内仍使用同一条规范相对路径**，而不是在正式目录下面加 run-id。
 
-测试可以对临时目录调用底层 serializer，但**生产 CLI 不得接受 `/data/` 之外的路径**。否则「显式输出目录」本身就是一条把真实正文写进受跟踪目录的隐私逃逸路径。
+**公开输出目录：固定为 `evaluation/characterbench/calibration/manifests/`，不接受 CLI 重定向。** 它是仓库 schema 的一部分，不是用户的输出位置；允许 `--public-output-dir <任意路径>` 会让「正式公开 artifact 在哪里」重新变成一次运行时选择。仍需解析后检查符号链接，确保该目录本身不是一条指向仓库之外的链接——这不是隐私检查，而是保证准备提交的公开产物确实落在冻结位置。
+
+**两套判据不得共用一个 `_validate_output_root()`。** 私有那条的目的是**隐私**（阻止把含 CharacterBench 正文的批次指向受跟踪目录），公开那条的目的是**位置固定**。共用一份实现只有两种结局：要么把公开产物一起拖进 `/data/`（回到本节补正前的矛盾），要么把 `/data/` containment 判据放松到能容纳 `manifests/`（隐私边界当场失效）。
+
+测试可以对临时目录调用底层 serializer 与 writer，但**生产 CLI 不得让私有批次落在 `data/characterbench/calibration/` 之外**。否则「显式输出目录」本身就是一条把真实正文写进受跟踪目录的隐私逃逸路径。
 
 ---
 
@@ -988,9 +1008,9 @@ LEAK_RECORD_UID
 
 **不能靠 `git status` 判断私有文件是否生成**——`/data/` 整体被 gitignore，生成器留下的私有文件不会出现在 `git status` 里。因此生成命令必须：
 
-1. 接收**显式**输出目录（并受 9.2 的边界约束）；
-2. 返回实际生成的路径清单；
-3. 测试直接枚举该目录内容；
+1. 接收**显式的私有输出目录**（并受 9.2 的私有边界约束）；公开产物写到 9.2 冻结的固定位置，**不由命令行指定**；
+2. 返回实际生成的路径清单——**四个 artifact 全部在内**，不只是私有那两个；
+3. 测试直接枚举**两个**目录的内容；
 4. 断言没有额外文件；
 5. 真实发布结束后由发布门禁直接读取这些路径核验。
 
@@ -1097,7 +1117,9 @@ LEAK_RECORD_UID
 - [ ] 预检查发现任一目标存在时，零字节被写出
 - [ ] 失败时清理本次创建的文件，不动既有文件
 - [ ] 清理异常与原始异常分别报告
-- [ ] 生产入口拒绝 `/data/` 之外的输出目录（含 `..` 与符号链接逃逸）
+- [ ] 生产入口拒绝解析后不等于 `data/characterbench/calibration/` 的私有输出目录（含 `..`、子目录与符号链接逃逸）
+- [ ] 公开产物固定写到 `evaluation/characterbench/calibration/manifests/`，CLI 无法重定向
+- [ ] 私有与公开两套路径判据是两份实现，不共用一个校验函数
 
 **隐私**
 
@@ -1109,7 +1131,7 @@ LEAK_RECORD_UID
 - [ ] `private_payload_location` 等于固定值
 - [ ] stdout / stderr / 异常文本零泄漏
 - [ ] 仓库内 golden 全部为合成数据，无 CharacterBench 内容
-- [ ] 生成命令返回路径清单，测试枚举目录并断言无额外文件
+- [ ] 生成命令返回四个 artifact 的完整路径清单，测试枚举**两个**目录并断言无额外文件
 
 **真实输入验收（本地受控环境，非公开 CI）**
 
