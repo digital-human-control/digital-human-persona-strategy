@@ -1,0 +1,175 @@
+"""生产边界：仓库根、路径策略、目录创建、写出（`#37` §9.2 补正后 / §11.2）。
+
+    release_calibration_artifacts_v1()
+      ├─ 解析仓库根（唯一 authority）
+      ├─ 校验私有输出目录：解析后必须**精确等于** <repo>/data/characterbench/calibration
+      ├─ 校验公开固定位置：<repo>/evaluation/characterbench/calibration/manifests
+      ├─ prepare（纯内存，全部门禁）
+      ├─ mkdir —— 只在全部策略通过之后
+      ├─ bind
+      ├─ writer
+      └─ 返回 **writer 的**实际路径清单
+
+## 两条边界目的不同，实现必须分开
+
+    私有   隐私：阻止把含 CharacterBench 正文的批次指向受跟踪目录
+    公开   位置固定：保证准备提交的公开产物确实落在冻结位置
+
+共用一个 `_validate_output_root()` 只有两种结局：要么把公开产物一起拖进 `/data/`
+（回到 §9.2 补正前的矛盾），要么把 containment 判据放松到能容纳 `manifests/`
+（隐私边界当场失效）。所以下面是两个函数，判据也不同——私有是**精确相等**，
+公开是**固定值 + 仓库内**。
+
+## 为什么私有必须是精确相等而不是 containment
+
+`manifests/` 也在仓库内。任何「只要在 repo 里就行」的宽判据都会放行它，而那正是把
+正文写进受跟踪目录的那条路径。另外公开 manifest 已冻结
+`"private_payload_location": "data/characterbench/calibration/"`，写进
+`…/calibration/run-123/` 会让这句声明不再准确（§9.2 补正）。fresh staging 的做法是换
+一个 staging root（§1.6.2），在那个 root 内仍使用同一条规范相对路径。
+
+## 仓库根是一个函数，不是模块级常量
+
+测试要能把它指向一棵合成的仓库形状，从而在**不碰真实工作树**的前提下验证策略。
+常量会在 import 时求值，那时再想替换就只能去改真实目录。
+
+## CLI 只暴露私有输出目录
+
+公开位置是仓库 schema 的一部分，不是运行时选择。`--public-output-dir` 一旦存在，
+「正式公开 artifact 在哪里」就重新变成一次命令行决定（§9.2 补正）。
+
+**`main()` 尚未提供。** 从真实输入构造 `CalibrationCoreBuild` 属于真实 149 验收那一步；
+提前写一个拿不到输入的入口只会是死代码。本模块这一档交付的是 library seam 与参数
+定义，两者都已被测试覆盖。
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any
+
+from ..build_calibration_set import CalibrationCoreBuild
+from .bind_output import bind_to_output_roots
+from .prepare_release import prepare_release_artifacts
+from .writer import write_resolved_plan_v1
+
+#: 相对仓库根的冻结位置（`#37` §9.2 补正、设计 §5.1 / §5.2）。
+#:
+#: **刻意不复用 `privacy_gate.PRIVATE_PAYLOAD_LOCATION_V1`。** 那个常量是公开 manifest
+#: **正文里的一句声明**，这里是**强制边界**。共用一份会让「改一句声明文本」静默改掉
+#: 隐私边界。两者当前取值相同，由测试各持字面量交叉核对。
+PRIVATE_ROOT_RELATIVE = ("data", "characterbench", "calibration")
+PUBLIC_ROOT_RELATIVE = ("evaluation", "characterbench", "calibration", "manifests")
+
+
+def _repo_root() -> Path:
+    """仓库根的唯一 authority。
+
+    本文件位于 `<repo>/evaluation/characterbench/calibration/io/release.py`，
+    因此上溯四层。**不按当前工作目录猜**——那会让「正式产物写在哪里」取决于谁在哪
+    敲的命令。
+    """
+    return Path(__file__).resolve().parents[4]
+
+
+def canonical_private_root() -> Path:
+    return _repo_root().joinpath(*PRIVATE_ROOT_RELATIVE)
+
+
+def canonical_public_root() -> Path:
+    return _repo_root().joinpath(*PUBLIC_ROOT_RELATIVE)
+
+
+def _assert_inside_repository(resolved: Path, label: str) -> None:
+    """冻结位置本身不得被符号链接劫持到仓库之外。
+
+    这条是**独立事实**，不能由「用户参数解析后 == canonical 解析后」推出：canonical
+    自己被劫持时，两边会一起解析到同一个仓库外位置，相等照样成立。
+    """
+    repo = _repo_root().resolve()
+    if not resolved.is_relative_to(repo):
+        raise ValueError(
+            f"{label}解析后落在仓库之外（疑似符号链接劫持）——冻结位置必须留在仓库内"
+        )
+
+
+def _validate_private_output_dir(requested: Path) -> Path:
+    """隐私边界：必须**精确等于** `<repo>/data/characterbench/calibration`。
+
+    不是 containment。`manifests/` 也在仓库内，宽判据会把它一起放行。
+    """
+    canonical = canonical_private_root()
+    resolved_canonical = canonical.resolve()
+    _assert_inside_repository(resolved_canonical, "私有输出目录（冻结位置）")
+
+    resolved = Path(requested).resolve()
+    if resolved != resolved_canonical:
+        raise ValueError(
+            "私有输出目录必须精确等于 data/characterbench/calibration 本身"
+            "（不接受子目录、`..` 与符号链接逃逸）；公开 manifest 冻结的 "
+            "private_payload_location 声明的就是这个位置。"
+            "fresh staging 请换一个 staging root，而不是在正式目录下加 run-id"
+        )
+    return resolved
+
+
+def _validate_public_destination() -> Path:
+    """位置固定：公开产物只写冻结目录，不接受任何重定向。
+
+    **与私有那条是两份实现。** 它不做「等于用户参数」的比较——公开位置根本没有用户
+    参数；它做的是「这个冻结位置仍在仓库内」。
+    """
+    resolved = canonical_public_root().resolve()
+    _assert_inside_repository(resolved, "公开产物目录（冻结位置）")
+    return resolved
+
+
+def release_calibration_artifacts_v1(
+    build: CalibrationCoreBuild,
+    pipeline_metadata: dict[str, Any],
+    private_output_dir: Path,
+) -> tuple[Path, ...]:
+    """一次完整发布，返回**实际生成**的四条路径（`#37` §11.2）。
+
+    返回值原样来自 writer。`tuple(w.target for w in plan.writes)` 在 writer 只写了三份
+    时仍会报告四条——那份清单是后续发布门禁唯一的核验起点，不能由计划冒充。
+    """
+    # 路径策略先跑。放在 prepare 之后也能得到同样的最终结果，但那时一个非法路径要等
+    # 整套装配与门禁跑完才报错，而它本可以立刻报。
+    private_root = _validate_private_output_dir(private_output_dir)
+    public_root = _validate_public_destination()
+
+    prepared = prepare_release_artifacts(build, pipeline_metadata)
+
+    # mkdir 只在全部策略通过之后。反过来写会出现「业务校验失败，但正式目录已经被
+    # 创建」——文件系统被改了，而这次运行什么都没产出。
+    #
+    # 只建两个 root 本身。逻辑文件名无目录成分（2E-1 已钉、binder 再钉一次），
+    # 所以这里不需要、也不应该从产物路径推导任何嵌套目录。
+    private_root.mkdir(parents=True, exist_ok=True)
+    public_root.mkdir(parents=True, exist_ok=True)
+
+    plan = bind_to_output_roots(prepared, private_root, public_root)
+    return write_resolved_plan_v1(plan)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """生产命令行。**只暴露私有输出目录。**
+
+    没有 `--public-output-dir`：公开位置是仓库 schema 的一部分，允许命令行指定会让
+    「正式公开 artifact 在哪里」重新变成一次运行时选择（`#37` §9.2 补正）。
+    argparse 默认对未知选项报错退出，这条因此是行为约束而不只是文档约定。
+    """
+    parser = argparse.ArgumentParser(
+        prog="generate-calibration-batches",
+        description=(
+            "生成 A3-MC 校准批次：私有批次写入显式指定的私有输出目录，"
+            "公开 manifest 与 annotation preview.0 写入仓库内的冻结位置。"
+        ),
+    )
+    parser.add_argument(
+        "--private-output-dir",
+        required=True,
+        help="私有批次的输出目录，必须精确等于 data/characterbench/calibration",
+    )
+    return parser

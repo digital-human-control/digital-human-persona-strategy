@@ -27,6 +27,7 @@ symlink 用例因此带条件跳过（**这是环境限制，不是合同豁免*
 from __future__ import annotations
 
 import argparse
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -61,16 +62,22 @@ PUBLIC_NAMES = [
 ]
 
 
-def symlinks_available(directory: Path) -> bool:
-    probe = directory / "_symlink_probe"
-    target = directory / "_symlink_target"
-    target.mkdir(exist_ok=True)
-    try:
-        probe.symlink_to(target, target_is_directory=True)
-    except OSError:
-        return False
-    probe.unlink()
-    return True
+def symlinks_available() -> bool:
+    """本机能不能建 symlink。
+
+    在系统临时目录里探，**不在测试目录里探**——`skipif` 的条件在**模块导入时**求值，
+    初版写成在 `Path(__file__).parent` 下建探针，于是每次收集测试都会在工作树里留下
+    一个目录。导入期对工作树的写操作没有任何理由存在。
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        target = root / "target"
+        target.mkdir()
+        try:
+            (root / "link").symlink_to(target, target_is_directory=True)
+        except OSError:
+            return False
+        return True
 
 
 def repo_root_by_marker() -> Path:
@@ -203,7 +210,7 @@ def test_a_hijacked_private_canonical_root_is_rejected(fake_repo, build, tmp_pat
 
 
 @pytest.mark.skipif(
-    not symlinks_available(Path(__file__).parent),
+    not symlinks_available(),
     reason="本机无 symlink 创建权限（实测 OSError [WinError 1314]）；"
            "同一条逻辑由 resolve 层劫持模拟覆盖",
 )
