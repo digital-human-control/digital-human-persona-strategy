@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import Enum
 from typing import Any, NamedTuple, Optional
 
@@ -293,6 +293,55 @@ class HumanAnnotation:
 
 def source_occurrence_to_dict(occurrence: SourceOccurrence) -> dict[str, object]:
     return {"occurrence_id": occurrence.occurrence_id(), **occurrence.canonical_payload()}
+
+
+def source_occurrence_from_dict(
+    payload: object, *, where: str = "source_occurrence",
+) -> SourceOccurrence:
+    """`source_occurrence_to_dict()` 的精确逆变换（`#24` PR4 合同 §4.4）。
+
+    与正向函数同处一处，而不是挂到 `SourceOccurrence` 上：12 键 wire 是 **A3-MC 校准
+    构建阶段的内部数据合同，不是 A3-L1 的文件合同**（design §4.2）。挂到 mapping 的
+    类型上会把校准的序列化关切泄漏进 mapping core，并让依赖方向失去意义。
+
+    除结构逆变换外，额外承担一件正向函数独有的事：
+
+        磁盘声明的 occurrence_id
+                ↓  exact compare  ↑
+                                  从 11 个 canonical 字段重建后
+                                  调用冻结的 occurrence_id() 重算
+
+    比对的另一边始终来自现有派生算法，这里不新写一份。不一致即 fail closed——直接
+    丢弃磁盘上那个值的话，被篡改的 `occurrence_id` 就静默无效；而 decision 文件里的
+    `evidence.occurrence_id` 若引用的正是被篡改值，会以一个与真实原因无关的理由被拒
+    （"不属于当前候选"）。
+    """
+    from ..wire_decode import WireDecodeError
+
+    if type(payload) is not dict:
+        raise WireDecodeError(
+            f"{where} 必须是 JSON object，实得 {type(payload).__name__}"
+        )
+
+    # 期望键集合由 dataclass 字段派生，不复述 12 键清单。
+    expected = {"occurrence_id"} | {field.name for field in fields(SourceOccurrence)}
+    actual = set(payload)
+    missing = sorted(expected - actual)
+    extra = sorted(actual - expected)
+    if missing or extra:
+        raise WireDecodeError(f"{where} 的键不符合 12 键 wire：缺={missing} 多={extra}")
+
+    restored = SourceOccurrence.from_canonical_payload(
+        {key: value for key, value in payload.items() if key != "occurrence_id"},
+        where=where,
+    )
+    if payload["occurrence_id"] != restored.occurrence_id():
+        # 只报字段与类别，不回显任何一个 ID —— 两个值都由来源身份派生而来。
+        raise WireDecodeError(
+            f"{where}.occurrence_id 与从 canonical 字段重算的派生值不一致；"
+            "磁盘声明值是待验证值，不是 occurrence 身份的来源"
+        )
+    return restored
 
 
 @dataclass(frozen=True)

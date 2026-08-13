@@ -76,6 +76,26 @@ class SourceOccurrence:
             context_dependent=c.context_dependent,
         )
 
+    @classmethod
+    def from_canonical_payload(
+        cls, payload: object, *, where: str = "source_occurrence",
+    ) -> "SourceOccurrence":
+        """11 个 canonical 字段 → `SourceOccurrence`（`#24` PR4 合同 §4.4）。
+
+        **不接受 `occurrence_id`。** 它是派生值而不是构造输入；放行它等于给
+        `occurrence_id` 造出第二个 authority——从此磁盘上写什么就是什么。
+
+        带 `occurrence_id` 的 12 键 wire 归 **calibration** 侧的
+        `schema.source_occurrence_from_dict()`，与其正向函数 `source_occurrence_to_dict()`
+        同处一处：12 键 wire 是 A3-MC 校准构建阶段的内部数据合同，不是 A3-L1 的文件
+        合同（design §4.2）。放到本类型上会把校准的序列化关切泄漏进 mapping core。
+
+        字段名与类型都由解码器从本类的 dataclass 定义取得，这里不复述任何一份。
+        """
+        from ..wire_decode import decode_dataclass_strict
+
+        return decode_dataclass_strict(cls, payload, where=where)
+
     def canonical_payload(self) -> dict[str, object]:
         """全部11个字段的规范化载荷。
 
