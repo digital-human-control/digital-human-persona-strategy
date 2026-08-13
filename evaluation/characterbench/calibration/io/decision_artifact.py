@@ -45,6 +45,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..schema import AnnotationDecision
 from .serialize_batches import BATCH_BUNDLE_DIGEST_VERSION_V1
 
 #: 本模块**就是**这个版本的权威：它回答「当前 PR4 能理解哪一版 wire schema」。
@@ -74,6 +75,29 @@ DECISION_ARTIFACT_TOP_LEVEL_KEYS_V1 = frozenset({
 #: 忽略的后果不是少校验一点，而是核心边界消失：一份携带被篡改机器事实的文件会
 #: "看起来被接受了"，且 `evidence_span` 对着被篡改的副本做子串校验必然通过。
 DECISION_ENTRY_KEYS_V1 = frozenset({"mapping_candidate_id", "annotation"})
+
+#: 允许进入 completed decision artifact 的三种终态。
+#:
+#: **两个不同的事实，不是重复 authority：**
+#:
+#:     「有哪些 AnnotationDecision」        PR2 的枚举（`schema.AnnotationDecision`）
+#:     「哪些能进 completed artifact」      PR4 的域判据（本常量）
+#:
+#: 因此由 PR2 的枚举成员构成，不复制一套裸字符串——裸字符串那份会在 PR2 改枚举值时
+#: 静默失配，而失配表现为"所有输入都被拒"，很容易被误读成输入文件有问题。
+#:
+#: **显式枚举，不写成 `set(AnnotationDecision) - {PENDING}`。** 两种写法在当前四态下
+#: 同解，差别只在 PR2 新增第五个成员时显现：显式枚举 fail closed（新成员不在允许集合
+#: 里），减法推导会静默放行一个从未被判断过是否属于"已完成审核"的状态。
+COMPLETED_DECISION_TERMINAL_STATES_V1 = frozenset({
+    AnnotationDecision.HUMAN_CONFIRMED,
+    AnnotationDecision.REJECTED,
+    AnnotationDecision.UNSUPPORTED,
+})
+
+_TERMINAL_STATE_NAMES = ", ".join(
+    sorted(state.value for state in COMPLETED_DECISION_TERMINAL_STATES_V1)
+)
 
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -182,6 +206,67 @@ def assert_decision_entry_wire_v1(entry: Any, where: str) -> None:
         raise ValueError(
             f"{where}.annotation 必须是 JSON object，"
             f"实得 {type(entry['annotation']).__name__}"
+        )
+
+
+def assert_completed_decision_terminal_state_v1(annotation: Any, where: str) -> None:
+    """`completed_decisions.json` 的 decision 只允许三种**已完成审核**的终态（合同 §3.4）。
+
+    ## 这道门禁是承重的，不是补强
+
+    `validation.py:113-119` 对 `decision is PENDING` 且七个人工字段全为 null 的记录
+    **提前 `return []`**——PR2 的下游判据一行都不执行。也就是说格式良好的 `pending`
+    会完整通过 PR2 校验且不产生任何问题。
+
+    而"七个字段全 null"正是 `HumanAnnotation.pending()` 的输出，也正是有人从 PR3 批次
+    模板导出、只填了一部分条目时留下的形态。因此**没有这道独立门禁，最可能出现的真实
+    错误文件会被静默接受**：那些 candidate 计入 `covered`，而实际上没有任何人看过它们
+    ——design §6.5:784 点名为最危险的一种。
+
+    所以本函数**不得**实现成"喂给 `validate_calibration_record` 看它红不红"：那个实现
+    在这个输入上是绿的。
+
+    ## 只收 annotation，不收 entry
+
+    `mapping_candidate_id` 在结构上进不了本函数，因此候选 ID 无法从这里的诊断泄漏。
+    这比"写一条测试断言它没出现"更强。
+
+    ## 只读 `decision` 一个字段
+
+    annotation 的其余七个字段属 PR2 validator 与后续嫁接档。本层读 `decision` 不算
+    "校验 annotation 内部结构"——那是这道门禁唯一关心的字段。
+    """
+    if type(annotation) is not dict:
+        raise ValueError(
+            f"{where}.annotation 必须是 JSON object，实得 {type(annotation).__name__}"
+        )
+    if "decision" not in annotation:
+        raise ValueError(f"{where}.annotation.decision 缺失")
+
+    raw = annotation["decision"]
+    if type(raw) is not str:
+        raise ValueError(
+            f"{where}.annotation.decision 必须是 str，实得 {type(raw).__name__}"
+        )
+
+    # 不认识的取值一律拒绝：不猜、不折叠大小写。PR2 将来新增枚举成员时走的也是这条
+    # 路径——新成员不在 COMPLETED_DECISION_TERMINAL_STATES_V1 里，fail closed。
+    try:
+        decision = AnnotationDecision(raw)
+    except ValueError:
+        raise ValueError(
+            f"{where}.annotation.decision 不是已知的 decision 取值；"
+            f"completed decision 只接受终态：{_TERMINAL_STATE_NAMES}"
+        ) from None
+
+    if decision not in COMPLETED_DECISION_TERMINAL_STATES_V1:
+        raise ValueError(
+            f"{where}.annotation.decision 必须为已完成审核的终态："
+            f"{_TERMINAL_STATE_NAMES}；"
+            f"{AnnotationDecision.PENDING.value} 只允许出现在 CalibrationRecord / "
+            "HumanAnnotation 初始状态域，不得显式写入 completed_decisions.json。"
+            "未覆盖的 candidate 由摄入层按「批次集合 − 覆盖集合」之差派生为 "
+            f"{AnnotationDecision.PENDING.value}"
         )
 
 
