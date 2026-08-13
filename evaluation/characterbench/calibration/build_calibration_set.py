@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Optional
 
 from evaluation.characterbench.mapping.layer1_mapper import MappingCandidate
@@ -33,6 +34,28 @@ SELECTION_GROUP_ORDER = (
     "batch2_mr4",
     "auto_control",
 )
+
+#: 每个 selection group 属于哪个私有批次文件——**生产 authority**。
+#:
+#: 提升成常量的理由与 `BATCH_WRAPPER_KEYS` 同源：在此之前 batch 归属只是下面七个组
+#: 构造点上的位置参数字面量，而 batch1 / batch2 的划分只存在于设计文档 §6.5 的伪码里。
+#: 摄入层要做 group/file consistency，若自己再列一份集合，builder 一份、ingestion 一份，
+#: 中间没有任何东西把两者绑住。
+#:
+#: **不能按组名前缀推导。** `auto_control` 属于 batch2，名字里却没有 `batch2_` 前缀；
+#: 任何"按前缀切"的规则都会漏掉它。因此是显式映射而不是一条规则。
+#:
+#: 构造点的字面量刻意不动（与 4B3-P0 同一取舍：不为单一来源去重构已冻结路径），
+#: 改为在 `assert_calibration_core_invariants()` 里做生产自检。
+SELECTION_GROUP_BATCH = MappingProxyType({
+    "batch1_context_dependent": "batch1",
+    "batch2_persona_resolution_pending": "batch2",
+    "batch2_mr1": "batch2",
+    "batch2_mr2": "batch2",
+    "batch2_mr3": "batch2",
+    "batch2_mr4": "batch2",
+    "auto_control": "batch2",
+})
 
 # 抽样理由按组名集中定义，而不是在建记录处就地写字符串：它会被逐条写进每条
 # 校准记录，标注人只看单条记录时要能自己判断"这条为什么在这批里"。集中定义
@@ -241,11 +264,29 @@ def build_calibration_core(records: list[dict[str, Any]]) -> CalibrationCoreBuil
     return build
 
 
+def _assert_group_batch_attribution(groups: tuple["SelectionGroup", ...]) -> None:
+    """每个组的 `batch` 字段必须与 `SELECTION_GROUP_BATCH` 逐条一致。
+
+    构造点的位置参数字面量与这份常量是同一事实的两个表示；本自检把它们绑在一起，
+    否则常量只是一份**看起来**权威、实际没人验证的声明。摄入层的 group/file
+    consistency 直接消费该常量，因此它必须先在生产侧被证明为真。
+    """
+    actual = {group.name: group.batch for group in groups}
+    if actual != dict(SELECTION_GROUP_BATCH):
+        # 只报组名，不报候选内容——组名是 schema。
+        mismatched = sorted(
+            name for name in set(actual) | set(SELECTION_GROUP_BATCH)
+            if actual.get(name) != SELECTION_GROUP_BATCH.get(name)
+        )
+        raise AssertionError(f"selection group 的 batch 归属不符合冻结合同：{mismatched}")
+
+
 def assert_calibration_core_invariants(build: CalibrationCoreBuild) -> None:
     # 这些检查按顺序执行，且刻意各自独立而不是合成一个大表达式：诊断消息要能
     # 直接指出是哪一条合同被违反，而不是只说"分组不对"。
     if tuple(g.name for g in build.selection_groups) != SELECTION_GROUP_ORDER:
         raise AssertionError("selection group 顺序或集合不符合冻结合同")
+    _assert_group_batch_attribution(build.selection_groups)
     # 基准取自 context 里的全部候选，不是取自被选中的候选：只看选中的部分
     # 永远证明不了"没漏"。
     candidates = build.context.all_candidates
