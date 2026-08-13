@@ -91,6 +91,9 @@ SENSITIVE_KWARG_VALUES = {
         "not-a-real-candidate-shape",
     }),
     "persona_id": frozenset({
+        # PR4 RED-4C：candidate binding 未接线的正向控制需要一个**故意不匹配**
+        # candidate ID 内嵌段的 persona。手写常量，与任何真实产物无关。
+        "persona_auth_00aa02",
         "persona_1",
         "persona_2",
         "persona_3",
@@ -99,6 +102,10 @@ SENSITIVE_KWARG_VALUES = {
         "persona_unique",
     }),
     "character_name": frozenset({
+        # PR4 RED-4C：duplicate 解析用例需要两条 ID 相同、内容不同的记录，
+        # 用最短的两个合成名区分。手写常量。
+        "甲",
+        "乙",
         "同名角色",
         "测试角色",
     }),
@@ -136,6 +143,12 @@ SENSITIVE_KWARG_VALUES = {
 }
 
 CANDIDATE_ID_LITERALS = frozenset({
+    # PR4 RED-4C：candidate authority index 的合成候选。persona 段用 `auth` 与其他档
+    # 区分；09 那条刻意不进任何批次，用于 unknown-candidate fail-closed 用例。
+    "cand:persona_auth_00aa01:0000000000000001",
+    "cand:persona_auth_00aa02:0000000000000002",
+    "cand:persona_auth_00aa03:0000000000000003",
+    "cand:persona_auth_00aa09:0000000000000009",
     # PR4 RED-4B-2：CalibrationRecord wire 逆变换的合成记录。手写常量，
     # 与任何 CharacterBench 产物无关；persona 段用 `wire` 以便与其他档区分。
     "cand:persona_wire_0000aa:0123456789abcdef",
