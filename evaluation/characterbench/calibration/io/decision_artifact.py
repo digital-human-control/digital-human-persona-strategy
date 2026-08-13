@@ -65,6 +65,16 @@ DECISION_ARTIFACT_TOP_LEVEL_KEYS_V1 = frozenset({
     "decisions",
 })
 
+#: `decisions[]` 元素恰好两个键。
+#:
+#: entry 的 authority 只有「哪个候选」+「人怎么判的」。机器事实（`rule_output` /
+#: `source_occurrences` / `persona_id` / …）一律**拒绝而非忽略**——由这一条 exact-key
+#: 判据统一拒掉，没有专属分支：专属分支不改变接受/拒绝行为，只改变措辞。
+#:
+#: 忽略的后果不是少校验一点，而是核心边界消失：一份携带被篡改机器事实的文件会
+#: "看起来被接受了"，且 `evidence_span` 对着被篡改的副本做子串校验必然通过。
+DECISION_ENTRY_KEYS_V1 = frozenset({"mapping_candidate_id", "annotation"})
+
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -136,3 +146,51 @@ def assert_decision_artifact_top_level_schema_v1(payload: Any) -> None:
         raise ValueError(
             f"decisions 必须是 list，实得 {type(payload['decisions']).__name__}"
         )
+
+
+def assert_decision_entry_wire_v1(entry: Any, where: str) -> None:
+    """`decisions[]` 单个元素的 exact wire（合同 §3.1）。
+
+    **只管 wire 形状。** `annotation` 内部结构、`annotation.decision` 的取值、
+    `mapping_candidate_id` 的格式、跨 entry 的重复——四者都不在本层：
+
+        annotation 内部 8 键        属嫁接档；这里复制一遍就是第二份 PR2 schema
+        annotation.decision 取值    属 terminal-state gate
+        mapping_candidate_id 格式   属 binding 档
+        duplicate candidate ID      属集合/覆盖档（design §6.5:775）
+
+    尤其：**格式良好的 `pending` 在本层必须通过**。它的 wire 形状完全合法，被拒是
+    terminal-state gate 的职责。本层顺手拒了，那一档就只能靠这里"顺便失败"，
+    两档证据不再独立。
+    """
+    if type(entry) is not dict:
+        raise ValueError(f"{where} 必须是 JSON object，实得 {type(entry).__name__}")
+
+    actual = set(entry)
+    missing = sorted(DECISION_ENTRY_KEYS_V1 - actual)
+    extra = sorted(actual - DECISION_ENTRY_KEYS_V1)
+    if missing or extra:
+        raise ValueError(
+            f"{where} 的键不符合冻结 wire：缺={missing} 多={extra}。"
+            "decision entry 只含 mapping_candidate_id + annotation；机器事实的权威是"
+            "私有批次，携带副本一律拒绝，不忽略"
+        )
+
+    _require_str(entry["mapping_candidate_id"], f"{where}.mapping_candidate_id")
+
+    if type(entry["annotation"]) is not dict:
+        raise ValueError(
+            f"{where}.annotation 必须是 JSON object，"
+            f"实得 {type(entry['annotation']).__name__}"
+        )
+
+
+def assert_decision_entries_wire_v1(decisions: Any) -> None:
+    """遍历 `decisions[]`，逐条套用 entry wire。
+
+    下标进诊断：一份几十条的文件报错后必须能定位到条目。
+    """
+    if type(decisions) is not list:
+        raise ValueError(f"decisions 必须是 list，实得 {type(decisions).__name__}")
+    for index, entry in enumerate(decisions):
+        assert_decision_entry_wire_v1(entry, f"decisions[{index}]")

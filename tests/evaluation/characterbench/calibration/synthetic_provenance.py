@@ -84,6 +84,12 @@ SENSITIVE_KWARG_VALUES = {
         "cand:x:1",
         "cand:x:2",
     }),
+    # PR4 RED-2 起首次出现：`decisions[]` entry wire 的用例需要一个**刻意不像**
+    # 真实 candidate id 的字符串，用来证明 wire 层不解析 id 结构（格式校验属
+    # binding 档）。构造来源为手写常量，与任何 CharacterBench 产物无关。
+    "mapping_candidate_id": frozenset({
+        "not-a-real-candidate-shape",
+    }),
     "persona_id": frozenset({
         "persona_1",
         "persona_2",
