@@ -144,6 +144,17 @@ class OwnerAnnotation:
     def to_dict(self) -> dict[str, str]:
         return {"role": self.role, "entity_name": self.entity_name}
 
+    @classmethod
+    def from_dict(cls, payload: object, *, where: str = "owner") -> "OwnerAnnotation":
+        """`to_dict()` 的结构逆变换（`#24` PR4 合同 §4.5）。
+
+        只做结构恢复：exact keys、类型、enum、嵌套。**不跑 `validate_calibration_record`**
+        ——结构可恢复 ≠ 业务合法，两者混在一起就无法区分"解析失败"与"解析成功但业务非法"。
+        """
+        from ..wire_decode import decode_dataclass_strict
+
+        return decode_dataclass_strict(cls, payload, where=where)
+
 
 @dataclass(frozen=True)
 class EvidenceAnnotation:
@@ -159,6 +170,17 @@ class EvidenceAnnotation:
 
     def to_dict(self) -> dict[str, str]:
         return {"occurrence_id": self.occurrence_id, "evidence_span": self.evidence_span}
+
+    @classmethod
+    def from_dict(cls, payload: object, *, where: str = "evidence") -> "EvidenceAnnotation":
+        """`to_dict()` 的结构逆变换（`#24` PR4 合同 §4.5）。
+
+        只做结构恢复：exact keys、类型、enum、嵌套。**不跑 `validate_calibration_record`**
+        ——结构可恢复 ≠ 业务合法，两者混在一起就无法区分"解析失败"与"解析成功但业务非法"。
+        """
+        from ..wire_decode import decode_dataclass_strict
+
+        return decode_dataclass_strict(cls, payload, where=where)
 
 
 @dataclass(frozen=True)
@@ -189,6 +211,17 @@ class CorrectedConstraint:
             "topic": self.topic,
             "preferred_position": self.preferred_position,
         }
+
+    @classmethod
+    def from_dict(cls, payload: object, *, where: str = "corrected_constraint") -> "CorrectedConstraint":
+        """`to_dict()` 的结构逆变换（`#24` PR4 合同 §4.5）。
+
+        只做结构恢复：exact keys、类型、enum、嵌套。**不跑 `validate_calibration_record`**
+        ——结构可恢复 ≠ 业务合法，两者混在一起就无法区分"解析失败"与"解析成功但业务非法"。
+        """
+        from ..wire_decode import decode_dataclass_strict
+
+        return decode_dataclass_strict(cls, payload, where=where)
 
 
 @dataclass(frozen=True)
@@ -259,6 +292,17 @@ class RuleOutput:
             "occurrence_count": self.occurrence_count,
         }
 
+    @classmethod
+    def from_dict(cls, payload: object, *, where: str = "rule_output") -> "RuleOutput":
+        """`to_dict()` 的结构逆变换（`#24` PR4 合同 §4.5）。
+
+        只做结构恢复：exact keys、类型、enum、嵌套。**不跑 `validate_calibration_record`**
+        ——结构可恢复 ≠ 业务合法，两者混在一起就无法区分"解析失败"与"解析成功但业务非法"。
+        """
+        from ..wire_decode import decode_dataclass_strict
+
+        return decode_dataclass_strict(cls, payload, where=where)
+
 
 @dataclass(frozen=True)
 class HumanAnnotation:
@@ -289,6 +333,17 @@ class HumanAnnotation:
             "review_timestamp": self.review_timestamp,
             "note": self.note,
         }
+
+    @classmethod
+    def from_dict(cls, payload: object, *, where: str = "annotation") -> "HumanAnnotation":
+        """`to_dict()` 的结构逆变换（`#24` PR4 合同 §4.5）。
+
+        只做结构恢复：exact keys、类型、enum、嵌套。**不跑 `validate_calibration_record`**
+        ——结构可恢复 ≠ 业务合法，两者混在一起就无法区分"解析失败"与"解析成功但业务非法"。
+        """
+        from ..wire_decode import decode_dataclass_strict
+
+        return decode_dataclass_strict(cls, payload, where=where)
 
 
 def source_occurrence_to_dict(occurrence: SourceOccurrence) -> dict[str, object]:
@@ -403,6 +458,30 @@ class CalibrationRecord:
                 "CalibrationRecord.source_occurrences 存在重复 occurrence_id，"
                 "evidence 将无法唯一定位来源"
             )
+
+    @classmethod
+    def from_dict(
+        cls, payload: object, *, where: str = "calibration_record",
+    ) -> "CalibrationRecord":
+        """`to_dict()` 的结构逆变换（`#24` PR4 合同 §4.5）。
+
+        **不跑 `validate_calibration_record`。** 结构可恢复 ≠ 业务合法；混在一起就无法
+        区分"解析失败"与"解析成功但业务非法"，而 PR4 整条链路正是靠这两个阶段可区分
+        才能定位问题。`human_confirmed` 且人工字段全为 null 的 wire 在这里必须成功恢复，
+        由第三层拒绝。
+
+        `source_occurrences` 走**注册的专用逆函数**而不是通用递归：它的 calibration wire
+        是 12 键（含 `occurrence_id`），dataclass 字段是 11 个，通用递归会按 11 个去要求
+        它，正好错，且整个跳过 `occurrence_id` 的重算比对。
+        """
+        from ..wire_decode import decode_dataclass_strict
+
+        return decode_dataclass_strict(
+            cls, payload, where=where,
+            # 在调用点从模块全局取名，而不是在导入时绑定：spy 包裹得到它，
+            # "确实走了专用逆函数"这件事才可证。
+            decoders={SourceOccurrence: source_occurrence_from_dict},
+        )
 
     @classmethod
     def pending_from_candidate(

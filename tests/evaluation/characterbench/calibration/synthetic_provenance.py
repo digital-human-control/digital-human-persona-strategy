@@ -136,6 +136,9 @@ SENSITIVE_KWARG_VALUES = {
 }
 
 CANDIDATE_ID_LITERALS = frozenset({
+    # PR4 RED-4B-2：CalibrationRecord wire 逆变换的合成记录。手写常量，
+    # 与任何 CharacterBench 产物无关；persona 段用 `wire` 以便与其他档区分。
+    "cand:persona_wire_0000aa:0123456789abcdef",
     "cand:persona_LEAK_CHARACTER_deadbe:0123456789abcdef",
     "cand:persona__aabbcc:0123456789abcdef",
     "cand:persona_a_aabbcc:0123456789abcdef",

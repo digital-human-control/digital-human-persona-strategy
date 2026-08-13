@@ -94,7 +94,9 @@ def _optional_arg(annotation: Any) -> Any | None:
     return args[0]
 
 
-def _decode_value(annotation: Any, value: Any, *, where: str) -> Any:
+def _decode_value(
+    annotation: Any, value: Any, *, where: str, decoders: Mapping[type, Any],
+) -> Any:
     if annotation in _EXACT_PRIMITIVES:
         # `type(...) is` 而不是 isinstance：isinstance(True, int) 为真，bool 会混进
         # 整数域；float 同理不接受 int（PR3 canonical writer 写 1.0，读回必是 float，
@@ -111,7 +113,7 @@ def _decode_value(annotation: Any, value: Any, *, where: str) -> Any:
         # decode_dataclass_strict 的 exact-keys 判据里，不在这里。
         if value is None:
             return None
-        return _decode_value(inner, value, where=where)
+        return _decode_value(inner, value, where=where, decoders=decoders)
 
     origin = typing.get_origin(annotation)
     if origin is tuple:
@@ -123,7 +125,7 @@ def _decode_value(annotation: Any, value: Any, *, where: str) -> Any:
             # 那是调用方绕过了 wire，不该在这里被"体谅"。
             raise WireDecodeError(f"{where} 必须是 JSON list，实得 {_describe(value)}")
         return tuple(
-            _decode_value(args[0], item, where=f"{where}[{index}]")
+            _decode_value(args[0], item, where=f"{where}[{index}]", decoders=decoders)
             for index, item in enumerate(value)
         )
 
@@ -136,24 +138,53 @@ def _decode_value(annotation: Any, value: Any, *, where: str) -> Any:
             ) from None
 
     if dataclasses.is_dataclass(annotation):
-        # 通用递归会按字段数去要求嵌套类型，而 SourceOccurrence 的 wire 是 12 键、
-        # 字段是 11 个——正好错。所以类型特有的 wire 由类型自己回答。
-        decoder = getattr(annotation, "from_dict", None)
+        # 通用递归会按 dataclass 字段数去要求嵌套类型，而 SourceOccurrence 的
+        # calibration wire 是 12 键、字段是 11 个——正好错，且会整个跳过
+        # occurrence_id verifier。所以类型特有的 wire 由专用逆函数回答。
+        #
+        # 查找顺序：显式注册的专用 decoder > 类型自带的 from_dict > fail closed。
+        # 注册表这一档是给「逆函数不在类型上」的情形准备的——`source_occurrence_from_dict`
+        # 是 calibration 的模块函数，不是 mapping 类型上的方法（design §4.2）。
+        decoder = decoders.get(annotation) or getattr(annotation, "from_dict", None)
         if decoder is None:
             raise WireDecodeError(
-                f"{where} 的类型 {annotation.__name__} 没有 from_dict wire 逆变换；"
-                "嵌套冻结 dataclass 必须自带，不得由通用解码器猜测其 wire 形状"
+                f"{where} 的类型 {annotation.__name__} 没有 wire 逆变换；"
+                "嵌套冻结 dataclass 必须自带 from_dict 或注册专用 decoder，"
+                "不得由通用解码器猜测其 wire 形状"
             )
         return decoder(value, where=where)
 
     raise WireDecodeError(f"{where} 的类型形状不在本解码器冻结支持的集合内")
 
 
-def decode_dataclass_strict(cls: type[T], payload: Any, *, where: str) -> T:
+def decode_dataclass_strict(
+    cls: type[T], payload: Any, *, where: str,
+    decoders: Mapping[type, Any] | None = None,
+) -> T:
     """按 `cls` 的 dataclass 字段与类型注解严格恢复实例。
 
     字段名取自 `dataclasses.fields(cls)`，类型取自 `get_type_hints(cls)`——两者都是
     正向 `to_dict()` 已有的 authority，本函数不复述任何一份。
+
+    `decoders` 登记「逆函数不在类型上」的领域类型。
+
+    ## 构造不变量失败的包装
+
+    `cls(**fields)` 会触发 `__post_init__`。那是**第二层**——对象构造不变量，不满足时
+    对象根本不能存在，既不是本层的键/类型判据，也不是 `validate_calibration_record`
+    的业务状态矩阵。
+
+    包装成 `WireDecodeError` 是为了保住 `where` 面包屑；**用 `from None` 彻底切断
+    原始异常链**，且不转述 core 的原文：今天 `RuleOutput.__post_init__` 只回显一个
+    受限枚举值，但 wire decoder 已经是诊断边界，一旦未来某个 `__post_init__` 的消息
+    带上 candidate id 或文本片段，`from exc` 仍会经 traceback / 日志把原文带出去。
+
+    **只捕获 `ValueError`**，不写 `except Exception`：`AttributeError` / `TypeError`
+    这类实现 bug 必须原样冒出来，否则真正的代码缺陷会被伪装成"输入不合法"而被长期忽略。
+    将来 core 若引入专用 invariant 异常，再显式加进允许捕获的类型。
+
+    诊断只到「构造不变量校验失败」为止，**不把 core 的具体措辞冻结成公共合同**——
+    底层日后把某条 invariant 从 `ValueError` 改成自定义异常，不该迫使 wire 诊断合同跟着变。
     """
     if not dataclasses.is_dataclass(cls):
         raise WireDecodeError(f"{where} 的目标类型不是 dataclass")
@@ -170,9 +201,19 @@ def decode_dataclass_strict(cls: type[T], payload: Any, *, where: str) -> T:
         raise WireDecodeError(f"{where} 的键不符合 {cls.__name__} 的冻结字段：缺={missing} 多={extra}")
 
     hints = typing.get_type_hints(cls)
-    return cls(**{
+    decoded = {
         field.name: _decode_value(
             hints[field.name], payload[field.name], where=f"{where}.{field.name}",
+            decoders=decoders or {},
         )
         for field in fields
-    })
+    }
+
+    try:
+        return cls(**decoded)
+    except WireDecodeError:
+        raise                                    # 已经带面包屑，不再包一层
+    except ValueError:
+        raise WireDecodeError(
+            f"{where} 无法构造 {cls.__name__}：构造不变量校验失败"
+        ) from None
