@@ -274,6 +274,29 @@ SHA」；`privacy_gate.py:188`「不 `json.loads`、不重序列化」）。
 **第二层的产物永不回流到第一层。** 不得出现
 `sha256(json.dumps(json.loads(raw)))`——那会绕掉 PR3 刚冻结的字节合同。
 
+#### 第一层并非"完全不碰 JSON"
+
+实测 `serialize_batches._file_identity`：SHA 取 `hashlib.sha256(raw)`（纯字节），
+但同一函数**确实**做一次 `json.loads(raw.decode("utf-8"))`，用于取
+`calibration_batch_version` 并交叉核对 `record_count` 声明值与 `len(records)`。
+这是 PR3 已冻结的行为，PR4 复用它而不改它。
+
+因此第一层的准确表述是：
+
+```text
+身份        sha256(raw)                            纯字节，永不重序列化
+第一层附带   最小结构读取（version + record_count） PR3 冻结的交叉核对
+第二层      完整语义反序列化 → 领域对象            PR4 新增
+```
+
+推论：**语法损坏的 JSON 在第一层就会失败**，不会留到第二层。所以"字节身份 vs 语义
+身份"的可证伪形式**不是**「坏 JSON 也能过第一层」，而是这两条：
+
+- `records[]` 里塞结构非法的对象、但 `record_count` 与 version 正确 → **第一层通过**
+  （证明第一层不做语义校验）；
+- 只改空白字符、JSON 语义完全等价 → **bundle SHA 必须改变**
+  （证明身份是字节身份，直接证伪 `sha256(json.dumps(json.loads(raw)))`）。
+
 ### 4.2 「不重算 batch SHA」需要精确化
 
 用户裁定中的这一表述要区分两种重算，二者性质相反：
@@ -293,7 +316,69 @@ PR4 属于前者。摘要算法仍只有一个实现——`build_bundle_identity
 该错误会导致摘要不匹配（fail closed，行为正确），但需要一条测试证明读取器的
 映射方向，而不是依赖"恰好会失败"。
 
-### 4.4 批次一律只读
+### 4.4 `occurrence_id`：磁盘声明值 vs 派生重算值
+
+序列化产物是 `{"occurrence_id": …, **11 个 canonical 字段}`（`SOURCE_OCCURRENCE_TO_DICT_KEYS`
+12 键），而 `occurrence_id()` 是**派生属性**——重建时只能传 11 个 canonical 字段。
+
+```text
+磁盘声明的 occurrence_id
+        ↓  exact compare  ↑
+                          从 canonical 11 字段重建 SourceOccurrence
+                                  ↓
+                          调用冻结的 occurrence_id()
+```
+
+**不一致即 fail closed。** 直接丢弃磁盘上那个值，被篡改的 `occurrence_id` 就静默无效；
+更糟的是 decision 文件里的 `evidence.occurrence_id` 若引用的正是被篡改值，会以一个
+与真实原因无关的理由被拒（"不属于当前候选"）。
+
+职责边界：
+
+    SourceOccurrence.from_canonical_payload()   什么输入能够构成我（只收 11 字段）
+    batch reader                                磁盘声明的派生 ID 是否与重建对象一致
+
+**`occurrence_id` 不进 `from_canonical_payload()` 的入参。** 它不是构造输入；让 mapping
+层知道"某个 calibration batch 的 wire 额外带 occurrence_id"，等于把 calibration 的
+序列化关切泄漏进 mapping core。
+
+### 4.5 `from_dict()` 是结构反序列化，不是业务有效性证明
+
+```text
+CalibrationRecord.from_dict()      exact keys / 类型 / enum 解析 / nested 恢复
+                                   结构上不可能构造的状态（未知 enum 值）fail closed
+validate_calibration_record()      pending/terminal 字段矩阵、evidence、owner、
+                                   corrected_constraint 等既有业务不变量
+```
+
+**不要在 `from_dict()` 里把 `validate_calibration_record()` 跑一遍。** 那会把「解析
+失败」与「解析成功但业务非法」两个阶段重新混在一起，而 PR4 的整条链路正是靠这两个
+阶段可区分才能定位问题。
+
+### 4.6 LIMITATION-PR4-BATCH-RELEASE-AUTHENTICITY
+
+```text
+private_batch_bundle_sha256 的重算与比对**证明**：
+    completed_decisions.json 所声明的目标批次
+    与本次实际摄入的私有 batch bytes 一致。
+
+它**不证明**：
+    这些 batch bytes 就是该 calibration release 的权威发布批次。
+
+若 batch bytes 与 decision artifact 被同时替换、并重新生成互相匹配的摘要，
+PR4 的局部绑定检查仍然自洽。
+
+外部真实性 / freshness 由 #32（calibration_manifest 外部哈希与一致性门禁）负责。
+PR4 不复制该 authority。
+```
+
+验收措辞因此受限：只能写
+**`PR4 proves decision ↔ supplied private batch content binding`**，
+不得写成 `PR4 proves authentic calibration batch`。两者差别很大。
+
+沿用 provenance registry 与 §6.2 的先例——**写清楚不假装能做到的事**。
+
+### 4.7 批次一律只读
 
 `#23` sidecar 不写回批次正文（design §6.6:827），**PR4 同样不写回**。任何写回都会
 改变 `batch1.json` / `batch2.json` 字节，使 `private_batch_bundle_sha256` 失效，
