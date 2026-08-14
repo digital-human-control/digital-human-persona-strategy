@@ -246,15 +246,59 @@ def _assert_occurrences_sorted(record, group_name: str, index: int) -> None:
             )
 
 
+#: 私有批次 wrapper 与 record envelope 的**生产** schema authority（`#24` PR4 §4）。
+#:
+#: 提升成生产常量的理由：在此之前这两组键只是下面两个函数里的裸 dict 字面量，而键序表
+#: 只存在于测试文件 `frozen_key_orders.py`。PR4 的 reader 若再列一遍字面量，writer 一份、
+#: reader 一份，中间没有任何东西把两者绑住——那正是第二 schema authority。
+#:
+#: **是有序 `tuple` 而不是 `frozenset`。** `calibration_artifact_json_bytes_v1` 用
+#: `sort_keys=False`，字面量顺序直接决定最终文件字节，顺序本身就是合同的一部分。
+#:
+#: writer 的 dict 字面量刻意**不**改写成 `dict(zip(KEYS, values))`：单一来源看起来更纯，
+#: 但会降低可读性、引入位置错位风险，并为 PR3 已冻结的生产路径带来不必要改写。改为在
+#: 进入 canonical serialization 前做生产自检。
+BATCH_WRAPPER_KEYS = (
+    "calibration_batch_version",
+    "batch_id",
+    "record_count",
+    "records",
+)
+
+RECORD_ENVELOPE_KEYS = (
+    "selection_group",
+    "calibration_record",
+)
+
+
+def _assert_exact_key_order(
+    payload: dict[str, Any], expected: tuple[str, ...], where: str,
+) -> None:
+    """键集合**与顺序**都必须精确相等。
+
+    写成 `tuple(payload) == expected` 而不是 `set(payload) == set(expected)`：集合比较
+    对调换键序完全无感，而调换键序会改变最终文件字节与两个批次 SHA。
+    """
+    if tuple(payload) != expected:
+        extra = sorted(set(payload) - set(expected))
+        missing = sorted(set(expected) - set(payload))
+        # 只报键名与计数，不回显任何值——记录正文含角色名与候选 ID。
+        raise ValueError(
+            f"{where} 的键序或键集合不符合冻结生产合同（缺 {missing}，多 {extra}）"
+        )
+
+
 def _wrapper(batch_id: str, envelopes: list[dict[str, Any]]) -> dict[str, Any]:
     # 键的写入顺序就是 BATCH_WRAPPER_KEYS。`calibration_artifact_json_bytes_v1` 用
     # sort_keys=False，所以这里的字面量顺序直接决定最终文件字节。
-    return {
+    wrapper = {
         "calibration_batch_version": CALIBRATION_BATCH_VERSION_V1,
         "batch_id": batch_id,
         "record_count": len(envelopes),
         "records": envelopes,
     }
+    _assert_exact_key_order(wrapper, BATCH_WRAPPER_KEYS, "private calibration batch wrapper")
+    return wrapper
 
 
 def build_private_batch_payloads_v1(build: CalibrationCoreBuild) -> PrivateBatchPayloads:
@@ -297,10 +341,14 @@ def build_private_batch_payloads_v1(build: CalibrationCoreBuild) -> PrivateBatch
             # **没有任何测试能区分它们**（to_dict() 无副作用），所以这不是一条合同，
             # 别把它写成合同。真正的合同是「抛，而不是排序」。
             _assert_occurrences_sorted(record, group_name, index)
-            built.append({
+            envelope = {
                 "selection_group": group_name,
                 "calibration_record": record.to_dict(),
-            })
+            }
+            _assert_exact_key_order(
+                envelope, RECORD_ENVELOPE_KEYS, f"record envelope[{index}]",
+            )
+            built.append(envelope)
         return built
 
     return PrivateBatchPayloads(

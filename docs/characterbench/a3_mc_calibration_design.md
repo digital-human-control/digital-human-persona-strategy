@@ -722,6 +722,7 @@ assert evidence.evidence_span in occurrence_by_id[
 
 | 字段 | 含义 |
 | --- | --- |
+| `decision_schema_version` | 本文件声称自己遵循的 wire schema 版本 |
 | `calibration_batch_version` | 所针对的批次版本 |
 | `private_batch_bundle_sha256` | 该批次**私有 bundle** 的聚合摘要，定义见下 |
 | `batch_bundle_digest_version` | 产生上述摘要的算法版本 |
@@ -729,7 +730,15 @@ assert evidence.evidence_span in occurrence_by_id[
 | `covered_candidate_count` | 本文件实际覆盖的唯一 candidate 数 |
 | `batch_total_candidate_count` | 该批次的总条数 |
 
-**没有这六个字段，一份 decision 文件无法证明自己是针对哪一批产生的。** 批次重生成后 candidate ID 可能整体变化，一份不带批次绑定的 decision 文件会静默地被套用到错误的批次上——每条 ID 都匹配不上，或者更糟，部分匹配上了。
+> **本表由六字段改为七字段（`2026-08-13`）。** 新增的是 `decision_schema_version`。
+> [`#37`](a3_mc_pr3_serialization_contract.md) §5.1 早已要求 `preview.N` 的
+> `source_decision_artifact` 暴露该字段，而本表原先没有它——PR4 便只能凭实现硬填
+> `"a3_mc_completed_decisions_v0.1"`，该字段将在任何输入下都报同一个值，无法证明
+> **本次实际摄入的文件是什么 schema**。这是 PR4 开工前发现的既有合同缺口修正，
+> 不是 PR4 实现自行选择 schema。完整 authority chain 见
+> [`a3_mc_pr4_decision_ingestion_contract.md`](a3_mc_pr4_decision_ingestion_contract.md) §1。
+
+**没有这七个字段，一份 decision 文件无法证明自己是针对哪一批产生的。** 批次重生成后 candidate ID 可能整体变化，一份不带批次绑定的 decision 文件会静默地被套用到错误的批次上——每条 ID 都匹配不上，或者更糟，部分匹配上了。
 
 #### 绑定对象是私有 bundle，不是公开 manifest
 
@@ -761,7 +770,7 @@ assert decisions.calibration_batch_version == batch.calibration_batch_version
 assert decisions.batch_bundle_digest_version == "batch_bundle_digest_v1"
 assert decisions.private_batch_bundle_sha256 == bundle_digest(batch.files)
 
-decision_ids = [record.mapping_candidate_id for record in decisions.records]
+decision_ids = [entry.mapping_candidate_id for entry in decisions.decisions]
 decision_id_set = set(decision_ids)
 
 # 私有批次的 records[] 是 envelope，不是裸 CalibrationRecord，必须穿过一层。
@@ -780,6 +789,15 @@ assert decisions.batch_total_candidate_count == len(batch_id_set)
 
 assert decisions.covers_full_batch == (decision_id_set == batch_id_set)
 ```
+
+> **数组键名订正（`2026-08-13`）：`decisions`，不是 `records`。** 本节原先写作
+> `decisions.records`，与 `#24` 正文 JSON 示例的 `"decisions": []` 冲突，全仓各一处。
+> 裁定保留 `decisions`：decision entry 只含 `mapping_candidate_id` + `annotation`，
+> **不复制整条 `CalibrationRecord`**。若沿用 `records[]` 并携带 `rule_output` /
+> `source_occurrences`，就会与私有批次形成两份机器事实且无法判定信谁；更危险的是
+> `evidence_span` 对着被篡改的副本做子串校验必然通过——副本可以自己证明自己合法。
+> 仓库内不存在任何 `completed_decisions.json`，无向后兼容成本，**不兼容两种键名**。
+> 详见 [`a3_mc_pr4_decision_ingestion_contract.md`](a3_mc_pr4_decision_ingestion_contract.md) §0.1 / §3。
 
 **覆盖必须按 ID 集合判定，不能只比数量。** 只比数量时，下面三种错误文件都会通过：把同一条 candidate 重复 149 次；混入其他批次的 candidate；漏掉一条正确 candidate 再用一条错误 candidate 补足数量。第三种最危险——它数量正确、`covers_full_batch` 为真、`pending` 归零，一路走到「最终完成」，而实际上有一条候选从未被人看过。
 
@@ -805,6 +823,42 @@ assert all(
 这组断言需要**私有批次在手**（candidate ID 集合不在公开 manifest 里，见 7.0），因此它属于 PR4 的摄入路径和持有私有批次的回归测试，不是公开可复算的检查。
 
 **阶段性摄入是合法状态，不是错误。** `decisions.covers_full_batch = false` 时摄入照常成功，`source_annotation_complete` 保持 `false`；只有 `decisions.covers_full_batch = true` 且 `source_decision_counts.pending` 归零，才允许 `source_annotation_complete = true`。此处的 `covers_full_batch` **始终指 `completed_decisions.json` 的字段**，不是 annotation 顶层字段——annotation 产物只在 `source_decision_artifact` 里镜像它（见 7.2）。原设计只描述了「149 条全部审核完成后统一校验」这一条路径，实际标注会分多次进行，那条路径下中途没有任何可校验的中间状态。
+
+#### decision 状态的两个适用域（`2026-08-13` 补正）
+
+`#24` 的验收清单写「决策状态允许 `human_confirmed` / `rejected` / `unsupported` /
+`pending`」，而同一 Issue 又把 `completed_decisions.json` 的 `completed` 定义为
+「文件内每条记录都已完成审核」。两句话适用于**不同的域**，原文未区分：
+
+```text
+CalibrationRecord / HumanAnnotation 域（内存与私有批次）
+    human_confirmed / rejected / unsupported / pending        ← 四态
+
+           │ 人工完成审核后写入
+           ▼
+
+completed_decisions.json 的 decisions[] 域（摄入输入）
+    human_confirmed / rejected / unsupported                  ← 仅三种终态
+```
+
+`pending` **不得显式写入** `completed_decisions.json`。未覆盖 candidate 由 PR4 按
+「批次 candidate 集合 − `decisions[]` 覆盖集合」之差派生为 `pending`——这已经是
+阶段性摄入的表达方式，不需要第二种。
+
+**这不改变 PR2 的模型：`AnnotationDecision` 四个成员一个不删。** 批次初始记录必须
+能表达 `pending`（`HumanAnnotation.pending()` 与冻结的 8 键 wire shape 都需要它）。
+
+该分层同时消掉一个畸形状态：若允许 `pending` 进入文件，就可能出现
+`covers_full_batch = true`（集合确实覆盖整批）而 `source_annotation_complete = false`
+（存在未审条目）——「集合说全覆盖、decision 自己又说尚未审核」。分层之后
+`covers_full_batch` 与 `source_annotation_complete` 恒等，见
+[`a3_mc_pr4_decision_ingestion_contract.md`](a3_mc_pr4_decision_ingestion_contract.md) §5.5。
+
+> **门禁必须独立。** 实测 `validation.py:113-119` 对 `decision is PENDING` 且七个
+> 人工字段全为 `null` 的记录**提前 return `[]`**，即格式良好的 `pending` 会完整
+> 通过 PR2 校验。因此摄入侧不能依赖"喂给现有 validator 会失败"，必须有自己的
+> terminal-decision 断言与诊断，否则最可能出现的真实错误文件（从批次模板导出、
+> 只填了一部分）会被静默接受。
 
 ### 6.6 `human_confirmed` 由谁产生
 
@@ -1030,7 +1084,7 @@ manifests/
 
 - **批次 manifest 不含任何标注状态字段**，只描述选择结构（第 7 节全部内容）。把语义会随时间变化的字段放进一个声称冻结的产物，正是本节要消除的缺陷本身。
 - **annotation 状态产物顶层只保存 `source_annotation_complete` 与 `source_decision_counts`**，每份顶层携带 `calibration_batch_version` 与 `private_batch_bundle_sha256` 与私有批次绑定，绑定方式与 `completed_decisions.json` 完全一致（见 6.5）。
-- **`covers_full_batch` 与 `covered_candidate_count` 属于 `completed_decisions.json`**（见 6.5 的六字段绑定表），在 annotation 状态产物里**只以嵌套的 `source_decision_artifact` 形式镜像**，preview.0 该字段为 `null`（尚未摄入任何 decision）。两者不得提到 annotation 顶层：顶层描述整批状态（恒为 149 条），`covers_full_batch` 描述单份输入文件的覆盖范围（可以只有 58 条），共用一个顶层名字会让这两种语义无法区分。字节级 schema 与键序见 [`a3_mc_pr3_serialization_contract.md`](a3_mc_pr3_serialization_contract.md) 第 5 章。
+- **`covers_full_batch` 与 `covered_candidate_count` 属于 `completed_decisions.json`**（见 6.5 的七字段绑定表），在 annotation 状态产物里**只以嵌套的 `source_decision_artifact` 形式镜像**，preview.0 该字段为 `null`（尚未摄入任何 decision）。两者不得提到 annotation 顶层：顶层描述整批状态（恒为 149 条），`covers_full_batch` 描述单份输入文件的覆盖范围（可以只有 58 条），共用一个顶层名字会让这两种语义无法区分。字节级 schema 与键序见 [`a3_mc_pr3_serialization_contract.md`](a3_mc_pr3_serialization_contract.md) 第 5 章。
 - **每次摄入产出新的一份，不修改任何已存在的一份。** 已发布的 preview 与批次 manifest 一样是冻结产物。
 - **当前状态一律以最新一份 annotation 状态产物为准**，批次 manifest 不表达标注进度，不存在「读到旧数字」的歧义。
 - **`-final` 唯一**，且只能在 `source_decision_artifact.covers_full_batch = true` 且 `source_decision_counts.pending == 0` 时产生。

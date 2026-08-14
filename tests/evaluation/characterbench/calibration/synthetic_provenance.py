@@ -84,7 +84,16 @@ SENSITIVE_KWARG_VALUES = {
         "cand:x:1",
         "cand:x:2",
     }),
+    # PR4 RED-2 起首次出现：`decisions[]` entry wire 的用例需要一个**刻意不像**
+    # 真实 candidate id 的字符串，用来证明 wire 层不解析 id 结构（格式校验属
+    # binding 档）。构造来源为手写常量，与任何 CharacterBench 产物无关。
+    "mapping_candidate_id": frozenset({
+        "not-a-real-candidate-shape",
+    }),
     "persona_id": frozenset({
+        # PR4 RED-4C：candidate binding 未接线的正向控制需要一个**故意不匹配**
+        # candidate ID 内嵌段的 persona。手写常量，与任何真实产物无关。
+        "persona_auth_00aa02",
         "persona_1",
         "persona_2",
         "persona_3",
@@ -93,6 +102,10 @@ SENSITIVE_KWARG_VALUES = {
         "persona_unique",
     }),
     "character_name": frozenset({
+        # PR4 RED-4C：duplicate 解析用例需要两条 ID 相同、内容不同的记录，
+        # 用最短的两个合成名区分。手写常量。
+        "甲",
+        "乙",
         "同名角色",
         "测试角色",
     }),
@@ -130,6 +143,15 @@ SENSITIVE_KWARG_VALUES = {
 }
 
 CANDIDATE_ID_LITERALS = frozenset({
+    # PR4 RED-4C：candidate authority index 的合成候选。persona 段用 `auth` 与其他档
+    # 区分；09 那条刻意不进任何批次，用于 unknown-candidate fail-closed 用例。
+    "cand:persona_auth_00aa01:0000000000000001",
+    "cand:persona_auth_00aa02:0000000000000002",
+    "cand:persona_auth_00aa03:0000000000000003",
+    "cand:persona_auth_00aa09:0000000000000009",
+    # PR4 RED-4B-2：CalibrationRecord wire 逆变换的合成记录。手写常量，
+    # 与任何 CharacterBench 产物无关；persona 段用 `wire` 以便与其他档区分。
+    "cand:persona_wire_0000aa:0123456789abcdef",
     "cand:persona_LEAK_CHARACTER_deadbe:0123456789abcdef",
     "cand:persona__aabbcc:0123456789abcdef",
     "cand:persona_a_aabbcc:0123456789abcdef",
