@@ -50,10 +50,16 @@ RED-1 刻意不与常量比对该字段：「目标批次由摄入层与**批次
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from ..schema import CalibrationRecord
-from .batch_reader import PrivateBatchRead
+from ...wire_decode import WireDecodeError
+from .batch_reader import (
+    PrivateBatchRead,
+    read_private_calibration_batch,
+    verify_bundle_binding_v1,
+)
 from .candidate_authority import build_candidate_authority_index
 from .decision_artifact import assert_decision_artifact_top_level_schema_v1
 from .decision_coverage import (
@@ -63,6 +69,15 @@ from .decision_coverage import (
     derive_snapshot_coverage,
 )
 from .ingestion import IngestionConsistencyError, ingest_completed_decisions
+
+
+class DecisionArtifactError(ValueError):
+    """decision artifact 的**字节边界**失败：不是合法 UTF-8，或不是合法 JSON。
+
+    与顶层 schema 失败分开成两类，attribution 才是机械的：前者是「这份字节根本不是一份
+    decision artifact」，后者是「是一份 artifact，但结构不符合冻结 schema」。
+    混成一类时，`test_the_byte_boundary_is_not_a_second_schema_authority` 无从判定。
+    """
 
 
 @dataclass(frozen=True)
@@ -143,4 +158,108 @@ def ingest_completed_decision_snapshot(
         batch_bundle_digest_version=payload["batch_bundle_digest_version"],
         records=records,
         coverage=coverage,
+    )
+
+
+def _load_decision_payload_bytes(decision_bytes: bytes, *, where: str) -> object:
+    """decision artifact bytes → Python 对象。**薄，且不是第二套 schema authority。**
+
+    只做两步：严格 UTF-8 解码与 `json.loads`。结构判定全部归 RED-1——把这里改造成
+    「bytes / str / dict 三吃」的 parser，就等于让 schema 有两个入口。
+
+    不转述 codec / JSON parser 的原始消息：它们带偏移、行列与字节片段，而 decision 正文
+    含 `evidence.evidence_span`——真实来源原文的精确子串。与 4B-3 对批次字节的边界政策相同。
+    """
+    if type(decision_bytes) is not bytes:
+        raise DecisionArtifactError(
+            f"{where} 必须收 decision artifact 的原始 bytes，"
+            f"实得 {type(decision_bytes).__name__}"
+        )
+    try:
+        text = decision_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise DecisionArtifactError(f"{where} 不是合法 UTF-8 decision artifact") from None
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise DecisionArtifactError(f"{where} 不是合法 JSON decision artifact") from None
+
+
+def ingest_completed_decision_artifact(
+    decision_bytes: bytes,
+    *,
+    batch1_bytes: bytes,
+    batch2_bytes: bytes,
+    where: str,
+) -> IngestedDecisionSnapshot:
+    """三份原始字节 → 已验证的 snapshot。**PR4 的最终可信摄入入口。**
+
+        decision_bytes
+              ↓  UTF-8 + json.loads（薄字节边界）
+              ↓  RED-1 顶层 exact schema
+              ↓  4A raw-byte bundle identity —— 用**已验证的**声明值
+              ↓  4B-3 严格重建两份私有批次
+              ↓  4F 语义摄入
+        IngestedDecisionSnapshot
+
+    ## 签名不留旁路
+
+    不收 `Path`、不收已解析批次、不收 authority index。多一个旁路参数，字节绑定就变成
+    外层可选调用——本函数存在的唯一理由随之消失。
+
+    ## 4A 严格先于 4B 的 authority 使用
+
+    reader 当然可以被独立调用（那是它的模块合同），但在生产路径上，**未经密码学绑定的
+    批次字节不得进入语义 authority 路径**。绑定失败即 fail-stop，reader 与 4F 一次都不跑。
+    这是本函数与此前所有组合层真正不同的地方：前面各档的顺序问题只影响诊断质量，
+    这里影响的是信任来源。
+
+    ## 4A 消费的是已验证的声明
+
+    声明值只在 RED-1 通过之后才被取用。4A 不是「顺手也替 RED-1 验一下 SHA 格式」的
+    替代入口。
+
+    ## 与 4F 各有一次 batch version 比对，两者都要留
+
+        4A   decision 声明 ↔ 所供 raw bytes 的绑定
+        4F   decision 声明 ↔ 已解析批次域的一致性
+
+    同一个事实在两个信任边界承担不同职责，与 `record_count` 的有意重复同族。
+    本函数里 4A 先跑，因此版本不符由身份层拒绝——**不能据此认为 4F 那条可以删**。
+
+    ## LIMITATION-PR4-BATCH-RELEASE-AUTHENTICITY 仍然成立
+
+        能   decision artifact ↔ **所供**私有批次字节，内容绑定成立
+        不能 所供字节就是外部正式发布、未经整体替换的 authentic release
+
+    两者被同时替换并重新生成匹配摘要时，本函数完全自洽。收口措辞只能是
+    **supplied-batch content binding verified**，外部 release authority 属 `#32`。
+    """
+    # 三个输入面在任何 authority 之前先各自把型别钉住。少了批次这两条，`Path` 会一路
+    # 走到 PR3 的 `_file_identity` 里撞 `AttributeError`——那是实现细节泄漏，不是 fail closed。
+    for label, raw in (("batch1_bytes", batch1_bytes), ("batch2_bytes", batch2_bytes)):
+        if type(raw) is not bytes:
+            raise WireDecodeError(
+                f"{where}.{label} 必须收私有批次的原始 bytes，实得 {type(raw).__name__}"
+            )
+
+    payload = _load_decision_payload_bytes(decision_bytes, where=where)
+    assert_decision_artifact_top_level_schema_v1(payload)
+
+    # 到这里声明值才成为"已验证的声明"，可以交给身份层做绑定。
+    verify_bundle_binding_v1(
+        batch1_bytes=batch1_bytes,
+        batch2_bytes=batch2_bytes,
+        declared_batch_version=payload["calibration_batch_version"],
+        declared_bundle_sha256=payload["private_batch_bundle_sha256"],
+    )
+
+    # 绑定成立之后才重建：顺序颠倒时，未经绑定的字节会先成为语义 authority。
+    private_batches = tuple(
+        read_private_calibration_batch(raw, where=f"{where}.{label}")
+        for label, raw in (("batch1", batch1_bytes), ("batch2", batch2_bytes))
+    )
+
+    return ingest_completed_decision_snapshot(
+        payload, private_batches=private_batches, where=where,
     )
