@@ -53,10 +53,20 @@ batch_reader 只忠实恢复，candidate_authority 只保存 metadata——两�
 """
 from __future__ import annotations
 
-from typing import Mapping
+import dataclasses
+from typing import Any, Mapping
 
 from ..build_calibration_set import SELECTION_GROUP_BATCH
-from .candidate_authority import AuthoritativeCandidateEntry
+from ..schema import CalibrationRecord, HumanAnnotation
+from ..validation import CalibrationValidationError, validate_calibration_record
+from .candidate_authority import (
+    AuthoritativeCandidateEntry,
+    require_authoritative_candidate,
+)
+from .decision_artifact import (
+    assert_completed_decision_terminal_state_v1,
+    assert_decision_entries_wire_v1,
+)
 
 
 class IngestionConsistencyError(ValueError):
@@ -116,3 +126,76 @@ def assert_group_batch_consistency(
                 f"{located} 里 selection_group={group} 的一条记录自报 batch={declared}，"
                 f"与该组的冻结归属 {expected} 不一致"
             )
+
+
+def ingest_completed_decisions(
+    decisions: Any,
+    index: Mapping[str, AuthoritativeCandidateEntry],
+    *,
+    where: str,
+) -> tuple[CalibrationRecord, ...]:
+    """completed decision 逐条嫁接到 authoritative record 上，再跑 PR2 业务校验。
+
+        decision entry
+              ↓  terminal-state gate（RED-3）
+              ↓  require_authoritative_candidate（4C）
+              ↓  dataclasses.replace(record, annotation=...)
+              ↓  validate_calibration_record（PR2）
+        validated grafted record
+
+    ## `dataclasses.replace` 不是为了省代码
+
+    它在语法层面表达权限边界：**authoritative record 是底，唯一允许变化的是
+    `annotation`**。手工 `CalibrationRecord(mapping_candidate_id=..., ...)` 重建同一条
+    记录，语法上就给了 decision 提供每一个字段的机会，reviewer 也再看不出哪些字段
+    本该不可变。
+
+    ## 一致性检查在循环外，且在任何 graft 之前
+
+    两个理由：
+
+        它不得依赖 decision annotation —— graft 之后再查就说不清查的是哪一版
+        它是**批次全集**的性质 —— 按 entry 逐条查时，没有 decision 引用的那条记录
+                                  组放错了也照样通过，与 4C 拒绝 duplicate 的理由同源
+
+    ## graft 之后才校验，是承重的
+
+    `validation.py:113-119` 对 `pending` 且七字段全 null 的记录提前 `return []`，而
+    私有批次里的记录正是这个形态。所以「校验 authoritative record」的实现**在任何输入
+    上都不会报错**。顺序错了不会有任何症状，只会让 PR2 状态矩阵一次都没跑。
+
+    ## 三条不做
+
+        coverage / counts / covers_full_batch    下一档
+        decisions[] 内重复 candidate ID          覆盖档（design §6.5:775）
+        validate_mapping_candidate_binding       `#68`
+    """
+    assert_decision_entries_wire_v1(decisions)
+    assert_group_batch_consistency(index, where=where)
+
+    grafted: list[CalibrationRecord] = []
+    for position, entry in enumerate(decisions):
+        located = f"{where}.decisions[{position}]"
+
+        # 先判终态：`pending` 与未知取值在此止步，不消耗 lookup，也不进 graft。
+        assert_completed_decision_terminal_state_v1(entry["annotation"], located)
+        annotation = HumanAnnotation.from_dict(
+            entry["annotation"], where=f"{located}.annotation",
+        )
+
+        authoritative = require_authoritative_candidate(
+            index, entry["mapping_candidate_id"], where=located,
+        )
+        record = dataclasses.replace(
+            authoritative.calibration_record, annotation=annotation,
+        )
+
+        problems = validate_calibration_record(record)
+        if problems:
+            # validator 的问题串是固定措辞，不含字段取值，可以原样转述；位置由本层补。
+            raise CalibrationValidationError(
+                f"{located} 嫁接后的记录未通过 PR2 业务校验：" + "；".join(problems)
+            )
+        grafted.append(record)
+
+    return tuple(grafted)
