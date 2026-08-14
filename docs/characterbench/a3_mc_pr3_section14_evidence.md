@@ -81,10 +81,10 @@
 
 | # | §14 item | Status | Evidence type | Exact evidence | Note |
 | --- | --- | --- | --- | --- | --- |
-| 30 | 全部整数字段拒绝 bool（`type(v) is int`） | PASS | test | `T:test_batch_bundle_entries.py::test_bool_record_count_is_rejected`；`T:test_private_batch_assembly.py::test_record_count_is_a_real_int_not_bool`；`T:test_annotation_preview0.py::test_counts_are_real_ints_not_bools`；`T:test_privacy_schema_gate.py`（`_require_exact_keys` 路径） | |
-| 31 | `mapping_risk_flags` 只接受四种规范序列 | PASS | test | `T:test_schema.py::test_valid_risk_flags_matches_what_mapping_risk_tier_can_emit`、`::test_direct_construction_enforces_post_init_guards` | 前者反向核对「mapping 侧能产出的」与「calibration 侧的副本」未漂移 |
+| 30 | 全部整数字段拒绝 bool（`type(v) is int`） | **FAIL**<br>原判 `PASS`<br>`2026-08-14` 重审改判 | test（**性质证据被证伪**） | 原引用：`T:test_batch_bundle_entries.py::test_bool_record_count_is_rejected`；`T:test_private_batch_assembly.py::test_record_count_is_a_real_int_not_bool`；`T:test_annotation_preview0.py::test_counts_are_real_ints_not_bools`；`T:test_privacy_schema_gate.py`（`_require_exact_keys` 路径） | 运行时反例：`RuleOutput.occurrence_count = True`、`SourceOccurrence.segment_index = True` 均 **ACCEPTED**。原证据只覆盖三处计数字段，被外推成「全部整数字段」。详见 §重审。修复见 `#68` |
+| 31 | `mapping_risk_flags` 只接受四种规范序列 | **FAIL**<br>原判 `PASS`<br>`2026-08-14` 重审改判 | test（**性质证据被证伪**） | 原引用：`T:test_schema.py::test_valid_risk_flags_matches_what_mapping_risk_tier_can_emit`、`::test_direct_construction_enforces_post_init_guards` | 运行时反例：重复项 `("context_dependent", "context_dependent")`、逆序 `("persona_resolution_pending", "context_dependent")` 均 **ACCEPTED**。`__post_init__` 只拒未知取值并强制 `MR0 ⟺ flags 非空`，**从不检查规范形式**。原引用的反向核对命题（两侧副本未漂移）本身仍成立，但它不蕴含本项。详见 §重审。修复见 `#68` |
 | 32 | `candidate_id_digest_v1()` 只调用 `parse_mapping_candidate_id()`，不接收也不需要 `record_persona_id` | PASS | test + mutation | 前半（只调用 parse）：`T:test_candidate_id_digest.py::test_shape_parser_is_the_production_one`、`::test_every_id_passes_through_the_shape_parser`（spy 证明）；后半（不接收）：`T:test_digest_api_boundary.py::test_the_forbidden_keyword_is_not_accepted`、`::test_the_function_takes_exactly_one_input`、`::test_there_is_no_second_positional_slot`、`::test_no_var_positional_or_var_keyword`、`::test_any_unexpected_keyword_is_rejected`、`::test_the_single_input_is_required`；commit `066471e`（`M:A32-1`…`A32-3`） | A14-32 补齐。`M:A32-1` 正是此前能让全部现有测试保持绿的那个错误 API——加一个**未被使用**的可选 `record_persona_id=None`，3 红。冻结的是**能力**不是命名：`::test_any_unexpected_keyword_is_rejected` 确保改叫 `persona_id` 也绕不开 |
-| 33 | `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()` | PASS | test | `T:test_candidate_id_contract.py::test_binding_goes_through_the_shape_layer`、`::test_binding_delegates_shape_rejection`；`T:test_build_calibration_set.py::test_every_synthetic_candidate_satisfies_the_id_contract` | |
+| 33 | `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()` | **FAIL**<br>原判 `PASS`<br>`2026-08-14` 重审改判 | test（**接线证据缺失**） | 原引用：`T:test_candidate_id_contract.py::test_binding_goes_through_the_shape_layer`、`::test_binding_delegates_shape_rejection`；`T:test_build_calibration_set.py::test_every_synthetic_candidate_satisfies_the_id_contract` | 全仓搜索：`validate_mapping_candidate_binding` **生产侧零调用点**，只有定义、注释与直接调它的单测。被证伪的不是「少调一次函数」，而是 `#37` §7.3 冻结的**两层设计整体未接线**——形状层在摘要路径上确实被调用，绑定层在生产中不存在调用者。与第 34 项的区别见 §重审。修复见 `#68` |
 | 34 | 「形状合法但属于另一个 persona」的 ID：绑定层拒绝、形状层放行——两条各有测试 | PASS | test | `T:test_candidate_id_contract.py::test_shape_legal_but_wrong_persona_passes_shape_layer`、`::test_shape_legal_but_wrong_persona_fails_binding_layer`、`::test_layers_are_not_the_same_function` | 第三条正面证明分层未退化成同一个函数 |
 | 35 | 含换行的 ID 在形状层即被拒 | PASS | test | `T:test_candidate_id_contract.py::test_parse_rejects_embedded_newlines`、`::test_shape_layer_uses_fullmatch_not_search`；`T:test_candidate_id_digest.py::test_newline_collision_is_real_and_is_blocked_by_the_shape_layer` | 最后一条先证明 `["a","b"]`/`["a\nb"]` 碰撞真实存在，再证明它被形状层挡住 |
 | 36 | 未排序 `source_occurrences` 被拒 | PASS | test + mutation | `T:test_occurrence_order_gate.py::test_unsorted_occurrences_in_batch1_are_rejected`、`::test_unsorted_occurrences_in_batch2_are_rejected`、`::test_the_gate_rejects_instead_of_silently_sorting`、`::test_core_record_still_accepts_unsorted_occurrences`；`M:E0-A`（静默排序 5 红）、`M:E0-B`（只扫 batch1 1 红） | 2E-0 新增。`test_core_record_still_accepts_unsorted_occurrences` 是「不扩大 core validator 语义」的可证伪形式 |
@@ -130,25 +130,119 @@
 
 ## 计数
 
+**当前汇总（`2026-08-14` 证据重审后）。** 合并 PR `#65` 时本表记录为 `PASS 58`；
+第 30 / 31 / 33 项于 `2026-08-14` 改判 `FAIL`，见下方「§重审」。
+
 ```
-A 字节确定性     11    PASS 11    PARTIAL 0
-B 摘要           11    PASS 11    PARTIAL 0
-C 结构交叉        7    PASS  7    PARTIAL 0
-D Schema          7    PASS  7    PARTIAL 0
-E Writer          9    PASS  9    PARTIAL 0
-F 隐私            9    PASS  9    PARTIAL 0
-G 真实输入        4    PASS  4    PARTIAL 0
-------------------------------------------------
-合计             58    PASS 58    PARTIAL 0
+A 字节确定性     11    PASS 11    FAIL 0    PARTIAL 0
+B 摘要           11    PASS 11    FAIL 0    PARTIAL 0
+C 结构交叉        7    PASS  7    FAIL 0    PARTIAL 0
+D Schema          7    PASS  4    FAIL 3    PARTIAL 0   ← 30 / 31 / 33
+E Writer          9    PASS  9    FAIL 0    PARTIAL 0
+F 隐私            9    PASS  9    FAIL 0    PARTIAL 0
+G 真实输入        4    PASS  4    FAIL 0    PARTIAL 0
+------------------------------------------------------
+合计             58    PASS 55    FAIL 3    PARTIAL 0
                        SKIPPED 0   GAP 0（GAP 单列，不占 checkbox）
 ```
 
-`PASS + PARTIAL + SKIPPED + GAP = 58 + 0 + 0 + 0 = 58` ✓
+`PASS + FAIL + PARTIAL + SKIPPED + GAP = 55 + 3 + 0 + 0 + 0 = 58` ✓
 
-**可勾 `[x]` 的数量 = PASS 数 = 58。**
+**可勾 `[x]` 的数量 = PASS 数 = 55。**
+
+三项的正确状态演进是 `FAIL → 修复（#68）→ 新证据 → PASS`，**不是把历史误判覆盖掉**。
+在 `#68` 交付新证据之前，任何地方都不得把这三项重新写成 `PASS`。
 
 `#43` 是最后关闭的一项：本地 Windows 拿不到 symlink 权限，该缺口由 ubuntu-latest 上的
 实跑关闭，而不是由「语义等价所以算过」关闭。达成条件已经满足，见下节。
+
+---
+
+## 重审（`2026-08-14`）—— 第 30 / 31 / 33 项由 `PASS` 改判 `FAIL`
+
+跟踪 Issue `#67`（记录订正，不改生产代码）；三项对应的代码缺陷收在 `#68`。
+
+### 判据
+
+```
+普遍命题 = 接线证据（所有 X 都走 F）+ 性质证据（F 具备该性质）
+两半缺一不可。缺哪一半，命题就没有被证明。
+```
+
+三项的失败分**两支**，性质不同，不混记：第 30 / 31 项是**性质那半被直接证伪**，
+第 33 项是**接线那半被直接证伪**。
+
+### 第 30 项 —— 性质证据被证伪
+
+| | |
+| --- | --- |
+| 命题声称 | **全部**整数字段拒绝 bool（`type(v) is int`） |
+| 原证据实际证明 | `bundle entry.record_count`、私有批次 wrapper `record_count`、annotation preview 四个计数——**共三处**拒绝 bool |
+| 运行时反例 | `RuleOutput.occurrence_count = True` → ACCEPTED；`SourceOccurrence.segment_index = True` → ACCEPTED |
+| 缺口 | 有限样本被外推成「全部整数字段」。记录域与 occurrence 域的其余整数字段从未被覆盖 |
+
+### 第 31 项 —— 性质证据被证伪
+
+| | |
+| --- | --- |
+| 命题声称 | `mapping_risk_flags` **只**接受四种规范序列 |
+| 原证据实际证明 | 某些非法 flags 会被拒绝；且 mapping 侧可产出集合与 calibration 侧副本未漂移 |
+| 运行时反例 | 重复项 `("context_dependent", "context_dependent")` → ACCEPTED；逆序 `("persona_resolution_pending", "context_dependent")` → ACCEPTED |
+| 缺口 | `CalibrationRecord.__post_init__` 只做两件事：拒绝**未知取值**、强制 `MR0 ⟺ flags 非空`。它**从不检查规范形式**。「某些非法被拒」不蕴含「所有非规范表示被拒」 |
+
+### 第 33 项 —— 接线证据缺失
+
+| | |
+| --- | --- |
+| 命题声称 | `CalibrationRecord` 的校验路径**会调用** `validate_mapping_candidate_binding()` |
+| 原证据实际证明 | **该函数自身行为正确**（形状层委托、错 persona 被拒） |
+| 反例 | 全仓搜索：生产侧**零调用点**，只有定义、模块注释与直接调用它的单元测试 |
+| 缺口 | 被证伪的不是「少调一次函数」，而是 `#37` §7.3 冻结的**两层设计整体未接线**。形状层 `parse_mapping_candidate_id` 在摘要路径上确实被调用；绑定层在生产中不存在调用者——设计里那条箭头是空的 |
+
+> **与第 34 项对照可以看清区别。** 第 34 项的命题是「绑定层拒绝、形状层放行——两条各有
+> 测试」，那是一个**关于两个函数行为**的命题，直接单测即充分证据，因此维持 `PASS`。
+> 第 33 项把「函数正确」当成了「路径接了」。
+
+### 重审方法（供后续复用）
+
+最初尝试用危险措辞词表（「走」/「调用」/「通过」/「生产路径」…）筛选接线命题，只圈出
+4 条，其中 3 条本就带 mutation 证据。**措辞不是可靠判别器。** 真正有效的是按**证据类型**
+切分：
+
+```
+test                    20   ← 唯一的弱类
+test + RC               12
+test + mutation         10
+RC                       6
+test + mutation + RC     5
+RC + test                2
+static gate + mutation   2
+test + mutation + CI     1
+```
+
+带 mutation 的条目按构造已删过东西看它转红，带 RC 的有真实产物字节——两者都能覆盖接线
+命题。弱点精确落在 20 条纯 `test` 上，其中只有**普遍量化命题**与**接线命题**危险；纯函数
+行为命题（如「非法格式 ID 输入转红」）直接单测即强证据。
+
+对照第 2 / 3 项（「输出不含 CR / BOM」）：它们用单条 golden 载荷测序列化函数，形式上像
+第 33 项，**实际不是**——第 1 项已以 `test + mutation + RC` 证明四类产物都走同一个
+`calibration_artifact_json_bytes_v1`，接线那半有独立证据，两半合起来成立，维持 `PASS`。
+
+### 本次重审的边界
+
+**本次重审没有逐条重新执行其余 17 条纯 `test` 项。** 它们根据命题类型被判定为局部纯函数
+性质，当前未发现与 30 / 31 / 33 相同的「有限样本外推为普遍命题」或「callee 单测代替
+production wiring」证据错配。
+
+**38 条带 mutation / RC 证据的条目亦未逐条复验**，理由是其证据类别在结构上覆盖接线
+——**这是论证，不是实测。**
+
+因此本次结论应读作：**55 / 58 当前可维持；其中一部分属于证据结构审查结论，而非本轮重新
+实跑。** 若出现下列任一情形，应扩大重审：
+
+- `#68` 的修复触碰相邻模块；
+- reviewer 对其中某条提出质疑；
+- 发现第四条同类证据错配。
 
 ---
 
@@ -282,6 +376,20 @@ PASS + PARTIAL + SKIPPED + GAP == 58
 引用 test node          167 去重   全部存在于 pytest --collect-only
 引用 commit SHA         49         全部 git cat-file 可解析
 ```
+
+> **本块是带时间语义的历史快照，`2026-08-14` 重审时刻意未改，也不得"顺手订正"。**
+> 这里的 `PASS 57 / PARTIAL 1` 在测量当时是正确的——那 1 条 `PARTIAL` 即第 43 项，
+> 后由 ubuntu-latest 上的 `workflow_dispatch` 实跑关闭（见下节），本表随之到达
+> `PASS 58`。它与上方「计数」块记录的**不是同一时刻**的状态：
+>
+> ```
+> 首轮回填        PASS 53 / PARTIAL 5      commit fd4113f
+> 本块（机器核对） PASS 57 / PARTIAL 1      #43 关闭前
+> #65 合并时      PASS 58 / FAIL 0
+> 当前            PASS 55 / FAIL 3         2026-08-14 重审后
+> ```
+>
+> 把这四个数字统一成同一个，会把演进过程抹平成一句无法复查的断言。
 
 ## 跨平台实跑（`workflow_dispatch`，关闭 `#43`）
 

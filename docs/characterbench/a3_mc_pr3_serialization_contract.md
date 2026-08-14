@@ -1061,8 +1061,16 @@ LEAK_RECORD_UID
 
 代码与测试全部就位、且下列每一条都有**实跑输出**为证之后，PR3 才可进入正式评审。
 
-> **PR #65 技术验收：58 / 58 PASS。** 逐项证据（test node / commit / release-candidate）
-> 见 [`a3_mc_pr3_section14_evidence.md`](a3_mc_pr3_section14_evidence.md)。
+> **PR #65 合并时技术验收记录为：58 / 58 PASS。**
+> **`2026-08-14` 证据重审后，第 30 / 31 / 33 项改判 `FAIL`，当前为 55 PASS / 3 FAIL。**
+> 改判理由（性质证据被证伪 ×2、接线证据缺失 ×1）与判据原则见
+> [`a3_mc_pr3_section14_evidence.md`](a3_mc_pr3_section14_evidence.md) 的「重审」一节，
+> 跟踪 Issue `#67`；三项对应的**生产代码缺陷修复**跟踪 Issue `#68`。
+>
+> 正确的状态演进是 `FAIL → 修复（#68）→ 新证据 → PASS`，**不是把历史误判覆盖掉**——
+> 因此本行保留「合并时记录为 58 / 58」这段历史，不改写成「当时从来没有 58/58」。
+>
+> 逐项证据（test node / commit / release-candidate）见同一份文件。
 > 项数、每个引用的 test node 与 commit SHA 均为脚本实测，非手数。
 > 其中 `#43` 的真实 OS symlink 用例本地因 `WinError 1314` 跳过，由 ubuntu-latest 上的
 > CI run `31599941472` 实跑关闭。
@@ -1107,10 +1115,10 @@ LEAK_RECORD_UID
 
 **Schema**
 
-- [x] 全部整数字段拒绝 bool（`type(v) is int`）
-- [x] `mapping_risk_flags` 只接受四种规范序列
+- [ ] 全部整数字段拒绝 bool（`type(v) is int`）—— **原判 `PASS`，`2026-08-14` 重审改判 `FAIL`**（`#67`），修复见 `#68`
+- [ ] `mapping_risk_flags` 只接受四种规范序列 —— **原判 `PASS`，`2026-08-14` 重审改判 `FAIL`**（`#67`），修复见 `#68`
 - [x] `candidate_id_digest_v1()` 只调用 `parse_mapping_candidate_id()`，**不接收也不需要** `record_persona_id`
-- [x] `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()`
+- [ ] `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()` —— **原判 `PASS`，`2026-08-14` 重审改判 `FAIL`**（`#67`）：生产侧零调用点，7.3 的两层设计整体未接线。修复见 `#68`
 - [x] 「形状合法但属于另一个 persona」的 ID：绑定层**拒绝**、形状层**放行**——两条各有测试，证明分层生效而非退化成同一个函数
 - [x] 含换行的 ID 在形状层即被拒（证明 `["a","b"]` / `["a\nb"]` 碰撞防护不依赖绑定层）
 - [x] 未排序 `source_occurrences` 被拒
