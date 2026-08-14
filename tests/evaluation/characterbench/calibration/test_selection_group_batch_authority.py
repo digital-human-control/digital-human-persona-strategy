@@ -149,28 +149,53 @@ def test_the_self_check_rejects_a_missing_or_extra_group(build):
         build_module._assert_group_batch_attribution(build.selection_groups[1:])
 
 
-def test_only_one_production_module_declares_the_split():
-    """七组划分只允许在 `build_calibration_set.py` 里出现一次。
+def _string_literal_collections(tree: ast.AST):
+    """产出源码里每个「全字符串常量」的集合/元组/列表字面量与 dict 的键集合。
 
-    钉 AST 的 set/tuple/list 字面量，不是源码子串——诊断文本与注释里出现组名是正常的。
-    未来摄入层若不 import 而自行列一份 batch1/batch2 集合，这条转红。
+    dict 是 4D-1 加进来的：抄这份映射最自然的写法是 dict 字面量，而它是 `ast.Dict`，
+    初版门禁只看 `ast.Set/Tuple/List`，**完全看不见**。门禁看不见的复述方式，等于没禁。
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Set, ast.Tuple, ast.List)):
+            elements = node.elts
+        elif isinstance(node, ast.Dict):
+            elements = [k for k in node.keys if k is not None]
+        else:
+            continue
+        if not elements or not all(
+            isinstance(e, ast.Constant) and isinstance(e.value, str) for e in elements
+        ):
+            continue
+        yield frozenset(e.value for e in elements)
+
+
+def test_only_one_production_module_declares_the_split():
+    """七组划分只允许在 authority 模块 `build_calibration_set.py` 里声明。
+
+    该模块自己被排除，因为 `SELECTION_GROUP_ORDER`、`SELECTION_GROUP_BATCH` 与
+    `_SAMPLING_REASONS` 本来就都是全七组的字面量——门禁禁的是**别处再抄一份**。
+
+    钉 AST 字面量，不是源码子串——诊断文本与注释里出现组名是正常的。
+    未来摄入层若不 import 而自行列一份 batch1/batch2 集合（或整份 dict 映射），这条转红。
+
+    三种复述形态都要盖住，缺一种就等于给出一条合法的绕行路径：
+
+        {"batch2_mr1", ...}                         batch2 集合
+        {"batch1_context_dependent"}                batch1 集合
+        {"batch1_context_dependent": "batch1", ...} 整份映射（dict 键集合）
     """
     root = pathlib.Path(build_module.__file__).parent
-    batch2_names = frozenset(
-        n for n, b in SELECTION_GROUP_BATCH.items() if b == "batch2"
-    )
+    batch1_names = frozenset(n for n, b in SELECTION_GROUP_BATCH.items() if b == "batch1")
+    batch2_names = frozenset(n for n, b in SELECTION_GROUP_BATCH.items() if b == "batch2")
+    all_names = frozenset(SELECTION_GROUP_BATCH)
+    banned = (batch1_names, batch2_names, all_names)
+
     offenders = []
     for path in sorted(root.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.Set, ast.Tuple, ast.List)):
-                continue
-            if not node.elts or not all(
-                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts
-            ):
-                continue
-            if frozenset(e.value for e in node.elts) == batch2_names:
+        for names in _string_literal_collections(tree):
+            if names in banned and path.name != pathlib.Path(build_module.__file__).name:
                 offenders.append(path.name)
     assert offenders == [], f"batch 归属被复述于 {offenders}"
