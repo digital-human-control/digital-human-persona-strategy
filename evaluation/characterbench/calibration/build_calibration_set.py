@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Optional
 
+from evaluation.characterbench.strict_int_invariants import (
+    assert_exact_int_object_graph,
+)
 from evaluation.characterbench.mapping.layer1_mapper import MappingCandidate
 from evaluation.characterbench.mapping.run_layer1 import (
     MappingRunContext,
@@ -284,6 +287,12 @@ def _assert_group_batch_attribution(groups: tuple["SelectionGroup", ...]) -> Non
 def assert_calibration_core_invariants(build: CalibrationCoreBuild) -> None:
     # 这些检查按顺序执行，且刻意各自独立而不是合成一个大表达式：诊断消息要能
     # 直接指出是哪一条合同被违反，而不是只说"分组不对"。
+    #
+    # 严格整数排在最前：后面每一条都在拿这些值做比较或计数，`True == 1` 会让
+    # 非法当前状态一路装成合法。放在这里而不是各个 dataclass 的 __post_init__，
+    # 是因为 MappingCandidate 是 mutable 且 _dedup() 在构造之后回写
+    # occurrence_count——构造瞬间合法证明不了产物装配时仍然合法（`#68` B2-2）。
+    assert_exact_int_object_graph(build, where="calibration_core_build")
     if tuple(g.name for g in build.selection_groups) != SELECTION_GROUP_ORDER:
         raise AssertionError("selection group 顺序或集合不符合冻结合同")
     _assert_group_batch_attribution(build.selection_groups)
