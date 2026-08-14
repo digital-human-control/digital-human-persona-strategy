@@ -67,6 +67,7 @@ from .decision_artifact import (
     assert_completed_decision_terminal_state_v1,
     assert_decision_entries_wire_v1,
 )
+from .decision_coverage import assert_unique_decision_candidates
 
 
 class IngestionConsistencyError(ValueError):
@@ -171,6 +172,11 @@ def ingest_completed_decisions(
         validate_mapping_candidate_binding       `#68`
     """
     assert_decision_entries_wire_v1(decisions)
+    # 唯一性排在任何 graft 之前：重复若走到 graft，两条冲突结论会各产出一条记录，
+    # 而下游再也分不清哪一条代表这个候选。RED-4E 收口的正是这条 4D-2 显式推迟的判断。
+    assert_unique_decision_candidates(
+        [entry["mapping_candidate_id"] for entry in decisions], where=where,
+    )
     assert_group_batch_consistency(index, where=where)
 
     grafted: list[CalibrationRecord] = []

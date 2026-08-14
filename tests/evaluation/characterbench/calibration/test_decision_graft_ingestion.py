@@ -458,18 +458,21 @@ def test_candidate_binding_validation_is_not_wired_here(index):
     assert grafted.persona_id == "persona_auth_00aa02"
 
 
-def test_duplicate_decisions_are_not_rejected_here(authoritative, index):
-    """**有记录的推迟，不是遗漏。**
+def test_duplicate_decisions_are_rejected_before_any_graft(authoritative, index):
+    """**RED-4E 收口了 4D-2 显式推迟的那条。**
 
-    同一 candidate 出现两条 decision，本档各自嫁接一次。判定归覆盖档
-    （design §6.5:775 的 ID 集合判定）——两条冲突结论各产出一条记录是真实风险，
-    覆盖档必须收口它。此处冻结的是「4D-2 不负责」，不是「这件事不需要做」。
+    本档最初冻结的是「4D-2 不负责重复」，并写明那不等于「这件事不需要做」。负责的一档
+    到了：唯一性门禁排在 wire 校验之后、任何 graft 之前，重复不得按先到/后到取舍，
+    也不得两条都摄入——否则两条冲突结论各产出一条记录，下游再分不清哪条代表这个候选。
+
+    保留在本文件，是因为它约束的是 `ingest_completed_decisions` 的行为；
+    门禁本身的判别测试在 `test_snapshot_coverage.py`。
     """
-    result = ingest(
-        [entry(CID_A, confirmed(authoritative)), entry(CID_A, confirmed(authoritative))],
-        index,
-    )
-    assert len(result) == 2
+    with pytest.raises(IngestionConsistencyError):
+        ingest(
+            [entry(CID_A, confirmed(authoritative)), entry(CID_A, confirmed(authoritative))],
+            index,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -492,12 +495,21 @@ def test_diagnostics_never_echo_candidate_content_or_source_text(authoritative, 
     assert "合成角色" not in message
 
 
-def test_the_failing_entry_position_is_reported(authoritative, index):
-    """一份几十条的文件报错后必须能定位到条目——位置是结构，不是内容。"""
-    annotation = confirmed(authoritative, owner=OwnerAnnotation("other", "另一个实体"))
+def test_the_failing_entry_position_is_reported(authoritative):
+    """一份几十条的文件报错后必须能定位到条目——位置是结构，不是内容。
+
+    两条 decision 必须指向**不同**候选：RED-4E 之后同一候选两条会先被唯一性门禁拦下，
+    那样测到的就不是位置报告了。
+    """
+    other = record(CID_B, batch="batch2")
+    scoped = index_with(
+        ("batch1", [("batch1_context_dependent", authoritative)]),
+        ("batch2", [("batch2_mr1", other)]),
+    )
+    annotation = confirmed(other, owner=OwnerAnnotation("other", "另一个实体"))
     with pytest.raises(CalibrationValidationError) as excinfo:
         ingest(
-            [entry(CID_A, confirmed(authoritative)), entry(CID_A, annotation)], index,
+            [entry(CID_A, confirmed(authoritative)), entry(CID_B, annotation)], scoped,
         )
     assert "decisions[1]" in str(excinfo.value)
 
