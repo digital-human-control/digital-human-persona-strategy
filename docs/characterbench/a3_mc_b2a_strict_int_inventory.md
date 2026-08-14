@@ -71,24 +71,31 @@ consumer 又得记得再接一次。
 门禁已接的三个生产入口：`build_calibration_set.py:263`、`prepare_release.py:115`、
 `serialize_batches.py:328`，一处接线即全覆盖。
 
-## out of scope：7 个位置（不在 `CalibrationCoreBuild` 对象图内）
+## not present at this validation boundary：7 个位置
 
-早期以「calibration 包内全部结构类型」为 root 的枚举得到 15 个位置。其中 7 个**不在**
-release boundary 入参的对象图里——它们所属的类型在 `assert_calibration_core_invariants(build)`
-执行的那一刻尚不存在，本档的门禁在结构上无法验证它们。
+**刻意不叫 "out of scope"。** 叫 out of scope 会让将来 B2-C / B2-D 审计到其中某个字段时，
+有人引用本档说「它已经被排除过了」。准确的说法是：它们在
+`assert_calibration_core_invariants(build)` 执行的那一刻**不在该对象图里**，本档的门禁在
+结构上够不到它们——不是被判定为不需要守卫。
 
-| type.field | 实际所属边界 | 排除证据 |
-| --- | --- | --- |
-| `BundleIdentity.total_candidate_count` | 序列化产出 | 由 payload 装配产生，晚于 core 门禁 |
-| `BatchFileIdentity.record_count` | 序列化产出 | 同上 |
-| `PrivateBatchRead.record_count` | 摄入读回 | 读回路径的类型，由 `wire_decode` 边界覆盖 |
-| `SnapshotCoverage.covered_candidate_count` | 摄入 / 覆盖投影 | 由已摄入快照派生 |
-| `SnapshotCoverage.batch_total_candidate_count` | 摄入 / 覆盖投影 | 同上；另有 `decision_artifact._require_int` 把关 |
-| `SnapshotCoverage.pending_count` | 摄入 / 覆盖投影 | 同上 |
-| `SamplingResult.semantic_group_count` | 抽样中间态 | 不进入 build，也不进入任何产物 |
+早期以「calibration 包内全部结构类型」为 root 的分析 universe 得到 15 个位置；本档只能
+覆盖其中可达的 8 个。剩下 7 个**成因分三类，不共用一句解释**：
 
-**这七条是登记，不是豁免。** 它们各自的边界是否已有等价强度的守卫，属于 B2-C / B2-D
-的判断面，本档不代为结论。
+| type.field | owner / lifecycle | 为什么此刻不在图里 | 该字段实际所属边界 |
+| --- | --- | --- | --- |
+| `BundleIdentity.total_candidate_count` | 序列化产出 | **晚于门禁**：由 payload 装配产生 | 产物字节层（PR3 已冻结） |
+| `BatchFileIdentity.record_count` | 序列化产出 | **晚于门禁**：同上 | 产物字节层（PR3 已冻结） |
+| `SamplingResult.semantic_group_count` | 抽样中间态 | **早于门禁**：在 build 组装前已被消费并丢弃，不进入 `CalibrationCoreBuild` | 抽样内部，且不进入任何产物 |
+| `PrivateBatchRead.record_count` | 摄入读回 | **反方向**：属于 bytes → 对象的摄入管线，不在 release 方向上 | `wire_decode` ingestion boundary |
+| `SnapshotCoverage.covered_candidate_count` | 摄入 / 覆盖投影 | **反方向**：由已摄入快照派生 | `decision_artifact._require_int` |
+| `SnapshotCoverage.batch_total_candidate_count` | 摄入 / 覆盖投影 | **反方向**：同上 | `decision_artifact._require_int` |
+| `SnapshotCoverage.pending_count` | 摄入 / 覆盖投影 | **反方向**：同上 | `decision_artifact._require_int` |
+
+把这三类统一写成「尚未实例化」是不准确的：只有前两行确实是"还没生成"，`SamplingResult`
+生成得**更早**，而四条摄入侧的字段**永远不会**进入 release 方向的这道门。
+
+**这七条是登记，不是豁免，也不是已覆盖的声明。** 表格最后一列写的是它们**应当**归属的
+边界，本档**未**验证那些边界的守卫强度是否等价——那属于 B2-C / B2-D 的判断面。
 
 ## 刻意不识别的形态
 
