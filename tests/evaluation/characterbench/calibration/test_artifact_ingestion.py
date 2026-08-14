@@ -153,8 +153,8 @@ def test_the_result_is_the_object_returned_by_the_semantic_entry(
     produced = []
     real = decision_snapshot.ingest_completed_decision_snapshot
 
-    def spy(payload, *, private_batches, where):
-        result = real(payload, private_batches=private_batches, where=where)
+    def spy(payload, **kwargs):
+        result = real(payload, **kwargs)
         produced.append(result)
         return result
 

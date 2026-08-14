@@ -50,8 +50,10 @@ RED-1 刻意不与常量比对该字段：「目标批次由摄入层与**批次
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
+from typing import Optional
 
 from ..schema import CalibrationRecord
 from ...wire_decode import WireDecodeError
@@ -99,6 +101,14 @@ class IngestedDecisionSnapshot:
     records: tuple[CalibrationRecord, ...]
     coverage: SnapshotCoverage
 
+    #: 本 snapshot 来自哪一份 decision artifact 的**字节身份**。
+    #:
+    #: 只有 4G 手里有 `decision_bytes`，因此只有它能重算；4F 这条入口从已解析的 payload
+    #: 开始，结构上拿不到，只能是 `None`。annotation state 产物的
+    #: `source_decision_artifact.sha256` 必须投影它——于是「未经字节级摄入的路径不得
+    #: 产出公开冻结产物」成为一条可执行的性质，而不是一句约定。
+    decision_artifact_sha256: Optional[str]
+
 
 def _assert_batches_target_the_declared_version(
     private_batches: tuple[PrivateBatchRead, ...], declared: str, *, where: str,
@@ -127,6 +137,7 @@ def ingest_completed_decision_snapshot(
     *,
     private_batches: tuple[PrivateBatchRead, ...],
     where: str,
+    decision_artifact_sha256: Optional[str] = None,
 ) -> IngestedDecisionSnapshot:
     """payload + 已读取的私有批次 → 已验证的 snapshot 摄入结果。
 
@@ -158,6 +169,7 @@ def ingest_completed_decision_snapshot(
         batch_bundle_digest_version=payload["batch_bundle_digest_version"],
         records=records,
         coverage=coverage,
+        decision_artifact_sha256=decision_artifact_sha256,
     )
 
 
@@ -262,4 +274,6 @@ def ingest_completed_decision_artifact(
 
     return ingest_completed_decision_snapshot(
         payload, private_batches=private_batches, where=where,
+        # 字节身份直接取原始字节，与 bundle SHA 同一条政策：不 decode → reserialize → hash。
+        decision_artifact_sha256=hashlib.sha256(decision_bytes).hexdigest(),
     )

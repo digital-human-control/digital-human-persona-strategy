@@ -160,6 +160,10 @@ def test_the_result_shape_is_frozen():
         "decision_schema_version", "calibration_batch_version",
         "private_batch_bundle_sha256", "batch_bundle_digest_version",
         "records", "coverage",
+        # RED-4I 新增：decision artifact 的字节身份。只有 4G 能重算它，4F 这条入口
+        # 从已解析 payload 开始，结构上拿不到——annotation state 产物据此拒绝由
+        # 非字节级路径产出（见 test_annotation_state_artifact.py）。
+        "decision_artifact_sha256",
     }
 
 
@@ -433,8 +437,12 @@ def test_private_batches_must_be_parsed_reads(bad, one_decision):
 
 
 def test_the_entry_takes_no_previous_snapshot(one_decision, batches):
+    """签名里可以有 4G 传入的字节身份，但**不得**有上一份 snapshot。"""
     parameters = set(inspect.signature(ingest_completed_decision_snapshot).parameters)
-    assert parameters == {"payload", "private_batches", "where"}
+    assert parameters == {
+        "payload", "private_batches", "where", "decision_artifact_sha256",
+    }
+    assert not {"previous", "previous_snapshot", "prior"} & parameters
 
 
 # ---------------------------------------------------------------------------

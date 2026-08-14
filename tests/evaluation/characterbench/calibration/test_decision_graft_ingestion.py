@@ -77,17 +77,21 @@ from tests.evaluation.characterbench.calibration.test_candidate_authority_index 
 def confirmed(rec: CalibrationRecord, **overrides) -> HumanAnnotation:
     """一条**业务合法**的 `human_confirmed`，evidence 锚在该记录自己的 occurrence 上。
 
-    `matches_rule_output=False` 不是随手填的：`rule_output.semantic_tuple()` 与这条
-    corrected constraint 的语义元组不同，PR2 要求这个布尔值等于两者的比较结果。
+    `matches_rule_output` **派生**自两个语义元组的比较，不写死：PR2 要求它等于实际
+    比较结果，而真实 builder 产出的记录里确实存在恰好相等的一条。
     """
     occ = rec.source_occurrences[0]
+    corrected = CorrectedConstraint(
+        "identity_fact", "personality", None, None, None, "性格开朗", None, None,
+    )
     base = HumanAnnotation(
         AnnotationDecision.HUMAN_CONFIRMED,
-        False,
+        # 派生而不是写死 False：PR2 要求这个布尔值等于两个语义元组的实际比较结果，
+        # 而真实 builder 产出的记录里确实存在 rule_output 恰好等于这条 corrected
+        # constraint 的。写死会让本 helper 只对特定合成记录可用。
+        rec.rule_output.semantic_tuple() == corrected.semantic_tuple(),
         OwnerAnnotation("persona", rec.character_name),
-        CorrectedConstraint(
-            "identity_fact", "personality", None, None, None, "性格开朗", None, None,
-        ),
+        corrected,
         EvidenceAnnotation(occ.occurrence_id(), occ.source_fact_text),
         "reviewer_a",
         "2026-08-01T10:30:00+08:00",
