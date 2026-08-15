@@ -68,8 +68,39 @@ B2-2 要修的恰恰是产物确定性。
 `CalibrationCoreBuild` 是否是合法对象图不属于它们；而且那会产生两个 wiring 点，将来第三个
 consumer 又得记得再接一次。
 
-门禁已接的三个生产入口：`build_calibration_set.py:263`、`prepare_release.py:115`、
-`serialize_batches.py:328`，一处接线即全覆盖。
+## 三个生产入口的接线证据强度不等
+
+子门禁挂在 `assert_calibration_core_invariants()` 一处，三个生产入口各自调用它：
+
+| 生产入口 | 调用点 | 该入口自身那次调用由谁证明承重 |
+| --- | --- | --- |
+| `build_calibration_core` | `build_calibration_set.py:266` | 独立 wiring case（删掉即红） |
+| `build_private_batch_payloads_v1` | `serialize_batches.py:328` | 独立 wiring case（删掉即红） |
+| `prepare_release_artifacts` | `prepare_release.py:115` | **不由 wiring case 证明**，见下 |
+
+`prepare_release_artifacts` 会调 `build_private_batch_payloads_v1`，后者开头又调一次同一个
+门禁。因此删掉 `prepare_release.py:115` 之后，wiring case 仍然绿——哨兵照样经由内层调用
+触发。实测（B2-A 反证矩阵 M4）转红的是 **fail-stop ordering** 那条：少了这次调用，非法
+对象图会先进入 payload 装配才被拦下。
+
+所以**不能**声称"三个入口都有同一级别的接线证据"。准确表述是：两个入口有独立 wiring
+证据，第三个入口自身调用的承重性由产物装配次序证据承担。
+
+## 诊断路径里不许有值
+
+容器路径一律用序数，dict 用 `.keys()[i]` / `.values()[i]`。第一版用 `f"{path}[{key!r}]"`，
+而 `MappingRunContext.grouped_candidates` 的 key 是 persona_id，实测诊断消息长这样：
+
+```
+…grouped_candidates['persona_context_ec2727'][0].occurrence_count 必须是 int…
+```
+
+persona_id 是值不是 schema，会随异常进日志与 CI 输出。定位能力不受影响——
+`StrictIntPosition` 带 `owner` + `name` 句柄，程序不靠解析路径字符串。**也不要**为"方便
+定位"塞 key 的哈希或截断值。
+
+dict 的 key 侧同样遍历。当前闭包全部 key 都是 `str`，因此不新增严格整数位（`in scope` 仍是
+8 个），但"对象图"的定义不再在 key 处静默截断。
 
 ## not present at this validation boundary：7 个位置
 
@@ -117,6 +148,19 @@ dataclass 类型注解          ← 唯一的字段 / 类型 authority
 同一条类型事实在两个边界各执行一次是**必要的重复 enforcement，不是重复 authority**——与
 `#24` PR4 在 4A / 4F 对 batch version 比较两次同理：事实相同，信任边界不同，两次都有职责。
 因此本档**不重构 `wire_decode.py`**，也不让 core 反向依赖 wire 解码器。
+
+## 已知的 fail-closed 实现边界
+
+`typing.get_type_hints()` 遇到无法解析的运行期注解（未解析的 forward ref）会抛实现层异常。
+当前可达闭包里不存在这种类型。**刻意不**捕获后包装成 `ValueError`：注解解析不了是 schema
+实现缺陷，不是校准数据非法，包装会把实现 bug 伪装成数据问题。其效果是 fail-closed——拿不到
+类型事实就不放行，不会静默产出非法产物。
+
+## 遍历代价
+
+`get_type_hints()` 按**类型**记忆化一次（`_walk_plan`），不按实例。按实例调用时实测把
+calibration 测试包从 3.6s 拖到 17.8s；记忆化后回到 4.2s，门禁净开销约 0.6s。类型注解在运行期
+不变，两种算法同解。
 
 ## A1 canonical 16 的裁定
 

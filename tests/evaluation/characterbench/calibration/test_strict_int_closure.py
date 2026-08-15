@@ -17,15 +17,18 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import re
+from typing import NamedTuple
 
 import pytest
 
+from evaluation.characterbench.calibration import build_calibration_set
 from evaluation.characterbench.calibration.build_calibration_set import (
     CalibrationCoreBuild,
     assert_calibration_core_invariants,
     build_calibration_core,
 )
-from evaluation.characterbench.calibration.io import prepare_release
+from evaluation.characterbench.calibration.io import prepare_release, serialize_batches
 from evaluation.characterbench.strict_int_invariants import (
     assert_exact_int_object_graph,
     int_kind,
@@ -183,6 +186,53 @@ def test_diagnostic_carries_types_not_values(make_build):
     assert "True" not in message, f"诊断回显了值：{message}"
 
 
+#: 合法的诊断路径语法：`build` 起头，之后只能是 `.标识符`、`.keys()`、`.values()`
+#: 或 `[序数]`。任何被 `repr()` 拼进来的 str key 都带引号，必然违反本式。
+_SAFE_PATH = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*(\(\))?|\[\d+\])*$")
+
+
+def test_no_path_echoes_a_dict_key(build):
+    """**路径本身也不许带值。**
+
+    `MappingRunContext.grouped_candidates` 的 key 是 persona_id。第一版 walker 用
+    `f"{path}[{key!r}]"` 拼路径，于是诊断消息实测长这样：
+
+        …grouped_candidates['persona_context_ec2727'][0].occurrence_count 必须是 int…
+
+    persona_id 是值不是 schema，它会随异常进日志、进 CI 输出。两道断言：语法白名单挡住
+    **任何**被 `repr` 拼进路径的 key（换个夹具、换个带敏感 key 的 dict 依然有效），
+    逐 key 反查钉死本次实测到的那条泄漏。
+    """
+    positions = _positions(build)
+    assert positions, "非空守卫"
+    for position in positions:
+        assert _SAFE_PATH.match(position.path), f"路径含结构以外的内容：{position.path}"
+
+    persona_ids = [k for k in build.context.grouped_candidates if k]
+    assert persona_ids, "夹具里没有 grouped_candidates key，反查会空转"
+    paths = "\n".join(p.path for p in positions)
+    leaked = sorted(k for k in persona_ids if k in paths)
+    assert not leaked, f"{len(leaked)} 个 persona_id 被拼进了诊断路径"
+
+
+def test_dict_keys_are_walked_too(build):
+    """dict 的 key 侧也要遍历——否则"对象图"的定义在 key 处静默截断。
+
+    当前闭包里全部 key 都是 `str`，因此这一支**不新增**任何严格整数位；本条钉的是
+    walker 确实下到了 key 侧，而不是靠"反正现在没有结构体 key"糊过去。用一个显式的
+    结构体 key 探针直接验证，不依赖生产夹具将来是否长出这种形状。
+    """
+    probe = {_HashableProbe(count=True): "value"}
+    with pytest.raises(ValueError, match="count"):
+        assert_exact_int_object_graph(probe, where="probe")
+
+
+class _HashableProbe(NamedTuple):
+    """可做 dict key 的结构体：`NamedTuple` 天然 hashable。"""
+
+    count: int
+
+
 # --------------------------------------------------------------------------
 # 3. Optional[int] 三向：None 放行 / 真 int 放行 / bool 拒绝
 # --------------------------------------------------------------------------
@@ -263,6 +313,51 @@ def test_no_payload_is_assembled_before_the_gate(make_build, monkeypatch):
     with pytest.raises(ValueError, match="bool"):
         prepare_release.prepare_release_artifacts(fresh, PIPELINE_METADATA)
     assert calls == [], "非法对象图在门禁之前就进入了 payload 装配"
+
+
+# --------------------------------------------------------------------------
+# 5. 三个生产入口各自的接线证据
+# --------------------------------------------------------------------------
+
+
+class _SubgateReached(Exception):
+    """具名哨兵。用自定义异常而不是 `ValueError`，是为了不和门禁自己抛的
+    `ValueError` 混淆——否则"入口确实调到了子门禁"和"入口因为别的原因也抛
+    ValueError"这两件事在断言里长得一模一样。"""
+
+
+#: 三个真实生产入口。**不是**再复制三份完整污染场景：性质证据（子门禁自己判得对）
+#: 由上面 13 条行为用例 + M1–M5 承担，这里只回答另一半——**每个入口是否真的接到了
+#: 那个子门禁**。`#67` 第 33 项的教训正是这两半不能互相替代。
+_PRODUCTION_ENTRIES = {
+    "build_calibration_core": lambda build: build_calibration_core([]),
+    "prepare_release_artifacts": lambda build: prepare_release.prepare_release_artifacts(
+        build, PIPELINE_METADATA
+    ),
+    "build_private_batch_payloads_v1": (
+        lambda build: serialize_batches.build_private_batch_payloads_v1(build)
+    ),
+}
+
+
+@pytest.mark.parametrize("entry", sorted(_PRODUCTION_ENTRIES))
+def test_every_production_entry_reaches_the_strict_int_subgate(
+    entry, make_build, monkeypatch
+):
+    """删掉任一入口到 `assert_calibration_core_invariants` 的调用，对应 case 必须转红。
+
+    先拿到干净 build，再换哨兵——顺序反了的话 `make_build()` 自己就会先撞上哨兵。
+    """
+    fresh = make_build()
+
+    def sentinel(root, *, where="root"):
+        raise _SubgateReached(where)
+
+    monkeypatch.setattr(
+        build_calibration_set, "assert_exact_int_object_graph", sentinel
+    )
+    with pytest.raises(_SubgateReached):
+        _PRODUCTION_ENTRIES[entry](fresh)
 
 
 def test_valid_build_still_passes(build):
