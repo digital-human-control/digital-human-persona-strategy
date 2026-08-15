@@ -84,7 +84,7 @@
 | 30 | A3-MC release boundary 对从 `CalibrationCoreBuild` **当前对象图**机械可达的 strict-int positions 执行 exact-int current-state validation；wire ingestion boundary 独立保持 exact-type validation | PASS<br>`#65` 判 `PASS`（误判 / 命题过宽）<br>`2026-08-14` `#67` 改判 `FAIL`<br>`2026-08-15` `#68` B2-A（PR `#72`，merge commit `cb16441`）凭新证据恢复 | test + mutation | `T:test_strict_int_closure.py::test_case_table_equals_mechanical_closure`、`::test_closure_reaches_both_owning_packages`、`::test_the_closure_is_not_empty`、`::test_every_reachable_field_identity_rejects_bool`、`::test_dict_keys_are_walked_too`、`::test_optional_int_allows_none`、`::test_optional_int_allows_real_int`、`::test_optional_int_rejects_bool`、`::test_required_int_rejects_bool`、`::test_int_kind_recognises_both_forms`、`::test_prepare_release_rejects_contaminated_build`、`::test_no_payload_is_assembled_before_the_gate`、`::test_every_production_entry_reaches_the_strict_int_subgate`、`::test_valid_build_still_passes`、`::test_diagnostic_carries_types_not_values`、`::test_no_path_echoes_a_dict_key`；PR `#72` 登记的 8 条互不重复 mutation | **本行是当前状态，不是 `#67` 重审快照。** 改写的是**量词与层次**，不是把标准放低：`#65` 原措辞「全部整数字段拒绝 bool」量词错、层次错，`#67` 的运行时反例 `RuleOutput.occurrence_count = True` 与 `SourceOccurrence.segment_index = True` **ACCEPTED** 证伪的正是那句外推。B2-A 后门禁挂在 `assert_calibration_core_invariants()` 第一条而**不**挂 `__post_init__`——`MappingCandidate` 是 mutable 且 `_dedup()` 在构造后回写 `occurrence_count`，构造瞬间合法证明不了产物装配时仍合法。**本项不声称所有 mutable core 对象永远无法持有 bool**：`MappingCandidate(occurrence_count=True)` 现在仍能作为普通 Python 对象构造出来。闭包口径为 11 个可达结构类型 → 8 个 strict-int 位置，另有 **7 个**位置 `not present at this validation boundary`（**登记不是豁免**）。详见「§B2-A 修复后」与 [`a3_mc_b2a_strict_int_inventory.md`](a3_mc_b2a_strict_int_inventory.md)；`#67` 的改判理由见 §重审 |
 | 31 | `CalibrationRecord` 的**正常构造与 `dataclasses.replace()` 路径**要求 `mapping_risk_flags` 为 exact tuple、成员为 exact str，并且序列属于 `#37` §7.2 冻结的四种 canonical forms | PASS<br>`#65` 判 `PASS`（误判 / 命题过宽）<br>`2026-08-14` `#67` 改判 `FAIL`<br>`2026-08-15` `#68` B2-B（PR `#75`，merge commit `1a15cac`）凭新证据恢复 | test + mutation | `T:test_risk_flags_canonical_form.py::test_canonical_forms_are_derived_from_production_append_order`、`::test_canonical_forms_are_exactly_four_tuples`、`::test_every_canonical_form_is_accepted`、`::test_non_canonical_sequences_are_rejected`、`::test_list_container_is_rejected`、`::test_tuple_subclass_is_rejected`、`::test_str_subclass_member_is_rejected`、`::test_unknown_flag_is_still_rejected`、`::test_mr0_and_flags_must_still_agree`、`::test_replace_reruns_the_canonical_gate`、`::test_scan_recovers_source_order_across_nesting_depths`、`::test_diagnostic_does_not_echo_flag_values`、`::test_diagnostic_does_not_leak_the_member_count`、`::test_mr0_mismatch_diagnostic_does_not_echo_flag_values`；`M:N1`–`M:N13`（PR `#75`；`N13` 针对测试侧 AST 扫描器，**不计作 production mutation**） | **本行是当前状态，不是 `#67` 重审快照。** 改的是**路径范围**：`#65` 原措辞「只接受四种规范序列」不带路径限定，读起来像「任何时刻内存里的 flags 一定规范」；`#67` 的运行时反例（重复项与真逆序均 **ACCEPTED**）证伪的正是那句无限定量词。**本项不声称任意内存状态保持规范**——`object.__setattr__` 仍能绕过 frozen 与 `__post_init__`，B2-A 的 release boundary 门禁只走严格整数位、不看 flags。裁决权威是单一精确闭域 `CANONICAL_RISK_FLAG_FORMS`；闭域**不蕴含** exact 类型（`str` 子类与 `tuple` 子类都会等值命中），因此前置两道**恒等**类型闸 `type(flags) is tuple` 与每个 `type(flag) is str`。`2026-08-15` 另有一处引用订正：`#67` 原记录把 §7.2 已冻结的第四种规范形式误标为「逆序」，**判决不受影响**（重复项反例独立成立），`#67` 保持 `CLOSED / COMPLETED`。详见「§B2-B 修复后」；`#67` 的改判理由见 §重审 |
 | 32 | `candidate_id_digest_v1()` 只调用 `parse_mapping_candidate_id()`，不接收也不需要 `record_persona_id` | PASS | test + mutation | 前半（只调用 parse）：`T:test_candidate_id_digest.py::test_shape_parser_is_the_production_one`、`::test_every_id_passes_through_the_shape_parser`（spy 证明）；后半（不接收）：`T:test_digest_api_boundary.py::test_the_forbidden_keyword_is_not_accepted`、`::test_the_function_takes_exactly_one_input`、`::test_there_is_no_second_positional_slot`、`::test_no_var_positional_or_var_keyword`、`::test_any_unexpected_keyword_is_rejected`、`::test_the_single_input_is_required`；commit `066471e`（`M:A32-1`…`A32-3`） | A14-32 补齐。`M:A32-1` 正是此前能让全部现有测试保持绿的那个错误 API——加一个**未被使用**的可选 `record_persona_id=None`，3 红。冻结的是**能力**不是命名：`::test_any_unexpected_keyword_is_rejected` 确保改叫 `persona_id` 也绕不开 |
-| 33 | `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()` | **FAIL**<br>原判 `PASS`<br>`2026-08-14` 重审改判 | test（**接线证据缺失**） | 原引用：`T:test_candidate_id_contract.py::test_binding_goes_through_the_shape_layer`、`::test_binding_delegates_shape_rejection`；`T:test_build_calibration_set.py::test_every_synthetic_candidate_satisfies_the_id_contract` | 全仓搜索：`validate_mapping_candidate_binding` **生产侧零调用点**，只有定义、注释与直接调它的单测。被证伪的不是「少调一次函数」，而是 `#37` §7.3 冻结的**两层设计整体未接线**——形状层在摘要路径上确实被调用，绑定层在生产中不存在调用者。与第 34 项的区别见 §重审。修复见 `#68` |
+| 33 | `CalibrationRecord` 的正常构造与 `dataclasses.replace()` 路径通过 `__post_init__` 调用 `validate_mapping_candidate_binding()`；`CalibrationCoreBuild` 的 current-state / release 校验在产物装配之前对全部当前记录再次调用**同一个** binding authority | PASS<br>`#65` 判 `PASS`（误判）<br>`2026-08-14` `#67` 改判 `FAIL`<br>`2026-08-15` `#68` B2-C 恢复 | test + mutation | `T:test_candidate_binding_wiring.py::test_both_gates_call_the_same_validator`、`::test_the_core_helper_does_not_reimplement_parsing`、`::test_direct_construction_rejects_mismatched_binding`、`::test_pending_from_candidate_rejects_mismatched_binding`、`::test_replace_reruns_the_binding_gate`、`::test_from_dict_fails_closed_as_wire_decode_error`、`::test_core_invariants_reject_a_tampered_build`、`::test_prepare_release_rejects_a_tampered_build`、`::test_no_payload_is_assembled_before_the_binding_gate`、`::test_the_failure_is_an_assertion_error_not_a_value_error`、`::test_an_exact_type_violation_also_lands_as_assertion_error`、`::test_the_diagnostic_locates_by_ordinal_and_leaks_no_identifier`；反证矩阵 `P0`–`P8` **登记于 PR `#79` 正文**（`P0` 是 zero-mutation 基线，**不是** mutation；`P1`–`P8` 为 8 次生产注入。这里不用 `M:` 前缀：本文件的 `M:` 指 GREEN commit 消息里登记的注入编号，而 `P1`–`P8` 未进入任何 commit 消息） | `#67` 证伪的实测：`validate_mapping_candidate_binding` **生产侧零调用点**，只有定义、延期登记注释与直接调它的单测；被证伪的不是「少调一次函数」，而是 `#37` §7.3 冻结的**两层设计整体未接线**。B2-C 后直接接线点由 `0` 变为 `2`（`schema.py`、`build_calibration_set.py`），core gate 的生产执行入口为 `3`，semantic authority 仍只有 `1` 个函数（身份相等断言钉死）。`P1`/`P2` 双向互不遮蔽，`P8` 精确隔离 `TypeError` 支，零 mutation 基线 `total=0` 故计数无减法。**本项不声称任意构造后内存状态始终合法**——保证的是这类状态在 current-state / release trust boundary 处 fail closed。与第 34 项的区别见 §重审；详见「§B2-C 修复后」 |
 | 34 | 「形状合法但属于另一个 persona」的 ID：绑定层拒绝、形状层放行——两条各有测试 | PASS | test | `T:test_candidate_id_contract.py::test_shape_legal_but_wrong_persona_passes_shape_layer`、`::test_shape_legal_but_wrong_persona_fails_binding_layer`、`::test_layers_are_not_the_same_function` | 第三条正面证明分层未退化成同一个函数 |
 | 35 | 含换行的 ID 在形状层即被拒 | PASS | test | `T:test_candidate_id_contract.py::test_parse_rejects_embedded_newlines`、`::test_shape_layer_uses_fullmatch_not_search`；`T:test_candidate_id_digest.py::test_newline_collision_is_real_and_is_blocked_by_the_shape_layer` | 最后一条先证明 `["a","b"]`/`["a\nb"]` 碰撞真实存在，再证明它被形状层挡住 |
 | 36 | 未排序 `source_occurrences` 被拒 | PASS | test + mutation | `T:test_occurrence_order_gate.py::test_unsorted_occurrences_in_batch1_are_rejected`、`::test_unsorted_occurrences_in_batch2_are_rejected`、`::test_the_gate_rejects_instead_of_silently_sorting`、`::test_core_record_still_accepts_unsorted_occurrences`；`M:E0-A`（静默排序 5 红）、`M:E0-B`（只扫 batch1 1 红） | 2E-0 新增。`test_core_record_still_accepts_unsorted_occurrences` 是「不扩大 core validator 语义」的可证伪形式 |
@@ -130,28 +130,35 @@
 
 ## 计数
 
-**当前汇总（`2026-08-15` `#68` B2-B 合并后）。** 合并 PR `#65` 时本表记录为 `PASS 58`；
+**当前汇总（`2026-08-15` `#68` B2-C 合并后）。** 合并 PR `#65` 时本表记录为 `PASS 58`；
 第 30 / 31 / 33 项于 `2026-08-14` 改判 `FAIL`（`PASS 55`），见下方「§重审」；
 第 30 项于 `2026-08-15` 凭 `#68` B2-A（PR `#72`，merge commit `cb16441`）的新证据恢复
 `PASS`（`PASS 56`），见「§B2-A 修复后」；第 31 项于同日凭 `#68` B2-B（PR `#75`，
-merge commit `1a15cac`）的新证据恢复 `PASS`，见「§B2-B 修复后」。
+merge commit `1a15cac`）的新证据恢复 `PASS`（`PASS 57`），见「§B2-B 修复后」；
+第 33 项于同日凭 `#68` B2-C（PR `#79`，merge commit `86db9c1`）的新证据恢复 `PASS`，
+见「§B2-C 修复后」。
 
 ```
 A 字节确定性     11    PASS 11    FAIL 0    PARTIAL 0
 B 摘要           11    PASS 11    FAIL 0    PARTIAL 0
 C 结构交叉        7    PASS  7    FAIL 0    PARTIAL 0
-D Schema          7    PASS  6    FAIL 1    PARTIAL 0   ← 仅 33 仍 FAIL；30 / 31 已恢复
+D Schema          7    PASS  7    FAIL 0    PARTIAL 0   ← 30 / 31 / 33 已全部恢复
 E Writer          9    PASS  9    FAIL 0    PARTIAL 0
 F 隐私            9    PASS  9    FAIL 0    PARTIAL 0
 G 真实输入        4    PASS  4    FAIL 0    PARTIAL 0
 ------------------------------------------------------
-合计             58    PASS 57    FAIL 1    PARTIAL 0
+合计             58    PASS 58    FAIL 0    PARTIAL 0
                        SKIPPED 0   GAP 0（GAP 单列，不占 checkbox）
 ```
 
-`PASS + FAIL + PARTIAL + SKIPPED + GAP = 57 + 1 + 0 + 0 + 0 = 58` ✓
+`PASS + FAIL + PARTIAL + SKIPPED + GAP = 58 + 0 + 0 + 0 + 0 = 58` ✓
 
-**可勾 `[x]` 的数量 = PASS 数 = 57。**
+**可勾 `[x]` 的数量 = PASS 数 = 58。**
+
+> **`58 / 0` 是本表这 58 条的状态，不是 `#68` 的生命周期状态。`#68` 仍为 `OPEN`**，
+> 原因是 B2-D 未完成：`require_valid_calibration_record()` 所需的 release production
+> wiring 尚未建立（B2-C 合并后实测其生产调用点仍为 `0`）。B2-D 不属于这 58 条，因此
+> 不影响本表计数；**不得因为「0 FAIL」关闭 `#68`**。
 
 三项的正确状态演进是 `FAIL → 修复（#68）→ 新证据 → PASS`，**不是把历史误判覆盖掉**。
 在对应修复**合并进 `dev-persona`** 并交付新证据之前，任何地方都不得把该项重新写成
@@ -159,9 +166,10 @@ G 真实输入        4    PASS  4    FAIL 0    PARTIAL 0
 
 ```
 #68 B2-A（PR #72，已合并 cb16441）   第 30 项 → PASS      当时 56 / 2
-#68 B2-B（PR #75，已合并 1a15cac）   第 31 项 → PASS      当前 57 / 1
-#68 B2-C（未开）                     第 33 项 → 待新证据   届时 58 / 0
-#68 B2-D（未开）                     不在 30/31/33 之内，不是这三项的阻塞条件
+#68 B2-B（PR #75，已合并 1a15cac）   第 31 项 → PASS      当时 57 / 1
+#68 B2-C（PR #79，已合并 86db9c1）   第 33 项 → PASS      当前 58 / 0
+#68 B2-D（未开）                     不在 30/31/33 之内，不是这三项的阻塞条件；
+                                     但它是 #68 的验收内容，#68 因此仍为 OPEN
 ```
 
 **恢复 `PASS` 时必须同时改写命题，不能只翻状态。** 第 30 项原措辞「全部整数字段拒绝
@@ -326,7 +334,8 @@ B2-A 不触碰这两项：第 31 项是 `mapping_risk_flags` 规范形式（`#68
 正是为了防止这种连带推断。
 
 > 本节记录的是 **B2-A 合并当时**的边界，不回改。后续：第 31 项已于同日由 B2-B（PR `#75`）
-> 凭新证据恢复 `PASS`，见下一节；第 33 项仍为 `FAIL`。
+> 凭新证据恢复 `PASS`，见下一节；第 33 项已于同日由 B2-C（PR `#79`）凭新证据恢复 `PASS`，
+> 见「§B2-C 修复后」。
 
 ---
 
@@ -377,11 +386,92 @@ representation；序列化时的 `list(...)` 归一化恰好**掩盖**了这个�
 的第一个 commit 订正并留痕。**第 31 项当时的 `FAIL` 判决不受影响**：重复项反例独立成立。
 `#67` 保持 `CLOSED / COMPLETED` 不重开，§7.2 合同不改。
 
-### 第 33 项仍为 `FAIL`
+### B2-B 合并当时：第 33 项仍为 `FAIL`
 
 第 33 项是 `validate_mapping_candidate_binding()` 的生产接线（`#68` B2-C），B2-B 不触碰它。
 **不得**因为第 30 / 31 两项相继恢复就推断接线支也已改善——那正是当初把三项分成两支要防的
 连带推断。
+
+> 本节记录的是 **B2-B 合并当时**的边界，不回改。后续：第 33 项已于同日由 B2-C（PR `#79`，
+> merge commit `86db9c1`）凭新证据恢复 `PASS`，见下一节。当时的「不得连带推断」在当时成立，
+> 且它要防的正是**未经接线证据就翻状态**——B2-C 交付的恰恰是接线证据本身，不是连带推断。
+
+## B2-C 修复后（`2026-08-15`）—— 第 33 项恢复 `PASS`，命题同时收紧
+
+`#68` B2-C（PR `#79`，merge commit `86db9c1`）已合并进 `dev-persona`。第 33 项据此恢复
+`PASS`，`§14` 汇总变为 **58 PASS / 0 FAIL**。与第 30 / 31 项同理，**恢复不是回到原命题**。
+
+### 命题的改写
+
+```
+原命题（#65 登记，#67 证伪）
+    CalibrationRecord 校验走 validate_mapping_candidate_binding()
+
+新命题（#79 交付并证明）
+    CalibrationRecord 的正常构造与 dataclasses.replace() 路径通过 __post_init__ 调用
+    validate_mapping_candidate_binding()；CalibrationCoreBuild 的 current-state /
+    release 校验在产物装配之前对全部当前记录再次调用同一个 binding authority。
+    删除任一条生产接线，对应的验收组独立转红。
+```
+
+原措辞只说「走 validator」，既没说**哪条路径**走，也没说**什么时候**走；`#67` 实测生产侧
+零调用点，整句因此落空。新措辞把两个 trust boundary 写死，并且是**边界级**而不是时刻级的。
+
+**否定范围（与命题同等重要）**：本项**不**声称任意构造后内存状态始终合法。绕过正常构造
+机制产生的非法状态可以存在；本项保证的是这些状态在进入 `CalibrationCoreBuild` 的
+current-state / release trust boundary 时被重新校验并 fail closed。已实测的绕过方式见下方
+evidence note——**那是举例，不是穷举**，主命题不依赖「绕过方式只有这几种」。
+
+### 三个数字必须分开记
+
+```
+semantic authority                    = 1
+    validate_mapping_candidate_binding()
+
+直接 binding production wiring points = 2
+    CalibrationRecord.__post_init__
+    _assert_record_candidate_bindings()
+
+current-state gate 的生产执行入口     = 3
+    build_calibration_core()                  构建后自检
+    prepare_release_artifacts()               release 入口
+    build_private_batch_payloads_v1()         payload 装配内部复检
+```
+
+不要合并成「5 个接线点」或读成「3 个 validator」。后两个执行入口都经过同一道 core gate，
+属于加强的防线；authority 始终只有一个函数，由 `T:test_candidate_binding_wiring.py::test_both_gates_call_the_same_validator`
+以**对象身份相等**（`is`）钉死，而不是「两边行为看起来一样」。
+
+### 新证据
+
+| | |
+| --- | --- |
+| 缺口实测 | `dev-persona@77f6056` 上全仓搜索 `validate_mapping_candidate_binding`：**生产侧调用点 = 0**，只有定义、延期登记注释与直接调它的单元测试。`io/candidate_authority.py:40` 与 `io/ingestion.py:46/172` 的提及是明确留给 `#68` 的职责登记，不是接线 |
+| 接线后实测 | 直接生产接线点 = 2（`schema.py`、`build_calibration_set.py`），由 `#79` 的第三 commit 一并订正过前态措辞 |
+| 单一权威 | `T:test_candidate_binding_wiring.py::test_both_gates_call_the_same_validator` 断 `build_calibration_set.validate_mapping_candidate_binding is schema_module.validate_mapping_candidate_binding`；`::test_the_core_helper_does_not_reimplement_parsing` 用 AST + 源码扫描禁止当前状态门禁自带正则或 ID 切分 |
+| C1 四条构造路径 | 直接构造 / `pending_from_candidate` / `dataclasses.replace` / `from_dict`。`from_dict` 的外部预期断 `WireDecodeError` 而**不**断底层文本——core 的 `ValueError` 在 wire 边界被统一包装，断文本等于把 wire 诊断合同焊死在 core 消息上 |
+| C2 当前状态 | 反例必须**先合法构造、再篡改**：直接构造非法记录测的是 C1，证明不了 build / release 自己承重。`::test_no_payload_is_assembled_before_the_binding_gate` 用 spy 证明被污染的 build 在门禁之前没有进入任何 payload 装配 |
+| 错误类别归一 | validator 抛 `ValueError`（`mapping_candidate_id` 非 exact `str` 时抛 `TypeError`），C2 统一重抛 `AssertionError` 与本层其余 11 处一致。两条捕获分支**各有判别性用例**：`ValueError` 支断 `ValueError`，`TypeError` 支由 `str` 子类 sentinel 驱动——它保持 `==` 与 `hash`，只破坏 `type(x) is str`，因此能且只能在最后那道门上失败（改取值会先被「记录顺序不一致」拒掉，根本走不到绑定门禁） |
+| 反证矩阵 | `P0`–`P8` 共 **8 次生产注入**（`P1`–`P8`）**+ 1 次零 mutation 基线**（`P0`，本身不是 mutation），登记于 PR `#79` 正文——未进入 commit 消息，因此逐项表不用 `M:` 前缀引用它们。**零 mutation 基线 `total=0`**，因此全部计数未经任何减法。互不遮蔽两个方向都实测：`P1` 删 C1 → 转红的 4 条全在构造组、C2 那 6 条全绿；`P2` 删 C2 → 转红的 6 条全在 C2 组、构造组 4 条全绿。`P8` 从捕获里去掉 `TypeError` → **只**红 sentinel 那一条 |
+| 诊断卫生 | 只报序数 `[index]`，不附 `mapping_candidate_id` / `persona_id` / 记录内容——ID 内嵌明文角色名。chained `__cause__` 同样受约束：只含字段名、类型名与段数，不回显取值 |
+
+> **evidence note（举例，非穷举）**：已实测可绕过正常构造机制的方式包括
+> `object.__setattr__`、直接写 `record.__dict__`（`CalibrationRecord` 无 `__slots__`）、
+> `copy.deepcopy` 与 pickle（dataclass 走 `__reduce_ex__` 恢复 `__dict__`，不经 `__init__`）。
+> 列出它们是为了说明**残留面真实存在**，不是为了声称只有这四种——主命题按 trust boundary
+> 表述，正是为了不依赖这类否定全称。
+
+### 一条测试的强度要降级登记
+
+`::test_a_legal_build_still_passes` 是**正向回归 / 幂等确认**，不计入 C2 独立承重的用例数。
+理由：`build_calibration_core()` 在 `:266` 已经跑过同一道门禁，fixture 返回时必然已通过，
+显式的第二次调用不可能失败。真正承重的是 `P2` 删除 C2 接线后转红的那 6 条负向证据。
+
+### B2-C 合并当时：`#68` 仍为 `OPEN`
+
+B2-C 不触碰 B2-D。`require_valid_calibration_record()` 所需的 release production wiring
+尚未建立——B2-C 合并后实测其生产调用点仍为 `0`。B2-D 不属于 §14 的 58 条，因此
+**`58 / 0` 不能被读成 `#68` 已完成**。
 
 ## Non-blocking gaps discovered during PR3 acceptance
 
