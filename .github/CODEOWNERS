@@ -16,3 +16,10 @@
 
 # 仓库协作规则与自动化配置由总负责人维护。
 /.github/                   @hn666
+
+# A3-MC 校准与评测链由总负责人维护，含其测试与设计/证据文档。
+# 三条必须排在 /tests/ 与默认 `*` 之后：CODEOWNERS 以**最后**匹配的规则为准，
+# 写在前面会被 /tests/ 覆盖回共同域，等于没写。
+/evaluation/                @hn666
+/tests/evaluation/          @hn666
+/docs/characterbench/       @hn666
