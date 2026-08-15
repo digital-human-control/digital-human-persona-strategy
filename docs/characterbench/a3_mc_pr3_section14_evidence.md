@@ -318,7 +318,7 @@ production wiring」证据错配。
 
 口径与逐条依据见 [`a3_mc_b2a_strict_int_inventory.md`](a3_mc_b2a_strict_int_inventory.md)。
 
-### 第 31 / 33 项仍为 `FAIL`
+### B2-A 合并当时：第 31 / 33 项仍为 `FAIL`
 
 B2-A 不触碰这两项：第 31 项是 `mapping_risk_flags` 规范形式（`#68` B2-B），第 33 项是
 `validate_mapping_candidate_binding()` 的生产接线（`#68` B2-C）。**不得**因为第 30 项恢复
@@ -357,10 +357,10 @@ boundary 门禁又只走严格整数位、不看 flags。因此本项**不**声�
 | 缺口实测 | `dev-persona@9971b69` 上真逆序 `("context_dependent", "persona_resolution_pending")`、重复项 ×2、超长元数、`list` 容器**五种全部 ACCEPTED** |
 | 裁决权威 | 单一精确闭域 `CANONICAL_RISK_FLAG_FORMS`（四个 exact tuple）。分类器 `_non_canonical_category()` 只在判定非法**之后**调用，不参与裁决——否则会退化成四条各自演化的散规则 |
 | 闭域不蕴含 exact 类型 | 实测 `(FlagStr("context_dependent"),)` 与 `FlagTuple(("context_dependent",))` **都**等值命中闭域（`in` 走 `==`，子类等值且同 hash），与 `True == 1` 同类。因此前置两道**恒等**类型闸：`type(flags) is tuple`、每个 `type(flag) is str`，不用 `isinstance` |
-| 判别性输入 | 成员类型闸的唯一有效反例是 `str` 子类 sentinel。`(True,)` 会被既有 unknown-value 检查顺带拒掉，删掉真正的成员类型检查后它仍绿——那是 collateral green |
+| 判别性输入 | 成员类型闸的反例必须**同时**满足三条：`type(x) is not str`、`x == 合法 flag`、`hash(x) == hash(合法 flag)`——前者是待证违规，后两条让它绕过既有 unknown-value gate 与闭域 equality。`str` 子类 sentinel 是最直接的一类构造，**不是唯一**一类（实测一个自定义 `__eq__` / `__hash__` 的非 `str` 类同样成立）。`(True,)` 不满足该条件：它会先被 unknown-value gate 顺带拒掉，删掉真正的成员类型检查后仍绿——那是 collateral green |
 | 闭合断言 | AST 扫描 `mapping_risk_tier()` 的 `flags.append()` **源码顺序**，断言闭域等于该顺序的保序子序列全集。顺序取自 `(lineno, col_offset)` 而非 `ast.walk()` 的产出顺序——实测 CPython 3.13.5 的 BFS 在两条 append 深度不同时会给出倒序 |
 | 门禁位置 | `CalibrationRecord.__post_init__`。这次可以挂构造瞬间：该类型 frozen、生产侧零构造后回写、`dataclasses.replace()` 会重跑 `__post_init__`（`io/ingestion.py` 的 annotation 回填走的正是这条） |
-| 反证矩阵 | 十三条互不重复的 mutation 全部转红，还原后基线全绿。其中扩域型 N7 / N8 分别证明 canonical order 与 duplicate rejection **有区分度**——删除型 mutation 会让两者同时转红，证明不了各自有效 |
+| 反证矩阵 | 共 **13 次反证注入**：N1–N12 针对被验收的行为 / 实现，N13 专门针对测试侧的 AST 顺序扫描器，**N13 不计作 production mutation**。全部按预期转红，还原后基线全绿。其中扩域型 N7 / N8 分别证明 canonical order 与 duplicate rejection **有区分度**——删除型 mutation 会让两者同时转红，证明不了各自有效 |
 | 诊断卫生 | 非法 flags 只报字段名 / 非规范类别 / 实得容器或成员类型名，不回显取值，也不回显成员数 |
 
 `list` 容器的口径要精确：`to_dict()` 走 `list(self.mapping_risk_flags)`，list 与 tuple 产出
