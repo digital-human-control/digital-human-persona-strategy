@@ -82,7 +82,7 @@
 | # | §14 item | Status | Evidence type | Exact evidence | Note |
 | --- | --- | --- | --- | --- | --- |
 | 30 | 全部整数字段拒绝 bool（`type(v) is int`） | **FAIL**<br>原判 `PASS`<br>`2026-08-14` 重审改判 | test（**性质证据被证伪**） | 原引用：`T:test_batch_bundle_entries.py::test_bool_record_count_is_rejected`；`T:test_private_batch_assembly.py::test_record_count_is_a_real_int_not_bool`；`T:test_annotation_preview0.py::test_counts_are_real_ints_not_bools`；`T:test_privacy_schema_gate.py`（`_require_exact_keys` 路径） | 运行时反例：`RuleOutput.occurrence_count = True`、`SourceOccurrence.segment_index = True` 均 **ACCEPTED**。原证据只覆盖三处计数字段，被外推成「全部整数字段」。详见 §重审。修复见 `#68` |
-| 31 | `mapping_risk_flags` 只接受四种规范序列 | **FAIL**<br>原判 `PASS`<br>`2026-08-14` 重审改判 | test（**性质证据被证伪**） | 原引用：`T:test_schema.py::test_valid_risk_flags_matches_what_mapping_risk_tier_can_emit`、`::test_direct_construction_enforces_post_init_guards` | 运行时反例：重复项 `("context_dependent", "context_dependent")`、逆序 `("persona_resolution_pending", "context_dependent")` 均 **ACCEPTED**。`__post_init__` 只拒未知取值并强制 `MR0 ⟺ flags 非空`，**从不检查规范形式**。原引用的反向核对命题（两侧副本未漂移）本身仍成立，但它不蕴含本项。详见 §重审。修复见 `#68` |
+| 31 | `mapping_risk_flags` 只接受四种规范序列 | **FAIL**<br>原判 `PASS`<br>`2026-08-14` 重审改判 | test（**性质证据被证伪**） | 原引用：`T:test_schema.py::test_valid_risk_flags_matches_what_mapping_risk_tier_can_emit`、`::test_direct_construction_enforces_post_init_guards` | 运行时反例：重复项 `("context_dependent", "context_dependent")`、真逆序 `("context_dependent", "persona_resolution_pending")` 均 **ACCEPTED**（`2026-08-15` 订正，见 §重审的订正说明——原记录把 §7.2 已冻结的第四种规范形式误标为逆序，判决不变）。`__post_init__` 只拒未知取值并强制 `MR0 ⟺ flags 非空`，**从不检查规范形式**。原引用的反向核对命题（两侧副本未漂移）本身仍成立，但它不蕴含本项。详见 §重审。修复见 `#68` |
 | 32 | `candidate_id_digest_v1()` 只调用 `parse_mapping_candidate_id()`，不接收也不需要 `record_persona_id` | PASS | test + mutation | 前半（只调用 parse）：`T:test_candidate_id_digest.py::test_shape_parser_is_the_production_one`、`::test_every_id_passes_through_the_shape_parser`（spy 证明）；后半（不接收）：`T:test_digest_api_boundary.py::test_the_forbidden_keyword_is_not_accepted`、`::test_the_function_takes_exactly_one_input`、`::test_there_is_no_second_positional_slot`、`::test_no_var_positional_or_var_keyword`、`::test_any_unexpected_keyword_is_rejected`、`::test_the_single_input_is_required`；commit `066471e`（`M:A32-1`…`A32-3`） | A14-32 补齐。`M:A32-1` 正是此前能让全部现有测试保持绿的那个错误 API——加一个**未被使用**的可选 `record_persona_id=None`，3 红。冻结的是**能力**不是命名：`::test_any_unexpected_keyword_is_rejected` 确保改叫 `persona_id` 也绕不开 |
 | 33 | `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()` | **FAIL**<br>原判 `PASS`<br>`2026-08-14` 重审改判 | test（**接线证据缺失**） | 原引用：`T:test_candidate_id_contract.py::test_binding_goes_through_the_shape_layer`、`::test_binding_delegates_shape_rejection`；`T:test_build_calibration_set.py::test_every_synthetic_candidate_satisfies_the_id_contract` | 全仓搜索：`validate_mapping_candidate_binding` **生产侧零调用点**，只有定义、注释与直接调它的单测。被证伪的不是「少调一次函数」，而是 `#37` §7.3 冻结的**两层设计整体未接线**——形状层在摘要路径上确实被调用，绑定层在生产中不存在调用者。与第 34 项的区别见 §重审。修复见 `#68` |
 | 34 | 「形状合法但属于另一个 persona」的 ID：绑定层拒绝、形状层放行——两条各有测试 | PASS | test | `T:test_candidate_id_contract.py::test_shape_legal_but_wrong_persona_passes_shape_layer`、`::test_shape_legal_but_wrong_persona_fails_binding_layer`、`::test_layers_are_not_the_same_function` | 第三条正面证明分层未退化成同一个函数 |
@@ -201,8 +201,25 @@ bool」本身就是被 `#67` 证伪的那句过宽命题；只翻状态而保留
 | --- | --- |
 | 命题声称 | `mapping_risk_flags` **只**接受四种规范序列 |
 | 原证据实际证明 | 某些非法 flags 会被拒绝；且 mapping 侧可产出集合与 calibration 侧副本未漂移 |
-| 运行时反例 | 重复项 `("context_dependent", "context_dependent")` → ACCEPTED；逆序 `("persona_resolution_pending", "context_dependent")` → ACCEPTED |
+| 运行时反例 | 重复项 `("context_dependent", "context_dependent")` → ACCEPTED；真逆序 `("context_dependent", "persona_resolution_pending")` → ACCEPTED（`2026-08-15` 订正，原记录此处有误，见下方订正说明） |
 | 缺口 | `CalibrationRecord.__post_init__` 只做两件事：拒绝**未知取值**、强制 `MR0 ⟺ flags 非空`。它**从不检查规范形式**。「某些非法被拒」不蕴含「所有非规范表示被拒」 |
+
+> **`2026-08-15` B2-B 开工复核的事实订正 —— 判决不变，只订正被引用的反例。**
+>
+> 本节原先写「逆序 `("persona_resolution_pending", "context_dependent")` → ACCEPTED」。
+> 那个 tuple 是 `#37` §7.2 冻结的**第四种规范形式**，不是逆序——§7.2 的顺序取自生产实现
+> （`mapping_risk_tier()` 先 append `persona_resolution_pending`、后 `context_dependent`），
+> 它本身合法，被接受是正确行为。
+>
+> 真实逆序是 `("context_dependent", "persona_resolution_pending")`，在
+> `dev-persona@9971b69` 上实测同样 **ACCEPTED**。
+>
+> **第 31 项的 `FAIL` 判决因此不变**，且不依赖这一处订正：重复项反例独立成立，
+> `#37` §7.2 正文自己也写了「当前实现只检查未知集合，实测接受
+> `("context_dependent", "context_dependent")`」。
+>
+> 这是订正引用事实，**不是翻案，也不是覆盖重审结论**。`#67` 保持 `CLOSED / COMPLETED`，
+> 不重开；§7.2 合同不改。原表述保留在本说明里，不静默替换。
 
 ### 第 33 项 —— 接线证据缺失
 

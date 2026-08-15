@@ -24,6 +24,91 @@ from evaluation.characterbench.mapping.source_occurrence import SourceOccurrence
 # mapping_risk_tier() 真正能产出的集合上，这样这份副本不会静默漂移。
 VALID_RISK_FLAGS = frozenset({"context_dependent", "persona_resolution_pending"})
 
+#: `#37` §7.2 冻结的四种规范序列，**唯一裁决权威**。顺序取自生产实现：
+#: `mapping_risk_tier()` 先 `append("persona_resolution_pending")`、后
+#: `append("context_dependent")`。
+#:
+#: 用「必须是且只能是这四个 exact tuple」而不是「去重 + 顺序 + 未知值 + 成员类型」四条
+#: 分立规则：四条规则会各自演化并漂移，闭域只有一份事实。
+#: `test_risk_flags_canonical_form.py::test_canonical_forms_are_derived_from_production_append_order`
+#: 用 AST 扫描把本常量绑回生产 append 顺序——生产侧调换两条 append 的先后时，本表若不同步
+#: 就会静默变成描述「逆序」，那条断言先红。
+#:
+#: **闭域不蕴含 exact 类型。** `in` 走 `==`，实测 `str` / `tuple` 子类都会等值命中本表，
+#: 因此校验必须前置 `type(v) is tuple` 与每个成员 `type(f) is str` 两道恒等类型闸。
+CANONICAL_RISK_FLAG_FORMS: tuple[tuple[str, ...], ...] = (
+    (),
+    ("persona_resolution_pending",),
+    ("context_dependent",),
+    ("persona_resolution_pending", "context_dependent"),
+)
+
+
+def _non_canonical_category(flags: tuple[str, ...]) -> str:
+    """给人看的**类别**，不回显取值。只在已判定非法之后调用，不参与裁决。
+
+    分类器和裁决权威是两件事：能不能通过只由 `CANONICAL_RISK_FLAG_FORMS` 决定，这里
+    只回答「哪一类不规范」。把分类逻辑写进裁决会立刻退化成四条各自演化的散规则——
+    那正是 §7.2 采精确闭域要避免的。
+
+    **三条分支是完备的**，不需要再附带成员数之类的输入派生量：合法取值只有两个，因此
+    「取值全合法且互不重复」的 tuple 长度必 ≤ 2，这样的 tuple 里唯一落在闭域之外的就是
+    真逆序。第三条分支 ⟺ 真逆序，没有兜底残余。
+    """
+    if set(flags) - VALID_RISK_FLAGS:
+        return "含合法集合之外的取值"
+    if len(set(flags)) != len(flags):
+        return "含重复成员"
+    return "取值合法且互不重复，但顺序不是冻结的规范顺序"
+
+
+def _assert_canonical_risk_flags(flags: object) -> None:
+    """`mapping_risk_flags` 必须**是且只能是** `CANONICAL_RISK_FLAG_FORMS` 里的某一个。
+
+    三道检查，各自独立可证伪，缺一不可：
+
+    ```
+    1  type(flags) is tuple      容器形态    tuple 子类同样拒绝
+    2  每个 type(flag) is str    成员类型    str 子类同样拒绝
+    3  flags in 闭域             规范序列    重复 / 真逆序 / 未知取值 / 元数
+    ```
+
+    **第 3 道不蕴含前两道。** `in` 走 `==`，实测
+    `(FlagStr("context_dependent"),) in CANONICAL_RISK_FLAG_FORMS` 与
+    `FlagTuple(("context_dependent",)) in CANONICAL_RISK_FLAG_FORMS` **都为真**——子类
+    等值且同 hash，闭域分辨不出来。这与 `True == 1` 让 bool 冒充 int 是同一类问题，
+    因此用 `type(v) is T` 恒等判定，不用 `isinstance`。
+
+    第 1 道还必须排在最前：闭域是 tuple 序列，`list not in` 虽不报错但会落到第 3 道，
+    诊断就会说「顺序不对」而不是「容器形态不对」。
+
+    容器形态这一条**不影响当前产物字节**：`to_dict()` 走 `list(self.mapping_risk_flags)`，
+    list 与 tuple 序列化出同一份 JSON。正因为字节层发现不了这个非法 core 状态——
+    序列化时的 `list(...)` 归一化恰好把它掩盖掉——才必须在这里 fail closed。
+
+    **诊断只报字段名 / 非规范类别 / 实得容器或成员类型名（`#68` 冻结的边界）。** 初版第 3
+    道还带了「（成员数 N）」，已删：成员数是输入派生量，不在那份 allowlist 内，而
+    `_non_canonical_category()` 的三条分支本就完备，它对定位没有任何增量。第 2 道保留
+    `[index]` 是另一回事——那是**定位序数**不是输入内容，与 B2-A「路径用序数而不是真实
+    key」同一口径，且多成员时没有它说不清是哪一位失败。
+    """
+    if type(flags) is not tuple:
+        raise ValueError(
+            "CalibrationRecord.mapping_risk_flags 的容器形态非法：必须是 tuple，"
+            f"实得 {type(flags).__name__}"
+        )
+    for index, flag in enumerate(flags):
+        if type(flag) is not str:
+            raise ValueError(
+                f"CalibrationRecord.mapping_risk_flags[{index}] 的成员类型非法："
+                f"必须是 str，实得 {type(flag).__name__}"
+            )
+    if flags not in CANONICAL_RISK_FLAG_FORMS:
+        raise ValueError(
+            "CalibrationRecord.mapping_risk_flags 不是 `#37` §7.2 冻结的四种规范序列之一："
+            f"{_non_canonical_category(flags)}"
+        )
+
 
 # ---------------------------------------------------------------------------
 # mapping_candidate_id 的两层校验（#37 §7.3）
@@ -429,20 +514,21 @@ class CalibrationRecord:
                 f"实际为 {self.mapping_risk_tier!r}"
             )
 
-        unknown_flags = set(self.mapping_risk_flags) - VALID_RISK_FLAGS
-        if unknown_flags:
-            raise ValueError(
-                f"CalibrationRecord.mapping_risk_flags 含未知取值 {sorted(unknown_flags)}，"
-                f"合法集合为 {sorted(VALID_RISK_FLAGS)}"
-            )
+        # 精确 canonical form 闭域，取代原来「只拒未知取值」的半道门（`#68` B2-3）。
+        # 原实现实测接受重复项、真逆序、超长元数与 list 容器——语义相同的记录因此
+        # 存在多种 core 表示。
+        _assert_canonical_risk_flags(self.mapping_risk_flags)
 
         # MR0 ⟺ flags 非空。mapping_risk_tier() 里 MR0 只在 `if flags:` 分支
         # 返回，其余分支走到时 flags 恒为空——两者各自合法但互相矛盾的记录，
         # 描述的是规则根本产不出来的状态，只可能来自手改或错误的反序列化。
         if (self.mapping_risk_tier == "MR0") != bool(self.mapping_risk_flags):
+            # 只报两侧的**形状**，不回显 flag 取值（`#68` 冻结的诊断边界）。原消息把
+            # `list(self.mapping_risk_flags)` 整个放进异常里。
             raise ValueError(
                 "CalibrationRecord 的 MR0 与 mapping_risk_flags 必须同时成立："
-                f"tier={self.mapping_risk_tier!r} flags={list(self.mapping_risk_flags)}"
+                f"mapping_risk_tier {'是' if self.mapping_risk_tier == 'MR0' else '不是'} MR0，"
+                f"mapping_risk_flags {'非空' if self.mapping_risk_flags else '为空'}"
             )
 
         if self.rule_output.occurrence_count != len(self.source_occurrences):
