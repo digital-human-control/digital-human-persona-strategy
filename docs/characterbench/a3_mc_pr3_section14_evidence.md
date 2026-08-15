@@ -130,28 +130,42 @@
 
 ## 计数
 
-**当前汇总（`2026-08-14` 证据重审后）。** 合并 PR `#65` 时本表记录为 `PASS 58`；
-第 30 / 31 / 33 项于 `2026-08-14` 改判 `FAIL`，见下方「§重审」。
+**当前汇总（`2026-08-15` `#68` B2-A 合并后）。** 合并 PR `#65` 时本表记录为 `PASS 58`；
+第 30 / 31 / 33 项于 `2026-08-14` 改判 `FAIL`（`PASS 55`），见下方「§重审」；
+第 30 项于 `2026-08-15` 凭 `#68` B2-A（PR `#72`，merge commit `cb16441`）的新证据恢复
+`PASS`，见「§B2-A 修复后」。
 
 ```
 A 字节确定性     11    PASS 11    FAIL 0    PARTIAL 0
 B 摘要           11    PASS 11    FAIL 0    PARTIAL 0
 C 结构交叉        7    PASS  7    FAIL 0    PARTIAL 0
-D Schema          7    PASS  4    FAIL 3    PARTIAL 0   ← 30 / 31 / 33
+D Schema          7    PASS  5    FAIL 2    PARTIAL 0   ← 31 / 33 仍 FAIL；30 已恢复
 E Writer          9    PASS  9    FAIL 0    PARTIAL 0
 F 隐私            9    PASS  9    FAIL 0    PARTIAL 0
 G 真实输入        4    PASS  4    FAIL 0    PARTIAL 0
 ------------------------------------------------------
-合计             58    PASS 55    FAIL 3    PARTIAL 0
+合计             58    PASS 56    FAIL 2    PARTIAL 0
                        SKIPPED 0   GAP 0（GAP 单列，不占 checkbox）
 ```
 
-`PASS + FAIL + PARTIAL + SKIPPED + GAP = 55 + 3 + 0 + 0 + 0 = 58` ✓
+`PASS + FAIL + PARTIAL + SKIPPED + GAP = 56 + 2 + 0 + 0 + 0 = 58` ✓
 
-**可勾 `[x]` 的数量 = PASS 数 = 55。**
+**可勾 `[x]` 的数量 = PASS 数 = 56。**
 
 三项的正确状态演进是 `FAIL → 修复（#68）→ 新证据 → PASS`，**不是把历史误判覆盖掉**。
-在 `#68` 交付新证据之前，任何地方都不得把这三项重新写成 `PASS`。
+在对应修复**合并进 `dev-persona`** 并交付新证据之前，任何地方都不得把该项重新写成
+`PASS`；`#68` 已拆成四个独立 PR，因此**逐项回填、不等四档齐备**：
+
+```
+#68 B2-A（PR #72，已合并 cb16441）   第 30 项 → PASS      当前 56 / 2
+#68 B2-B（未开）                     第 31 项 → 待新证据   届时 57 / 1
+#68 B2-C（未开）                     第 33 项 → 待新证据   届时 58 / 0
+#68 B2-D（未开）                     不在 30/31/33 之内，不是这三项的阻塞条件
+```
+
+**恢复 `PASS` 时必须同时改写命题，不能只翻状态。** 第 30 项原措辞「全部整数字段拒绝
+bool」本身就是被 `#67` 证伪的那句过宽命题；只翻状态而保留原措辞，等于宣称它已被证明，
+会把刚纠正的 overclaim 原样复活。
 
 `#43` 是最后关闭的一项：本地 Windows 拿不到 symlink 权限，该缺口由 ubuntu-latest 上的
 实跑关闭，而不是由「语义等价所以算过」关闭。达成条件已经满足，见下节。
@@ -245,6 +259,51 @@ production wiring」证据错配。
 - 发现第四条同类证据错配。
 
 ---
+
+---
+
+## B2-A 修复后（`2026-08-15`）—— 第 30 项恢复 `PASS`，命题同时收紧
+
+`#68` B2-A（PR `#72`，merge commit `cb16441`）已合并进 `dev-persona`。第 30 项据此恢复
+`PASS`。**恢复不是回到原命题**——原命题就是被证伪的那一句。
+
+### 命题的改写
+
+```
+原命题（#65 登记，#67 证伪）
+    全部整数字段拒绝 bool（type(v) is int）
+
+新命题（#72 交付并证明）
+    A3-MC release boundary 对从 CalibrationCoreBuild 当前对象图机械可达的
+    strict-int positions 执行 exact-int current-state validation；
+    wire ingestion boundary 独立保持 exact-type validation
+```
+
+改的是**量词与层次**，不是把验收标准悄悄放低：原措辞的量词（「全部整数字段」）与层次
+（跨 wire / core 两层）本身就是错的，`MappingCandidate(occurrence_count=True)` 现在**仍能**
+作为普通 Python 对象构造出来。本项**不**声称所有 mutable core 对象永远无法持有 bool。
+历史必须完整保留，才看得出这次改写的理由。
+
+### 新证据
+
+| | |
+| --- | --- |
+| 闭包口径 | root = `CalibrationCoreBuild`，两级机械派生 → 11 个可达结构类型 → **8 个** strict-int 位置。派生用 `typing.get_type_hints()` 而非 `field.type` |
+| 闭合断言 | `test_case_table_equals_mechanical_closure`：case 集合与活对象图逐字相等。少一个是漏测，多一个是清单没跟上删改，两个方向都红 |
+| 逐位置证据 | 8 个字段身份**逐一**在构造之后污染，每次重建干净 build；不抽样——抽样正是第 30 项的病根 |
+| 门禁位置 | `assert_calibration_core_invariants()` 第一条。**不**挂 `__post_init__`：`MappingCandidate` 是 mutable 且 `_dedup()` 在构造后回写 `occurrence_count`，构造瞬间合法证明不了产物装配时仍合法 |
+| fail-stop | `test_no_payload_is_assembled_before_the_gate`：非法对象图在产生**任何** payload 之前被截断，不是「最终某处会发现」 |
+| 反证矩阵 | 八条互不重复的 mutation 全部转红，还原后基线全绿 |
+| 未覆盖面 | 另有 **7 个** strict-int 位置 `not present at this validation boundary`——成因分三类（晚于门禁生成 / 早于门禁消费 / 反方向管线），**是登记不是豁免**，也未验证其应属边界的守卫强度 |
+
+口径与逐条依据见 [`a3_mc_b2a_strict_int_inventory.md`](a3_mc_b2a_strict_int_inventory.md)。
+
+### 第 31 / 33 项仍为 `FAIL`
+
+B2-A 不触碰这两项：第 31 项是 `mapping_risk_flags` 规范形式（`#68` B2-B），第 33 项是
+`validate_mapping_candidate_binding()` 的生产接线（`#68` B2-C）。**不得**因为第 30 项恢复
+就顺势推断另外两项也已改善——三项当初被分成「性质证据被证伪 ×2 / 接线证据缺失 ×1」两支，
+正是为了防止这种连带推断。
 
 ## Non-blocking gaps discovered during PR3 acceptance
 
