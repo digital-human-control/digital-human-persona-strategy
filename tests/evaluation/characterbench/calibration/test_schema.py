@@ -69,9 +69,16 @@ def test_record_to_dict_is_exactly_the_frozen_template(make_candidate):
     # 这一条就退化成永远看不出差别的断言。persona_id 与 character_name 也刻意
     # 不同——它们相等时，把这两个字段对调是不可观测的，而 persona_id 正是 PR3
     # 要哈希后发布的那个字段，写成角色名等于把角色名单公开出去。
+    #
+    # `2026-08-15`（`#68` B2-B）：本夹具原先写成
+    # ["context_dependent", "persona_resolution_pending"]——**逆序**。`#37` §7.2 冻结的
+    # 第四种规范形式是 ("persona_resolution_pending", "context_dependent")，顺序取自
+    # 生产实现 mapping_risk_tier() 的两条 append 先后。这份手写夹具早已漂进非规范表示，
+    # 而此前没有任何门禁发现——它本身就是第 31 项缺陷的又一个证据。canonical form 闭域
+    # 上线后本条转红，按规范顺序订正；夹具"给两个 flag 让断言不退化"的用意不变。
     candidate = make_candidate(
         mapping_risk_tier="MR0",
-        mapping_risk_flags=["context_dependent", "persona_resolution_pending"],
+        mapping_risk_flags=["persona_resolution_pending", "context_dependent"],
         context_dependent=True,
         persona_resolution_pending=True,
     )
@@ -85,7 +92,7 @@ def test_record_to_dict_is_exactly_the_frozen_template(make_candidate):
         "persona_id": "persona_test_000001",
         "character_name": "测试角色",
         "mapping_risk_tier": "MR0",
-        "mapping_risk_flags": ["context_dependent", "persona_resolution_pending"],
+        "mapping_risk_flags": ["persona_resolution_pending", "context_dependent"],
         "rule_output": {
             "constraint_type_candidate": "identity_fact",
             "subtype_candidate": "personality",
