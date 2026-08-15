@@ -1,25 +1,25 @@
-# 默认由两位负责人共同关注。
-*                           @hn666 @Jy1-Xu
+# 责任划分按**工作线**，不按 PR 作者身份。规则见 AGENTS.md §5；本文件是路径归属的唯一权威。
+# CODEOWNERS 以**最后**匹配的规则为准，因此默认行必须排在最前。
 
-# 人设一致性模块由人设负责人审核。
-/persona_consistency/       @hn666
+# 默认及公共区域由两位负责人共同维护。
+*                                   @hn666 @Jy1-Xu
 
-# 对话策略模块由对话策略负责人审核。
-/dialogue_strategy/         @Jy1-Xu
+# 人设一致性工作线
+/persona_consistency/               @hn666
+/persona_schema/                    @hn666
+/personas/                          @hn666
+/evaluation/characterbench/         @hn666
+/tests/evaluation/characterbench/   @hn666
+/tests/persona_schema/              @hn666
+/docs/characterbench/               @hn666
 
-# 公共模块由两位负责人共同关注；任意一位批准即可满足
-# GitHub 的 Code Owner 审核要求。
-/llm_clients/               @hn666 @Jy1-Xu
-/pipeline.py                @hn666 @Jy1-Xu
-/tests/                     @hn666 @Jy1-Xu
-/requirements.txt           @hn666 @Jy1-Xu
+# 对话策略管理工作线
+/dialogue_strategy/                 @Jy1-Xu
+/tests/dialogue_strategy/           @Jy1-Xu
 
-# 仓库协作规则与自动化配置由总负责人维护。
-/.github/                   @hn666
-
-# A3-MC 校准与评测链由总负责人维护，含其测试与设计/证据文档。
-# 三条必须排在 /tests/ 与默认 `*` 之后：CODEOWNERS 以**最后**匹配的规则为准，
-# 写在前面会被 /tests/ 覆盖回共同域，等于没写。
-/evaluation/                @hn666
-/tests/evaluation/          @hn666
-/docs/characterbench/       @hn666
+# 公共基础设施
+/llm_clients/                       @hn666 @Jy1-Xu
+/pipeline.py                        @hn666 @Jy1-Xu
+/requirements.txt                   @hn666 @Jy1-Xu
+/.github/                           @hn666 @Jy1-Xu
+/README.md                          @hn666 @Jy1-Xu
