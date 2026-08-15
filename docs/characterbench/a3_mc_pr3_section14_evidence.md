@@ -130,42 +130,45 @@
 
 ## 计数
 
-**当前汇总（`2026-08-15` `#68` B2-A 合并后）。** 合并 PR `#65` 时本表记录为 `PASS 58`；
+**当前汇总（`2026-08-15` `#68` B2-B 合并后）。** 合并 PR `#65` 时本表记录为 `PASS 58`；
 第 30 / 31 / 33 项于 `2026-08-14` 改判 `FAIL`（`PASS 55`），见下方「§重审」；
 第 30 项于 `2026-08-15` 凭 `#68` B2-A（PR `#72`，merge commit `cb16441`）的新证据恢复
-`PASS`，见「§B2-A 修复后」。
+`PASS`（`PASS 56`），见「§B2-A 修复后」；第 31 项于同日凭 `#68` B2-B（PR `#75`，
+merge commit `1a15cac`）的新证据恢复 `PASS`，见「§B2-B 修复后」。
 
 ```
 A 字节确定性     11    PASS 11    FAIL 0    PARTIAL 0
 B 摘要           11    PASS 11    FAIL 0    PARTIAL 0
 C 结构交叉        7    PASS  7    FAIL 0    PARTIAL 0
-D Schema          7    PASS  5    FAIL 2    PARTIAL 0   ← 31 / 33 仍 FAIL；30 已恢复
+D Schema          7    PASS  6    FAIL 1    PARTIAL 0   ← 仅 33 仍 FAIL；30 / 31 已恢复
 E Writer          9    PASS  9    FAIL 0    PARTIAL 0
 F 隐私            9    PASS  9    FAIL 0    PARTIAL 0
 G 真实输入        4    PASS  4    FAIL 0    PARTIAL 0
 ------------------------------------------------------
-合计             58    PASS 56    FAIL 2    PARTIAL 0
+合计             58    PASS 57    FAIL 1    PARTIAL 0
                        SKIPPED 0   GAP 0（GAP 单列，不占 checkbox）
 ```
 
-`PASS + FAIL + PARTIAL + SKIPPED + GAP = 56 + 2 + 0 + 0 + 0 = 58` ✓
+`PASS + FAIL + PARTIAL + SKIPPED + GAP = 57 + 1 + 0 + 0 + 0 = 58` ✓
 
-**可勾 `[x]` 的数量 = PASS 数 = 56。**
+**可勾 `[x]` 的数量 = PASS 数 = 57。**
 
 三项的正确状态演进是 `FAIL → 修复（#68）→ 新证据 → PASS`，**不是把历史误判覆盖掉**。
 在对应修复**合并进 `dev-persona`** 并交付新证据之前，任何地方都不得把该项重新写成
 `PASS`；`#68` 已拆成四个独立 PR，因此**逐项回填、不等四档齐备**：
 
 ```
-#68 B2-A（PR #72，已合并 cb16441）   第 30 项 → PASS      当前 56 / 2
-#68 B2-B（未开）                     第 31 项 → 待新证据   届时 57 / 1
+#68 B2-A（PR #72，已合并 cb16441）   第 30 项 → PASS      当时 56 / 2
+#68 B2-B（PR #75，已合并 1a15cac）   第 31 项 → PASS      当前 57 / 1
 #68 B2-C（未开）                     第 33 项 → 待新证据   届时 58 / 0
 #68 B2-D（未开）                     不在 30/31/33 之内，不是这三项的阻塞条件
 ```
 
 **恢复 `PASS` 时必须同时改写命题，不能只翻状态。** 第 30 项原措辞「全部整数字段拒绝
 bool」本身就是被 `#67` 证伪的那句过宽命题；只翻状态而保留原措辞，等于宣称它已被证明，
-会把刚纠正的 overclaim 原样复活。
+会把刚纠正的 overclaim 原样复活。第 31 项同理：原措辞「只接受四种规范序列」不带路径
+限定，读起来像「任何时刻内存里的 flags 一定规范」，而 `#75` 证明的范围是构造与
+`replace()` 路径级。
 
 `#43` 是最后关闭的一项：本地 Windows 拿不到 symlink 权限，该缺口由 ubuntu-latest 上的
 实跑关闭，而不是由「语义等价所以算过」关闭。达成条件已经满足，见下节。
@@ -321,6 +324,64 @@ B2-A 不触碰这两项：第 31 项是 `mapping_risk_flags` 规范形式（`#68
 `validate_mapping_candidate_binding()` 的生产接线（`#68` B2-C）。**不得**因为第 30 项恢复
 就顺势推断另外两项也已改善——三项当初被分成「性质证据被证伪 ×2 / 接线证据缺失 ×1」两支，
 正是为了防止这种连带推断。
+
+> 本节记录的是 **B2-A 合并当时**的边界，不回改。后续：第 31 项已于同日由 B2-B（PR `#75`）
+> 凭新证据恢复 `PASS`，见下一节；第 33 项仍为 `FAIL`。
+
+---
+
+## B2-B 修复后（`2026-08-15`）—— 第 31 项恢复 `PASS`，命题同时收紧
+
+`#68` B2-B（PR `#75`，merge commit `1a15cac`）已合并进 `dev-persona`。第 31 项据此恢复
+`PASS`。与第 30 项同理，**恢复不是回到原命题**。
+
+### 命题的改写
+
+```
+原命题（#65 登记，#67 证伪）
+    mapping_risk_flags 只接受四种规范序列
+
+新命题（#75 交付并证明）
+    CalibrationRecord 的构造与 dataclasses.replace() 路径要求 mapping_risk_flags
+    为 exact tuple、成员为 exact str，并且序列属于 §7.2 冻结的四种 canonical forms
+```
+
+改的是**路径范围**：原措辞不带路径限定，读起来像「任何时刻内存里的 flags 一定规范」。
+`object.__setattr__` 仍能绕过 frozen 与 `__post_init__` 装进非规范 flags，B2-A 的 release
+boundary 门禁又只走严格整数位、不看 flags。因此本项**不**声称任意内存状态保持规范。
+
+### 新证据
+
+| | |
+| --- | --- |
+| 缺口实测 | `dev-persona@9971b69` 上真逆序 `("context_dependent", "persona_resolution_pending")`、重复项 ×2、超长元数、`list` 容器**五种全部 ACCEPTED** |
+| 裁决权威 | 单一精确闭域 `CANONICAL_RISK_FLAG_FORMS`（四个 exact tuple）。分类器 `_non_canonical_category()` 只在判定非法**之后**调用，不参与裁决——否则会退化成四条各自演化的散规则 |
+| 闭域不蕴含 exact 类型 | 实测 `(FlagStr("context_dependent"),)` 与 `FlagTuple(("context_dependent",))` **都**等值命中闭域（`in` 走 `==`，子类等值且同 hash），与 `True == 1` 同类。因此前置两道**恒等**类型闸：`type(flags) is tuple`、每个 `type(flag) is str`，不用 `isinstance` |
+| 判别性输入 | 成员类型闸的唯一有效反例是 `str` 子类 sentinel。`(True,)` 会被既有 unknown-value 检查顺带拒掉，删掉真正的成员类型检查后它仍绿——那是 collateral green |
+| 闭合断言 | AST 扫描 `mapping_risk_tier()` 的 `flags.append()` **源码顺序**，断言闭域等于该顺序的保序子序列全集。顺序取自 `(lineno, col_offset)` 而非 `ast.walk()` 的产出顺序——实测 CPython 3.13.5 的 BFS 在两条 append 深度不同时会给出倒序 |
+| 门禁位置 | `CalibrationRecord.__post_init__`。这次可以挂构造瞬间：该类型 frozen、生产侧零构造后回写、`dataclasses.replace()` 会重跑 `__post_init__`（`io/ingestion.py` 的 annotation 回填走的正是这条） |
+| 反证矩阵 | 十三条互不重复的 mutation 全部转红，还原后基线全绿。其中扩域型 N7 / N8 分别证明 canonical order 与 duplicate rejection **有区分度**——删除型 mutation 会让两者同时转红，证明不了各自有效 |
+| 诊断卫生 | 非法 flags 只报字段名 / 非规范类别 / 实得容器或成员类型名，不回显取值，也不回显成员数 |
+
+`list` 容器的口径要精确：`to_dict()` 走 `list(self.mapping_risk_flags)`，list 与 tuple 产出
+**相同**的 JSON，**不造成字节差异**。它违反的是 `CalibrationRecord` 的 canonical in-memory
+representation；序列化时的 `list(...)` 归一化恰好**掩盖**了这个非法 core 状态——正因为字节层
+发现不了，才必须在 core canonicality gate 处 fail closed。
+
+逐条用例见 `tests/evaluation/characterbench/calibration/test_risk_flags_canonical_form.py`。
+
+### 顺带订正的一处引用事实
+
+`#67` 重审记录（本文件第 31 项条目）曾把 §7.2 已冻结的**第四种规范形式**
+`("persona_resolution_pending", "context_dependent")` 标作「逆序」。那是错的，已在 `#75`
+的第一个 commit 订正并留痕。**第 31 项当时的 `FAIL` 判决不受影响**：重复项反例独立成立。
+`#67` 保持 `CLOSED / COMPLETED` 不重开，§7.2 合同不改。
+
+### 第 33 项仍为 `FAIL`
+
+第 33 项是 `validate_mapping_candidate_binding()` 的生产接线（`#68` B2-C），B2-B 不触碰它。
+**不得**因为第 30 / 31 两项相继恢复就推断接线支也已改善——那正是当初把三项分成两支要防的
+连带推断。
 
 ## Non-blocking gaps discovered during PR3 acceptance
 
