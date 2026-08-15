@@ -91,13 +91,19 @@ SENSITIVE_KWARG_VALUES = {
         "not-a-real-candidate-shape",
     }),
     "persona_id": frozenset({
-        # PR4 RED-4C：candidate binding 未接线的正向控制需要一个**故意不匹配**
-        # candidate ID 内嵌段的 persona。手写常量，与任何真实产物无关。
+        # PR4 RED-4C：candidate binding 的负向用例需要一个**故意不匹配** candidate ID
+        # 内嵌段的 persona。手写常量，与任何真实产物无关。`#68` B2-C 接线后它不再能
+        # 直接构造，改由 mismatched_binding_record() 在合法记录上篡改产生——字面量本身
+        # 仍在测试源码里，登记因此保留。
         "persona_auth_00aa02",
         "persona_1",
         "persona_2",
         "persona_3",
-        "persona_alpha",
+        # `persona_alpha` 已注销（`#68` B2-C）：它原先只出现在
+        # test_record_persona_id_and_character_name_are_not_swapped 的 kwargs 里，
+        # 而那条记录的 ID 内嵌 persona 与顶层 persona_id 从来就不一致——只是接线之前
+        # 没有门禁看得见。该用例已改用 make_candidate_identity() 同源产出两个字段。
+        # 注意 `cand:persona_alpha_0f1e2d:…` 是**另一个**合成身份，仍在用、仍登记在下方。
         "persona_shared",
         "persona_unique",
     }),

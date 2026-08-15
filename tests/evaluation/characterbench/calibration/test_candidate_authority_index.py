@@ -110,6 +110,22 @@ def record(candidate_id: str, *, persona_id: str | None = None, **overrides):
     return CalibrationRecord(**payload)
 
 
+def mismatched_binding_record(candidate_id: str, *, persona_id: str) -> CalibrationRecord:
+    """先合法构造、再篡改绑定 —— `#68` B2-C 之后这是唯一能得到该形态的路径。
+
+    B2-C 把 `validate_mapping_candidate_binding()` 接进了 `CalibrationRecord.__post_init__`，
+    因此「ID 内嵌 persona ≠ 顶层 `persona_id`」的记录**不再能被直接构造出来**；原先直接传
+    `persona_id=` 的写法现在会在构造期就被拒。
+
+    用 `object.__setattr__` 越过 frozen 写入，正是 B2-C 明确登记为「不在本档修」的那个残留面。
+    在这里用它是合适的：本组测试要证的命题是**这一层自己不跑绑定校验**，而不是"这种记录构造
+    得出来"。命题没变，只是构造路径必须换。
+    """
+    legal = record(candidate_id)
+    object.__setattr__(legal, "persona_id", persona_id)
+    return legal
+
+
 def batch(batch_id: str, pairs) -> PrivateBatchRead:
     envelopes = tuple(
         ReadRecordEnvelope(selection_group=group, calibration_record=rec)
@@ -308,8 +324,13 @@ def test_candidate_binding_validation_is_not_wired_here():
 
     顺手接进来会造成「PR4 路径有 binding、其他 CalibrationRecord 路径没有」，
     反而让 #68 的职责变模糊。core/business validity 由 #68 统一修。
+
+    **`#68` B2-C 后的更新（命题不变）**：统一修已经到位——绑定校验接在
+    `CalibrationRecord.__post_init__`，因此不一致的记录不再构造得出来，被测形态改由
+    `mismatched_binding_record()` 篡改产生。本层依然**不自己**校验绑定，这条断言因此仍然
+    承重：它挡的是有人后来在这一层"顺手补一道"，制造第二个 authority。
     """
-    mismatched = record(CID_A, persona_id="persona_auth_00aa02")
+    mismatched = mismatched_binding_record(CID_A, persona_id="persona_auth_00aa02")
     assert mismatched.mapping_candidate_id.split(":")[1] != mismatched.persona_id
 
     index = build_candidate_authority_index(

@@ -11,6 +11,9 @@ from evaluation.characterbench.calibration import sampling as sampling_module
 from evaluation.characterbench.calibration import schema as schema_module
 from evaluation.characterbench.calibration import validation as validation_module
 from evaluation.characterbench.mapping import layer1_mapper
+from tests.evaluation.characterbench.calibration.candidate_identity_fixtures import (
+    make_candidate_identity,
+)
 from evaluation.characterbench.calibration.schema import (
     VALID_RISK_FLAGS,
     AnnotationDecision,
@@ -427,11 +430,19 @@ def test_record_persona_id_and_character_name_are_not_swapped(make_candidate):
     # 单独拎出来是因为后果不对称：persona_id 是 PR3 要哈希后公开发布的字段，
     # character_name 是必须留在私有产物里的角色名。两者对调之后记录结构完好、
     # 序列化正常，泄漏的是角色名单。
-    candidate = make_candidate(persona_id="persona_alpha", character_name="测试角色")
+    #
+    # persona_id 与 candidate_id 必须同源产出。原写法只覆盖 persona_id="persona_alpha"，
+    # 而 candidate_id 仍是 fixture 默认值——那条记录的 ID 内嵌 persona 与顶层 persona_id
+    # 从来就不一致，只是 `#68` B2-C 之前没有任何一道门禁看得见。这里改用
+    # make_candidate_identity()，两个字段拿的是同一个字符串，拼不出第二份 authority。
+    persona_id, candidate_id = make_candidate_identity("alpha", 1)
+    candidate = make_candidate(
+        persona_id=persona_id, candidate_id=candidate_id, character_name="测试角色",
+    )
     record = CalibrationRecord.pending_from_candidate(
         candidate, batch="batch1", sampling_reason="测试"
     )
-    assert record.persona_id == "persona_alpha"
+    assert record.persona_id == persona_id
     assert record.character_name == "测试角色"
 
 

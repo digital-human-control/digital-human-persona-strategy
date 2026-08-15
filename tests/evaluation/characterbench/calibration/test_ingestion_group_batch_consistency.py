@@ -57,6 +57,7 @@ from tests.evaluation.characterbench.calibration.test_candidate_authority_index 
     CID_A,
     CID_B,
     batch,
+    mismatched_binding_record,
     record,
 )
 
@@ -290,8 +291,13 @@ def test_a_business_invalid_record_passes():
 
 
 def test_candidate_binding_validation_is_not_wired_here():
-    """**`#68` 的边界**：candidate ID 内嵌 persona 与顶层 `persona_id` 不一致仍应通过。"""
-    mismatched = record(CID_A, persona_id="persona_auth_00aa02")
+    """**`#68` 的边界**：candidate ID 内嵌 persona 与顶层 `persona_id` 不一致仍应通过。
+
+    `#68` B2-C 后命题不变，只是被测形态改由 `mismatched_binding_record()` 篡改产生——
+    绑定校验已统一接在 `CalibrationRecord.__post_init__`，不一致的记录不再构造得出来。
+    本层依然只判 group/batch 归属，不判绑定。
+    """
+    mismatched = mismatched_binding_record(CID_A, persona_id="persona_auth_00aa02")
     assert mismatched.mapping_candidate_id.split(":")[1] != mismatched.persona_id
     assert_group_batch_consistency(
         index_of(("batch1", [("batch1_context_dependent", mismatched)]), EMPTY2),
