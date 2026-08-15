@@ -1066,7 +1066,14 @@ LEAK_RECORD_UID
 > **`2026-08-15` `#68` B2-A（PR `#72`，merge commit `cb16441`）合并后，第 30 项凭新证据
 > 恢复 `PASS`，为 56 PASS / 2 FAIL。**
 > **`2026-08-15` `#68` B2-B（PR `#75`，merge commit `1a15cac`）合并后，第 31 项凭新证据
-> 恢复 `PASS`，当前为 57 PASS / 1 FAIL。** 第 33 项仍为 `FAIL`，由 `#68` 的 B2-C 推进。
+> 恢复 `PASS`，为 57 PASS / 1 FAIL。**
+> **`2026-08-15` `#68` B2-C（PR `#79`，merge commit `86db9c1`）合并后，第 33 项凭新证据
+> 恢复 `PASS`，当前为 58 PASS / 0 FAIL。**
+>
+> **`58 / 0` 是 PR3 §14 这 58 条的状态，不是 `#68` 的生命周期状态。`#68` 仍为 `OPEN`**，
+> 原因是 B2-D 未完成：`require_valid_calibration_record()` 所需的 release production
+> wiring 尚未建立（B2-C 合并后实测其生产调用点仍为 `0`）。B2-D 不属于 §14 的 58 条，
+> 因此不影响本行计数，但 `#68` 不得因为「0 FAIL」被关闭。
 >
 > 三项按各自修复 PR 逐项回填，**不等四档齐备后统一改**——`#68` 已拆成四个独立 PR，
 > 记账粒度必须跟着 PR 粒度走，否则本行在 `#72` 合并后就不再是当前事实。
@@ -1126,7 +1133,7 @@ LEAK_RECORD_UID
 - [x] A3-MC release boundary 对从 `CalibrationCoreBuild` 当前对象图机械可达的 strict-int positions 执行 exact-int validation（`type(v) is int`）；wire ingestion boundary 独立保持 exact-type validation —— **状态演进：`#65` 合并时 `PASS`（命题过宽，误判）→ `2026-08-14` `#67` 重审 `FAIL`（有限样本被外推成「全部整数字段」）→ `2026-08-15` `#68` B2-A（PR `#72`）修复后凭新证据 `PASS`**。本项命题已由「全部整数字段拒绝 bool」**收紧**为上述 trust-boundary 形式：`MappingCandidate(occurrence_count=True)` 现在**仍能**作为普通 Python 对象构造出来，本项**不**声称所有 mutable core 对象永远无法持有 bool。闭包为机械派生的 8 个位置，另有 7 个位置 `not present at this validation boundary`（登记不是豁免），见 [`a3_mc_b2a_strict_int_inventory.md`](a3_mc_b2a_strict_int_inventory.md)
 - [x] `CalibrationRecord` 的构造与 `dataclasses.replace()` 路径要求 `mapping_risk_flags` 为 exact tuple、成员为 exact str，并且序列属于 §7.2 冻结的四种 canonical forms —— **状态演进：`#65` 合并时 `PASS`（命题过宽，误判）→ `2026-08-14` `#67` 重审 `FAIL`（实测接受真逆序、重复项、超长元数与 `list` 容器）→ `2026-08-15` `#68` B2-B（PR `#75`）修复后凭新证据 `PASS`**。本项命题已由「只接受四种规范序列」**收紧**为上述构造路径形式：**不**声称通过 `object.__setattr__` 绕过 frozen dataclass 后的任意内存状态仍保持规范。裁决权威是单一精确闭域 `CANONICAL_RISK_FLAG_FORMS`，其前另有两道恒等类型闸（`type(flags) is tuple` / 每个 `type(flag) is str`）——精确闭域用 `==` 判定，`str` / `tuple` 子类会等值命中，与 `True == 1` 同类。闭域由 AST 扫描绑回生产 `flags.append()` 的源码顺序，见 `tests/evaluation/characterbench/calibration/test_risk_flags_canonical_form.py`
 - [x] `candidate_id_digest_v1()` 只调用 `parse_mapping_candidate_id()`，**不接收也不需要** `record_persona_id`
-- [ ] `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()` —— **原判 `PASS`，`2026-08-14` 重审改判 `FAIL`**（`#67`）：生产侧零调用点，7.3 的两层设计整体未接线。修复见 `#68`
+- [x] `CalibrationRecord` 的正常构造与 `dataclasses.replace()` 路径通过 `__post_init__` 调用 `validate_mapping_candidate_binding()`；`CalibrationCoreBuild` 的 current-state / release 校验在产物装配**之前**对全部当前记录再次调用**同一个** binding authority。删除任一条生产接线，对应的验收组独立转红。<br>本项**不**声称任意构造后内存状态始终合法：绕过正常构造机制产生的非法状态可以存在，本项保证的是这些状态在进入 `CalibrationCoreBuild` current-state / release trust boundary 时被重新校验并 fail closed。<br>**历史**：`#65` 合并时判 `PASS`（误判）→ `2026-08-14` `#67` 重审改判 `FAIL`（当时命题是「校验走 validator」，实测**生产侧零调用点**，§7.3 两层设计整体未接线）→ `2026-08-15` `#68` B2-C（PR `#79`，merge commit `86db9c1`）凭新证据恢复 `PASS`，直接接线点由 `0` 变为 `2`
 - [x] 「形状合法但属于另一个 persona」的 ID：绑定层**拒绝**、形状层**放行**——两条各有测试，证明分层生效而非退化成同一个函数
 - [x] 含换行的 ID 在形状层即被拒（证明 `["a","b"]` / `["a\nb"]` 碰撞防护不依赖绑定层）
 - [x] 未排序 `source_occurrences` 被拒
