@@ -36,12 +36,28 @@ batch version 比较两次同理：事实相同，信任边界不同，两次都
 
 抛 `ValueError`。`wire_decode.decode_dataclass_strict()` 在 `cls(**decoded)` 处刻意只
 捕获 `ValueError`，把 `TypeError` / `AttributeError` 当实现 bug 放行——本模块沿用同一
-约定，不抛 `TypeError`。诊断只报**字段路径 + 期望类型 + 实得类型名**，不回显值。
+约定，不抛 `TypeError`。
+
+## 诊断路径里没有值
+
+诊断只报**字段路径 + 期望类型 + 实得类型名**。路径本身也必须无值：容器一律用序数下标，
+dict 用 `.keys()[i]` / `.values()[i]` 而**不是** `[key!r]`。`MappingRunContext.grouped_candidates`
+的 key 是 persona_id，把它拼进路径就是把真实值写进异常消息、日志和 CI 输出。也不要为了
+"方便定位"塞 key 的哈希或截断值——`StrictIntPosition` 已经带 `owner` + `name` 句柄，
+程序定位不靠字符串，路径只给人看结构。
+
+## 已知的 fail-closed 实现边界
+
+`typing.get_type_hints()` 遇到无法解析的运行期注解（未解析的 forward ref）会抛实现层
+异常。当前可达闭包里不存在这种类型。这**不**转成输入校验错误：注解解析不了是 schema 实现
+缺陷，不是校准数据非法，包装成 `ValueError` 只会把实现 bug 伪装成数据问题。其效果是
+fail-closed——拿不到类型事实就不放行，不会静默产出非法产物。
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import typing
 from typing import Any, Iterator, NamedTuple, Optional
 
@@ -82,10 +98,20 @@ def int_kind(annotation: Any) -> Optional[str]:
     return None
 
 
-def _hints(tp: Any) -> dict[str, Any]:
-    # 类型取自 get_type_hints 而不是 `f.type`：`from __future__ import annotations` 下
-    # 后者是字符串，`is int` 永远为假，门会静默失效。
-    return typing.get_type_hints(tp)
+@functools.lru_cache(maxsize=None)
+def _walk_plan(tp: type) -> tuple[tuple[str, Optional[str]], ...]:
+    """类型 → `((字段名, 严格整数种类 or None), …)`，**按类型缓存一次**。
+
+    缓存是必需的而不是优化癖：`typing.get_type_hints()` 每次都重新求值注解，而本模块
+    要在一个含数百个候选的对象图上、且在三个生产入口各走一遍。第一版按**实例**调用它，
+    实测把 calibration 测试包从 3.69s 拖到 17.57s（CI 全量 13.66s → 47.03s）。类型的
+    注解在运行期不变，按类型缓存与按实例重算同解。
+
+    类型取自 `get_type_hints` 而不是 `f.type`：`from __future__ import annotations` 下
+    后者是字符串，`is int` 永远为假，门会静默失效。
+    """
+    hints = typing.get_type_hints(tp)
+    return tuple((name, int_kind(hints.get(name))) for name in _field_names(tp))
 
 
 class StrictIntPosition(NamedTuple):
@@ -127,14 +153,11 @@ def iter_strict_int_positions(
         tp = type(value)
         if _is_struct(tp):
             seen.add(id(value))
-            hints = _hints(tp)
-            for name in _field_names(tp):
-                child = getattr(value, name)
-                kind = int_kind(hints.get(name))
+            for name, kind in _walk_plan(tp):
                 if kind is not None:
                     yield StrictIntPosition(f"{path}.{name}", kind, value, name)
                     continue
-                yield from walk(child, f"{path}.{name}")
+                yield from walk(getattr(value, name), f"{path}.{name}")
             return
 
         # 容器：按实际内容展开。str / bytes 不当序列处理。
@@ -145,8 +168,17 @@ def iter_strict_int_positions(
             return
         if isinstance(value, dict):
             seen.add(id(value))
-            for key, item in value.items():
-                yield from walk(item, f"{path}[{key!r}]")
+            # 路径用序数而不是真实 key。`grouped_candidates` 的 key 是 persona_id，
+            # 把它拼进 path 就等于把真实值写进异常消息、日志与 CI 输出——本模块声明
+            # 的是「只报字段路径 + 类型名，不回显值」，key 本身就是值。定位不受影响：
+            # 调用方拿的是 `owner` + `name` 句柄，路径只给人看。
+            #
+            # key 与 value 都走：只走 value 会让「对象图」的定义在 key 处静默截断，
+            # 将来出现 dataclass / NamedTuple 做 key 时会漏掉整棵子树。当前闭包里
+            # 全部 key 都是 str，因此这一支眼下不新增任何严格整数位。
+            for index, (key, item) in enumerate(value.items()):
+                yield from walk(key, f"{path}.keys()[{index}]")
+                yield from walk(item, f"{path}.values()[{index}]")
             return
 
     yield from walk(root, where)
