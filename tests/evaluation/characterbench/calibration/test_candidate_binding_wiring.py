@@ -85,8 +85,34 @@ def _tamper(record: CalibrationRecord, persona_id: str = OTHER_PERSONA) -> Calib
 
     C2 的反例必须这样造：直接构造一条非法记录测的是构造门禁（C1 已覆盖），
     证明不了 build / prepare_release 自己承重。
+
+    这里用 `object.__setattr__` 是**显式、受控的构造后篡改方式**，不声称它是唯一的绕过
+    手段——`CalibrationRecord` 没有 `__slots__`，`record.__dict__[...] = ...` 同样得到该
+    形态。C2 要证的是「当前状态门禁承重」，与篡改用了哪种手段无关。
     """
     object.__setattr__(record, "persona_id", persona_id)
+    return record
+
+
+class _ExactTypeViolatingCid(str):
+    """值、hash 与原 CID 完全相同，只有 exact type 不同的 sentinel。
+
+    `parse_mapping_candidate_id()` 用 `type(cid) is not str` 精确判定，因此它抛的是
+    `TypeError` 而不是 `ValueError`——这正是 C2 helper 除 `ValueError` 外还要接住
+    `TypeError` 的原因。
+
+    为什么必须用 str 子类而不是直接塞 `123`：门禁之前有两处碰 `mapping_candidate_id`——
+    `record_ids != group_ids` 的有序比较与 `len(set(...))` 去重。两者都是值/哈希语义，
+    改**值**会让用例先以「记录顺序不一致」转红，根本走不到绑定门禁；本 sentinel 的
+    `==` / `hash` 与原串一致，因此能且只能在最后那道门上失败。
+    （`assert_exact_int_object_graph` 只遍历 strict-int 位置，看不见 str 字段。）
+    """
+
+
+def _tamper_cid_type(record: CalibrationRecord) -> CalibrationRecord:
+    object.__setattr__(
+        record, "mapping_candidate_id", _ExactTypeViolatingCid(record.mapping_candidate_id),
+    )
     return record
 
 
@@ -182,13 +208,44 @@ def test_the_failure_is_an_assertion_error_not_a_value_error(make_build):
 
     validator 抛 `ValueError`，这一层统一重抛 `AssertionError`——不这样做，"core 不变量
     违反 == AssertionError" 这条分类在恰好最需要它的路径上不成立。
+
+    `__cause__` 断的是 `ValueError` 而不是 `(ValueError, TypeError)` 析取：析取对两种
+    cause 都成立，因此没有任何用例能区分两条捕获分支，`TypeError` 那条就只剩代码阅读
+    做保证。判别性由本条与下一条**分别**承担。
     """
     build = make_build()
     _tamper(build.all_records[0])
     with pytest.raises(AssertionError) as excinfo:
         assert_calibration_core_invariants(build)
     assert not isinstance(excinfo.value, ValueError)
-    assert isinstance(excinfo.value.__cause__, (ValueError, TypeError))
+    assert isinstance(excinfo.value.__cause__, ValueError)
+
+
+def test_an_exact_type_violation_also_lands_as_assertion_error(make_build):
+    """`TypeError` 那条捕获分支的判别性证据。
+
+    `object.__setattr__` 能产生的不止「persona 不匹配」，还有「exact type 不是 str」——
+    后者在 validator 里走 `TypeError`。只捕 `ValueError` 时本条转红（P8）。
+    """
+    build = make_build()
+    index = 0
+    tampered = build.all_records[index]
+    original = tampered.mapping_candidate_id
+    _tamper_cid_type(tampered)
+
+    # 前置：sentinel 没有改变值语义，因此不会在到达门禁之前因为别的理由被拒。
+    assert tampered.mapping_candidate_id == original
+    assert hash(tampered.mapping_candidate_id) == hash(original)
+    assert type(tampered.mapping_candidate_id) is not str
+
+    with pytest.raises(AssertionError, match=r"candidate identity binding 不一致") as excinfo:
+        assert_calibration_core_invariants(build)
+
+    assert f"[{index}]" in str(excinfo.value)
+    assert isinstance(excinfo.value.__cause__, TypeError)
+    # 诊断边界对 chained cause 同样成立：只报字段名与类型名，不回显取值。
+    assert original not in str(excinfo.value)
+    assert original not in str(excinfo.value.__cause__)
 
 
 def test_prepare_release_rejects_a_tampered_build(make_build):

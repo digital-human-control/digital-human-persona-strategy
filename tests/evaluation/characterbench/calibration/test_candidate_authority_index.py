@@ -111,11 +111,14 @@ def record(candidate_id: str, *, persona_id: str | None = None, **overrides):
 
 
 def mismatched_binding_record(candidate_id: str, *, persona_id: str) -> CalibrationRecord:
-    """先合法构造、再篡改绑定 —— `#68` B2-C 之后这是唯一能得到该形态的路径。
+    """先合法构造、再篡改绑定。
 
     B2-C 把 `validate_mapping_candidate_binding()` 接进了 `CalibrationRecord.__post_init__`，
-    因此「ID 内嵌 persona ≠ 顶层 `persona_id`」的记录**不再能被直接构造出来**；原先直接传
-    `persona_id=` 的写法现在会在构造期就被拒。
+    因此「ID 内嵌 persona ≠ 顶层 `persona_id`」的记录**不再能由正常构造路径得到**；原先直接传
+    `persona_id=` 的写法现在会在构造期就被拒。本函数改用 `object.__setattr__` 作为**显式、
+    受控的构造后篡改方式**——不声称它是唯一的绕过手段：`CalibrationRecord` 没有 `__slots__`，
+    `record.__dict__[...] = ...` 就能得到同一形态，反序列化与低层对象构造同理。测试能证明的
+    只是「正常构造路径已挡住」，不是「不存在任何绕过」。
 
     用 `object.__setattr__` 越过 frozen 写入，正是 B2-C 明确登记为「不在本档修」的那个残留面。
     在这里用它是合适的：本组测试要证的命题是**这一层自己不跑绑定校验**，而不是"这种记录构造
