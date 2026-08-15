@@ -545,16 +545,38 @@ class CalibrationRecord:
                 "evidence 将无法唯一定位来源"
             )
 
+        # candidate identity binding（`#68` B2-C）。B2-C 之前
+        # validate_mapping_candidate_binding() **生产侧零调用点**（`#67` 判定）：只有定义、
+        # 延期登记注释与直接调用它的单元测试。io/candidate_authority.py:40 与
+        # io/ingestion.py:46/172 里的提及是明确留给 `#68` 的职责登记，不是生产接线。
+        # 被证伪的因此不是「少调一次函数」，而是 `#37` §7.3 冻结的两层设计整体未接线。
+        #
+        # 接在这里而不是 validate_calibration_record()：后者返回 problems 列表而不抛异常，
+        # 且只在摄入路径运行。把一条与 annotation 无关的**对象身份**不变量降级成 problems
+        # 是错配——身份不成立的记录根本不该被构造出来。
+        #
+        # 排在最后不影响判定：上面的 `not self.mapping_candidate_id` 已挡掉空串，
+        # 因此这里拿到的一定是非空值，不会用形状错误去报告"忘了填"。
+        # 覆盖四条构造路径：直接构造 / pending_from_candidate / from_dict / replace。
+        validate_mapping_candidate_binding(self.mapping_candidate_id, self.persona_id)
+
     @classmethod
     def from_dict(
         cls, payload: object, *, where: str = "calibration_record",
     ) -> "CalibrationRecord":
         """`to_dict()` 的结构逆变换（`#24` PR4 合同 §4.5）。
 
-        **不跑 `validate_calibration_record`。** 结构可恢复 ≠ 业务合法；混在一起就无法
+        本层只负责 exact keys / exact types / enum / nested restoration。**恢复后的构造
+        仍然执行 `__post_init__` 的对象构造不变量**——`decode_dataclass_strict()` 末尾是
+        `cls(**decoded)`，因此非法 risk tier、非 canonical flags、MR0 矛盾，以及
+        `#68` B2-C 接进来的 candidate identity binding，都会在这里 fail closed，并由
+        wire 层统一包装成 `WireDecodeError`。这不是本档新加的行为，只是把一直如此的
+        事实写清楚：B2-C 之前 `from_dict()` 就已经在触发前三条。
+
+        **仍然不跑 `validate_calibration_record`。** 结构可恢复 ≠ 业务合法；混在一起就无法
         区分"解析失败"与"解析成功但业务非法"，而 PR4 整条链路正是靠这两个阶段可区分
         才能定位问题。`human_confirmed` 且人工字段全为 null 的 wire 在这里必须成功恢复，
-        由第三层拒绝。
+        由第三层拒绝。annotation / business-state 校验因此仍不属于本层。
 
         `source_occurrences` 走**注册的专用逆函数**而不是通用递归：它的 calibration wire
         是 12 键（含 `occurrence_id`），dataclass 字段是 11 个，通用递归会按 11 个去要求

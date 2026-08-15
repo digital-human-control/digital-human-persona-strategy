@@ -69,6 +69,7 @@ from tests.evaluation.characterbench.calibration.test_candidate_authority_index 
     CID_B,
     CID_MISSING,
     batch,
+    mismatched_binding_record,
     occurrence,
     record,
 )
@@ -451,15 +452,29 @@ def test_no_coverage_or_counts_are_computed(authoritative, index):
     assert all(type(item) is CalibrationRecord for item in result)
 
 
-def test_candidate_binding_validation_is_not_wired_here(index):
-    """**`#68` 的边界**：candidate ID 内嵌 persona 与 `persona_id` 不一致仍应摄入。"""
-    mismatched = record(CID_A, persona_id="persona_auth_00aa02")
+def test_binding_is_enforced_by_construction_not_by_this_layer(index):
+    """**`#68` B2-C 后命题改变，因此重写而不是改绿。**
+
+    原命题是「ID 内嵌 persona 与顶层 `persona_id` 不一致仍应摄入」。那是绑定校验尚未接线
+    时给 PR4 划的职责边界——不许在这一层顺手补一道。B2-C 把校验接进
+    `CalibrationRecord.__post_init__` 之后，这条命题不再成立，**也不应该成立**：graft 走
+    `dataclasses.replace()`，会重跑 `__post_init__`，被篡改的绑定在**重建那一刻**就被中央
+    门禁拒绝。
+
+    本层依旧没有自己的绑定检查（那会制造第二个 authority）——拒绝来自构造门禁，不来自这里。
+    因此这条断言的是**接线**：graft 路径确实经过构造门禁，且诊断不回显任何 persona 取值。
+    """
+    mismatched = mismatched_binding_record(CID_A, persona_id="persona_auth_00aa02")
     assert mismatched.mapping_candidate_id.split(":")[1] != mismatched.persona_id
     scoped = index_with(
         ("batch1", [("batch1_context_dependent", mismatched)]), ("batch2", []),
     )
-    (grafted,) = ingest([entry(CID_A, confirmed(mismatched))], scoped)
-    assert grafted.persona_id == "persona_auth_00aa02"
+    with pytest.raises(ValueError) as excinfo:
+        ingest([entry(CID_A, confirmed(mismatched))], scoped)
+    message = str(excinfo.value)
+    assert "与记录顶层 persona_id 不一致" in message
+    assert "persona_auth_00aa01" not in message
+    assert "persona_auth_00aa02" not in message
 
 
 def test_duplicate_decisions_are_rejected_before_any_graft(authoritative, index):

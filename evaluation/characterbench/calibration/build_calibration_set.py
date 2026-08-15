@@ -20,7 +20,7 @@ from .sampling import (
     one_per_group_then_fill_to,
     two_per_group,
 )
-from .schema import CalibrationRecord
+from .schema import CalibrationRecord, validate_mapping_candidate_binding
 
 # 冻结的组名单与顺序，用途是被 assert_calibration_core_invariants() 第一条逐字
 # 比对。注意它本身不派生任何东西：记录顺序来自 build_calibration_core() 里
@@ -348,3 +348,36 @@ def assert_calibration_core_invariants(build: CalibrationCoreBuild) -> None:
     # 同一条候选被标注两次，且两次结论可能相互矛盾。
     if len(record_ids) != len(set(record_ids)):
         raise AssertionError("校准记录 candidate ID 不得重复")
+    _assert_record_candidate_bindings(build)
+
+
+def _assert_record_candidate_bindings(build: CalibrationCoreBuild) -> None:
+    """release boundary 上的 candidate identity binding 当前状态重检（`#68` B2-C）。
+
+    与 `CalibrationRecord.__post_init__` 里那道**同源**：两边调用同一个
+    `validate_mapping_candidate_binding()`，不复制 parse/regex/binding 算法——两套正则
+    各自演化正是 `#37` §7.3 分层要防的事。
+
+    构造门禁已经覆盖四条构造路径，为什么还要这一道：构造瞬间合法证明不了**产物装配时**
+    仍然合法。`CalibrationRecord` 虽是 frozen 且生产侧零构造后回写（实测
+    `evaluation/` 下 `__setattr__` 命中数为 0），但 `object.__setattr__` 仍可绕过，
+    而 build 也可能由构造器之外的路径拼装。这一道回答的是当前状态，不是构造历史。
+
+    异常类要与本层统一：本函数其余 11 处失败都抛 `AssertionError`，而 validator 抛
+    `ValueError`（`mapping_candidate_id` 被换成非 str 时抛 `TypeError`——这正是
+    `object.__setattr__` 篡改能产生的形态，所以两类都要接住，否则"core 不变量违反 ==
+    AssertionError"在最需要它的那条路径上恰好不成立）。捕获后 `raise ... from exc`：
+    原始消息只含字段名、类型名与段数，无取值，链上去不丢信息也不越界。
+
+    诊断只报**序数定位**，不附 `mapping_candidate_id` / `persona_id` / 记录内容——
+    ID 内嵌明文角色名，回显即越过 `#68` 冻结的数据边界。
+    """
+    for index, record in enumerate(build.all_records):
+        try:
+            validate_mapping_candidate_binding(
+                record.mapping_candidate_id, record.persona_id,
+            )
+        except (ValueError, TypeError) as exc:
+            raise AssertionError(
+                f"CalibrationRecord[{index}] 的 candidate identity binding 不一致"
+            ) from exc
