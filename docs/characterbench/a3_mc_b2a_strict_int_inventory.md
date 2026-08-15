@@ -80,7 +80,7 @@ consumer 又得记得再接一次。
 
 `prepare_release_artifacts` 会调 `build_private_batch_payloads_v1`，后者开头又调一次同一个
 门禁。因此删掉 `prepare_release.py:115` 之后，wiring case 仍然绿——哨兵照样经由内层调用
-触发。实测（B2-A 反证矩阵 M7b）转红的是 **fail-stop ordering** 那条：少了这次调用，非法
+触发。实测（B2-A 反证矩阵 M4）转红的是 **fail-stop ordering** 那条：少了这次调用，非法
 对象图会先进入 payload 装配才被拦下。
 
 所以**不能**声称"三个入口都有同一级别的接线证据"。准确表述是：两个入口有独立 wiring
