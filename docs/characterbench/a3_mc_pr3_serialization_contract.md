@@ -1062,7 +1062,14 @@ LEAK_RECORD_UID
 代码与测试全部就位、且下列每一条都有**实跑输出**为证之后，PR3 才可进入正式评审。
 
 > **PR #65 合并时技术验收记录为：58 / 58 PASS。**
-> **`2026-08-14` 证据重审后，第 30 / 31 / 33 项改判 `FAIL`，当前为 55 PASS / 3 FAIL。**
+> **`2026-08-14` 证据重审后，第 30 / 31 / 33 项改判 `FAIL`，为 55 PASS / 3 FAIL。**
+> **`2026-08-15` `#68` B2-A（PR `#72`，merge commit `cb16441`）合并后，第 30 项凭新证据
+> 恢复 `PASS`，当前为 56 PASS / 2 FAIL。** 第 31 / 33 项仍为 `FAIL`，分别由 `#68` 的
+> B2-B / B2-C 推进。
+>
+> 三项按各自修复 PR 逐项回填，**不等四档齐备后统一改**——`#68` 已拆成四个独立 PR，
+> 记账粒度必须跟着 PR 粒度走，否则本行在 `#72` 合并后就不再是当前事实。
+>
 > 改判理由（性质证据被证伪 ×2、接线证据缺失 ×1）与判据原则见
 > [`a3_mc_pr3_section14_evidence.md`](a3_mc_pr3_section14_evidence.md) 的「重审」一节，
 > 跟踪 Issue `#67`；三项对应的**生产代码缺陷修复**跟踪 Issue `#68`。
@@ -1115,7 +1122,7 @@ LEAK_RECORD_UID
 
 **Schema**
 
-- [ ] 全部整数字段拒绝 bool（`type(v) is int`）—— **原判 `PASS`，`2026-08-14` 重审改判 `FAIL`**（`#67`），修复见 `#68`
+- [x] A3-MC release boundary 对从 `CalibrationCoreBuild` 当前对象图机械可达的 strict-int positions 执行 exact-int validation（`type(v) is int`）；wire ingestion boundary 独立保持 exact-type validation —— **状态演进：`#65` 合并时 `PASS`（命题过宽，误判）→ `2026-08-14` `#67` 重审 `FAIL`（有限样本被外推成「全部整数字段」）→ `2026-08-15` `#68` B2-A（PR `#72`）修复后凭新证据 `PASS`**。本项命题已由「全部整数字段拒绝 bool」**收紧**为上述 trust-boundary 形式：`MappingCandidate(occurrence_count=True)` 现在**仍能**作为普通 Python 对象构造出来，本项**不**声称所有 mutable core 对象永远无法持有 bool。闭包为机械派生的 8 个位置，另有 7 个位置 `not present at this validation boundary`（登记不是豁免），见 [`a3_mc_b2a_strict_int_inventory.md`](a3_mc_b2a_strict_int_inventory.md)
 - [ ] `mapping_risk_flags` 只接受四种规范序列 —— **原判 `PASS`，`2026-08-14` 重审改判 `FAIL`**（`#67`），修复见 `#68`
 - [x] `candidate_id_digest_v1()` 只调用 `parse_mapping_candidate_id()`，**不接收也不需要** `record_persona_id`
 - [ ] `CalibrationRecord` 校验走 `validate_mapping_candidate_binding()` —— **原判 `PASS`，`2026-08-14` 重审改判 `FAIL`**（`#67`）：生产侧零调用点，7.3 的两层设计整体未接线。修复见 `#68`
