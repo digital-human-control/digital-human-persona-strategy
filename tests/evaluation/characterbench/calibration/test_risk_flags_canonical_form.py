@@ -54,16 +54,25 @@ def mr0_record(make_candidate) -> CalibrationRecord:
 # --------------------------------------------------------------------------
 
 
-def _emitted_flag_order() -> list[str]:
-    """扫 `mapping_risk_tier()` 源码，按 `flags.append()` 的**出现顺序**收集字面量。
+def _emitted_flag_order(source: str | None = None) -> list[str]:
+    """扫 `mapping_risk_tier()` 源码，按 `flags.append()` 的**源码顺序**收集字面量。
 
     只收集集合（`test_valid_risk_flags_matches_what_mapping_risk_tier_can_emit` 已经在做）
     不够：§7.2 冻结的第四种形式是有序 tuple，顺序本身就是合同。生产侧调换两条 append 的
     先后，集合断言不会红，而冻结的 tuple 会静默变成「逆序」。
+
+    **`ast.walk()` 只负责「找全」，顺序由 `(lineno, col_offset)` 决定。** 官方文档对
+    `walk()` 的合同是「以不确定的顺序递归产出」；CPython 的实现是 BFS，同父同层的兄弟
+    节点确实保源码顺序，但**深度不同就会倒过来**。实测（CPython 3.13.5，一条 append 在
+    双层 `if` 内、另一条在函数体顶层）：`ast.walk` 先产出源码里靠后的那条。生产侧当前
+    两条 append 恰好同层，裸 `ast.walk` 的顺序才碰巧正确——那是巧合，不是性质，而这份
+    扫描恰恰是拿来证明「顺序」的。深度不变这件事没有任何断言看着。
+    `test_scan_recovers_source_order_across_nesting_depths` 把排序本身钉成可证伪的。
     """
-    source = inspect.getsource(layer1_mapper.mapping_risk_tier)
+    if source is None:
+        source = inspect.getsource(layer1_mapper.mapping_risk_tier)
     tree = ast.parse(textwrap.dedent(source))
-    order: list[str] = []
+    calls: list[ast.Call] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -72,14 +81,40 @@ def _emitted_flag_order() -> list[str]:
             continue
         if not (isinstance(func.value, ast.Name) and func.value.id == "flags"):
             continue
+        calls.append(node)
+    calls.sort(key=lambda call: (call.lineno, call.col_offset))
+    order: list[str] = []
+    for node in calls:
         for arg in node.args:
             assert isinstance(arg, ast.Constant) and isinstance(arg.value, str), (
                 "flags.append() 的参数不再是字符串字面量，本扫描已失效，"
                 "必须改扫描而不是删测试"
             )
             order.append(arg.value)
-    # ast.walk 是广度优先，同层节点保持源码顺序；两条 append 在同一层。
     return order
+
+
+#: 两条 append 处在**不同嵌套深度**，且源码靠前的那条更深——这正是 BFS 会倒序的形状。
+_NESTED_APPEND_SOURCE = """
+def probe(c):
+    flags = []
+    if c.a:
+        if c.b:
+            flags.append("first_in_source")
+    flags.append("second_in_source")
+"""
+
+
+def test_scan_recovers_source_order_across_nesting_depths():
+    """扫描的顺序只能来自 `(lineno, col_offset)`，不能来自 `ast.walk()` 的产出顺序。
+
+    去掉 `calls.sort(...)` 这条立刻红（生产源码那条**不会**红，因为两条 append 同层）。
+    没有这条用例，「按源码顺序恢复 append 序列」就是一句只在当前嵌套形状下成立的断言。
+    """
+    assert _emitted_flag_order(_NESTED_APPEND_SOURCE) == [
+        "first_in_source",
+        "second_in_source",
+    ]
 
 
 def test_canonical_forms_are_derived_from_production_append_order():
@@ -264,6 +299,26 @@ def test_diagnostic_does_not_echo_flag_values(mr0_record, label, flags):
         if value in {"context_dependent", "persona_resolution_pending"} and value not in flags:
             continue
         assert value not in message, f"{label}：诊断回显了 flag 取值：{message}"
+
+
+def test_diagnostic_does_not_leak_the_member_count(mr0_record):
+    """诊断也不带成员数：同类别、成员数不同的两个非法输入必须产出**逐字相同**的消息。
+
+    写成行为断言而不是「消息里不许出现数字」：消息本身就带着 `#37`、`§7.2`、以及成员类型
+    分支的 `[index]`，grep 数字既会误伤又会把定位序数一起判死。而「类别相同 → 消息相同」
+    只对**输入派生量**敏感——成员数、去重后基数、位置计数，任何一个被塞回消息都会让它红。
+
+    成员数确实不像 flag 文本那么敏感，但它不在 `#68` 冻结的诊断 allowlist 里，扩合同要有
+    收益才值得，这里没有：`_non_canonical_category()` 的三条分支已经完备。
+    """
+
+    def message_for(flags: tuple[str, ...]) -> str:
+        with pytest.raises(ValueError) as excinfo:
+            _direct(mr0_record, mapping_risk_flags=flags)
+        return str(excinfo.value)
+
+    assert message_for(DUPLICATE_FORM) == message_for(OVERLONG_FORM), "重复类别的诊断随成员数变化"
+    assert message_for(("nope",)) == message_for(("nope", "nah")), "未知取值类别的诊断随成员数变化"
 
 
 def test_mr0_mismatch_diagnostic_does_not_echo_flag_values(mr0_record):

@@ -50,6 +50,10 @@ def _non_canonical_category(flags: tuple[str, ...]) -> str:
     分类器和裁决权威是两件事：能不能通过只由 `CANONICAL_RISK_FLAG_FORMS` 决定，这里
     只回答「哪一类不规范」。把分类逻辑写进裁决会立刻退化成四条各自演化的散规则——
     那正是 §7.2 采精确闭域要避免的。
+
+    **三条分支是完备的**，不需要再附带成员数之类的输入派生量：合法取值只有两个，因此
+    「取值全合法且互不重复」的 tuple 长度必 ≤ 2，这样的 tuple 里唯一落在闭域之外的就是
+    真逆序。第三条分支 ⟺ 真逆序，没有兜底残余。
     """
     if set(flags) - VALID_RISK_FLAGS:
         return "含合法集合之外的取值"
@@ -81,6 +85,12 @@ def _assert_canonical_risk_flags(flags: object) -> None:
     容器形态这一条**不影响当前产物字节**：`to_dict()` 走 `list(self.mapping_risk_flags)`，
     list 与 tuple 序列化出同一份 JSON。正因为字节层发现不了这个非法 core 状态——
     序列化时的 `list(...)` 归一化恰好把它掩盖掉——才必须在这里 fail closed。
+
+    **诊断只报字段名 / 非规范类别 / 实得容器或成员类型名（`#68` 冻结的边界）。** 初版第 3
+    道还带了「（成员数 N）」，已删：成员数是输入派生量，不在那份 allowlist 内，而
+    `_non_canonical_category()` 的三条分支本就完备，它对定位没有任何增量。第 2 道保留
+    `[index]` 是另一回事——那是**定位序数**不是输入内容，与 B2-A「路径用序数而不是真实
+    key」同一口径，且多成员时没有它说不清是哪一位失败。
     """
     if type(flags) is not tuple:
         raise ValueError(
@@ -96,7 +106,7 @@ def _assert_canonical_risk_flags(flags: object) -> None:
     if flags not in CANONICAL_RISK_FLAG_FORMS:
         raise ValueError(
             "CalibrationRecord.mapping_risk_flags 不是 `#37` §7.2 冻结的四种规范序列之一："
-            f"{_non_canonical_category(flags)}（成员数 {len(flags)}）"
+            f"{_non_canonical_category(flags)}"
         )
 
 
