@@ -545,9 +545,11 @@ class CalibrationRecord:
                 "evidence 将无法唯一定位来源"
             )
 
-        # candidate identity binding（`#68` B2-C）。此前 validate_mapping_candidate_binding()
-        # 只被 PR4 摄入路径调用，builder 与 wire 解码路径都没有绑定校验——正是
-        # io/candidate_authority.py 明确要避免的「一条路径有、其他路径没有」。
+        # candidate identity binding（`#68` B2-C）。B2-C 之前
+        # validate_mapping_candidate_binding() **生产侧零调用点**（`#67` 判定）：只有定义、
+        # 延期登记注释与直接调用它的单元测试。io/candidate_authority.py:40 与
+        # io/ingestion.py:46/172 里的提及是明确留给 `#68` 的职责登记，不是生产接线。
+        # 被证伪的因此不是「少调一次函数」，而是 `#37` §7.3 冻结的两层设计整体未接线。
         #
         # 接在这里而不是 validate_calibration_record()：后者返回 problems 列表而不抛异常，
         # 且只在摄入路径运行。把一条与 annotation 无关的**对象身份**不变量降级成 problems

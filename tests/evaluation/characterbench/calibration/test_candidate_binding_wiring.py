@@ -4,7 +4,12 @@
 `test_candidate_id_digest.py` 用生产 parser 单独承担。这里只回答一件事：
 
     `validate_mapping_candidate_binding()` 是否真的被 `CalibrationRecord` 的生产
-    验证路径调用，还是像 `#67` 抓到的那样只存在于 PR4 摄入路径。
+    验证路径调用。
+
+B2-C 之前它**生产侧零调用点**（`#67` 判定）：只有定义、延期登记注释与直接调用它的单元
+测试。`io/candidate_authority.py:40` 与 `io/ingestion.py:46/172` 里的提及是明确留给
+`#68` 的职责登记，不是生产接线。因此本档要补的不是「少调一次函数」，而是 `#37` §7.3
+冻结的两层设计整体未接线。
 
 两道门，**同一个 validator**：
 
