@@ -194,10 +194,10 @@ def test_the_reference_answer_path_is_the_one_the_human_source_will_differ_on():
 # 第二层：完整 A1 产物字节
 # ---------------------------------------------------------------------------
 
-def _build_and_export(tmp_path: Path, lexicon) -> Path:
+def _build_and_export(tmp_path: Path, lexicon, record=None) -> Path:
     """合成 raw → build_v02 → export_v02，返回 export 目录。"""
     source = tmp_path / SOURCE_NAME
-    raw = [synthetic_bot_record()]
+    raw = [synthetic_bot_record() if record is None else record]
     source.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
 
     result = pipeline.build_v02(
@@ -239,6 +239,112 @@ def test_the_synthetic_a1_artifact_bytes_are_frozen(tmp_path, synthetic_lexicon)
         "合成 A1 产物字节变了。先查是不是回归——不要因为『这是重构』就把 golden "
         "改成当前输出，那正是自证写法的翻版"
     )
+
+
+# ---------------------------------------------------------------------------
+# 第三层：review queue 路径（`#88` commit 2 步骤 0 补的盲区）
+# ---------------------------------------------------------------------------
+#
+# 上面那条 golden 只钉 `all_processed_records.json`，而 `_review_record()` —— review
+# queue 条目的构造，也是 source view 的**第三个**生产消费者 —— 只对
+#
+#     quality_status == "review"  或  (confidence < 阈值 且 status != "exclude")
+#
+# 的记录执行。上面的合成记录是 `pass`，因此那个消费者很可能整条没被执行到；即使执行到，
+# 它写出的 query / reference_answer / model_response 也落在
+# `characterbench_review_queue.json` 里，不在已冻结的那份 golden 覆盖面内
+# （records 里只有 `manual_review.status` 这个**成员资格**）。
+#
+# 所以另起一份 fixture 把这条路径也钉住。**刻意不往上面那份 fixture 里加第二条记录**
+# ——那会改动已冻结的 `9755ac…`。两份互相独立。
+
+def synthetic_bot_review_record() -> dict:
+    """一条会进 review queue 的合成 bot 记录。
+
+    **进 review 的原因刻意独立于 source extraction**：用结构性的
+    `too_few_clean_facts<2`（profile 长度够、但只切得出一条 fact），而不是靠缺 answer /
+    缺 response 把它送进去。
+
+    否则将来 adapter 一坏，这条记录会直接从 `review` 变成 `exclude`，队列消费者反而
+    不执行——诊断信号会重新混在一起，而本档存在的意义正是把它们分开。
+    """
+    record = synthetic_bot_record()
+    record["record_uid"] = "synthetic-bot-review-0001"
+    # 单句、无中间句末标点 → 只切得出一条 clean fact；长度仍远超 MIN_PROFILE_CHARS。
+    record["character_profile"] = (
+        "这是一名合成学生他在学校读书喜欢和朋友一起打球"
+        "每天骑自行车上学放学后常常在图书馆看书直到傍晚才回家。"
+    )
+    return record
+
+
+#: 与上面那条 pass 记录的 golden 相互独立，同样是 base 上一次性观测后转录。
+SYNTHETIC_REVIEW_ALL_PROCESSED_SHA256 = (
+    "e5f89c74a260d92aa1d4d0c9410eb0fac1cb71e6adb090c0f1aa26a68bec44f6"
+)
+SYNTHETIC_REVIEW_QUEUE_SHA256 = (
+    "8af18c4064cf2635a7631128b9c62eccfa2c9e8c4161750c8685f46d42da6729"
+)
+
+
+def test_the_review_fixture_enters_the_queue_for_a_structural_reason(
+    tmp_path, synthetic_lexicon,
+):
+    """先证明这条 characterization 不是空的：队列非空，且原因与 source extraction 无关。
+
+    这条不成立时，下面两个 SHA 断言就是在一条从未执行过的路径上「守卫」。
+    """
+    out = _build_and_export(tmp_path, synthetic_lexicon, synthetic_bot_review_record())
+    records = json.loads((out / "all_processed_records.json").read_text(encoding="utf-8"))
+    queue = json.loads((out / "characterbench_review_queue.json").read_text(encoding="utf-8"))
+
+    meta = records[0]["processing_metadata"]
+    assert meta["quality_assessment"]["quality_status"] == "review"
+    assert meta["quality_assessment"]["hard_errors"] == [], (
+        "进 review 的原因必须是结构性 flag，不能是缺字段的 hard error——"
+        "后者会让 adapter 一坏就变成 exclude，队列消费者反而不执行"
+    )
+    assert any("too_few_clean_facts" in flag for flag in meta["quality_assessment"]["review_flags"])
+
+    assert len(queue) == 1, "队列必须恰好含这条合成记录"
+    # `record_uid` 在队列里是**派生摘要**（生产的 `uid()` 算出来的），不是 raw 记录里
+    # 那个字段值——初版按原样比较，被实测证伪。改用 source_index 定位，并把「因何进队」
+    # 一起钉住：必须含 quality_review，否则这条 fixture 可能只是因为分类置信度低才进队，
+    # 那就不是本档想要的结构性理由。
+    assert queue[0]["source_index"] == 0
+    assert "quality_review" in queue[0]["review_type"]
+
+
+def test_the_queue_entry_carries_the_extracted_source_fields(tmp_path, synthetic_lexicon):
+    """队列条目里的三个字段值 —— 在求 SHA **之前**先按值断言。
+
+    这样 queue SHA 将来转红时能立刻分开两种原因：
+        本条也红      → 字段抽取错了
+        本条绿而 SHA 红 → 只是键序 / 序列化 / 其他字段变了
+    """
+    out = _build_and_export(tmp_path, synthetic_lexicon, synthetic_bot_review_record())
+    entry = json.loads((out / "characterbench_review_queue.json").read_text(encoding="utf-8"))[0]
+
+    assert entry["query"] == "合成问题:他平时怎么上学?"
+    assert entry["reference_answer"] == "合成参考答案:他每天骑自行车上学。"
+    assert entry["model_response"] == "合成角色回复:我每天骑车去学校。"
+
+
+def test_the_review_path_record_bytes_are_frozen(tmp_path, synthetic_lexicon):
+    """review 路径的记录侧字节（含 `manual_review.status` 这个成员资格字段）。"""
+    out = _build_and_export(tmp_path, synthetic_lexicon, synthetic_bot_review_record())
+    payload = (out / "all_processed_records.json").read_bytes()
+    assert hashlib.sha256(payload).hexdigest() == SYNTHETIC_REVIEW_ALL_PROCESSED_SHA256
+
+
+def test_the_review_queue_bytes_are_frozen(tmp_path, synthetic_lexicon):
+    """**队列条目内容**的字节锚点——`_review_record()` 这个消费者真正的产出面。
+
+    与上一条分开：记录侧变了和队列侧变了是两件事，合成一条时失败信息分不开谁动了。
+    """
+    out = _build_and_export(tmp_path, synthetic_lexicon, synthetic_bot_review_record())
+    payload = (out / "characterbench_review_queue.json").read_bytes()
+    assert hashlib.sha256(payload).hexdigest() == SYNTHETIC_REVIEW_QUEUE_SHA256
 
 
 def test_the_export_writes_the_expected_artifact_set(tmp_path, synthetic_lexicon):
