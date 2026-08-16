@@ -66,7 +66,11 @@ def test_the_known_bot_source_id_resolves_to_the_bot_adapter():
 
 
 @pytest.mark.parametrize("unknown", [
-    "attribute_consistency_human_test",   # commit 3 才会注册，现在必须拒绝
+    # `attribute_consistency_human_test` 曾列在这里（commit 2 时它还未注册）。commit 3
+    # 注册 human adapter 后本条会因它变成已知而假红，所以移出——**改的是参数，不是命题**：
+    # 「未注册的 id 一律拒绝」没有被弱化，由 test_human_source_contract.py 的
+    # `test_unknown_sources_still_fail_closed` 继续守着。
+    "attribute_consistency_some_future_test",
     "unknown-source",
     "",
     None,

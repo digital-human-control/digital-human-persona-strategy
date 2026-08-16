@@ -102,9 +102,61 @@ class BotSourceAdapter:
 
 BOT_ADAPTER = BotSourceAdapter()
 
+
+#: 第二个真实来源。`#39` 记录过它当前被 A1 判 250/250 `missing_reference_answer`——
+#: 那不是数据不可用，是**缺 adapter**。
+HUMAN_SOURCE_ID = "attribute_consistency_human_test"
+
+
+class HumanSourceAdapter:
+    """`attribute_consistency_human_test` 的字段路径。
+
+    ## 与 bot 的差异只有参考答案一处
+
+    诊断稿实测：加一个最小 shim 把参考答案指向 `messages.reference` 后，同一份 human_test
+    得到 **244 pass / 6 review / 0 exclude，零 hard error**。
+
+    「零 hard error」是一条反证：`missing_character_response` 本身就是 hard error，所以
+    250/250 的 `response` 都非空——**既有的 response 路径在 human 上已经能工作**。因此
+    human 顶层多出来的 `reference_response` **不读**：字段存在推不出它是 authority。
+
+    ## `query` 沿用与 bot 相同的顺序
+
+    真实 human 当前 250/250 走 `messages.response` 兜底，且诊断稿实测该值与
+    `dialogue[-1].utterance` 完全一致，取到的内容是对的。保留 `output.query` 优先不会改变
+    当前结果，却避免在未来某份 human 文件真带 `output.query` 时静默忽略它——adapter 描述的
+    是**这个来源的字段合同**，不是当前这一份文件的偶然形态。
+
+    ## 只做字段定位
+
+    与 `BotSourceAdapter` 同一条约束：不 normalize、不判质量、不定准入、不碰身份与映射。
+    `244 / 6 / 0` 是历史 controlled probe，**不作为验收常量**，真实受控复跑属阶段 B。
+    """
+
+    source_id = HUMAN_SOURCE_ID
+
+    def source_view(self, item: Mapping[str, Any]) -> SourceView:
+        messages = item.get("messages") or {}
+        output = messages.get("output") or {}
+        response_messages = item.get("response_messages") or {}
+        return SourceView(
+            query=output.get("query") or messages.get("response") or "",
+            # ← 与 bot 的唯一已实证差异。
+            answer=messages.get("reference") or "",
+            response=response_messages.get("response") or item.get("response_zh") or "",
+            user_name=item.get("user_name"),
+            dialogue=item.get("dialogue"),
+        )
+
+
+HUMAN_ADAPTER = HumanSourceAdapter()
+
 #: 唯一的 adapter 注册表。CLI 与库层都向 `resolve_source_adapter()` 取，
 #: **不得各自维护一份 id 列表**——那就是 `#86` 刚消掉的「第二份路径 authority」形态。
-_ADAPTERS: dict[str, SourceAdapter] = {BOT_SOURCE_ID: BOT_ADAPTER}
+_ADAPTERS: dict[str, SourceAdapter] = {
+    BOT_SOURCE_ID: BOT_ADAPTER,
+    HUMAN_SOURCE_ID: HUMAN_ADAPTER,
+}
 
 
 def known_source_ids() -> tuple[str, ...]:
