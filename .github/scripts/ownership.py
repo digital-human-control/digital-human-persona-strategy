@@ -29,8 +29,11 @@ persona-only 的 PR（`#82`、`#83`）路由给了对话策略线负责人。
     /path/to/dir/  目录前缀
     /path/to/file  精确路径（同时匹配其下内容，与 CODEOWNERS 语义一致）
 
-遇到任何其它形态（不带前导 `/`、含 `*` `?` `[` `]` `\` 等 glob 元字符、否定 `!`）
+遇到任何其它形态（不带前导 `/`、含 `*` `?` `[` `]` 或反斜杠等 glob 元字符、否定 `!`）
 一律抛 `UnsupportedCodeownersPattern`，让整个 run 失败并报出该行。
+
+（这里写「反斜杠」而不是把它放进反引号：模块 docstring 不是 raw 字符串，裸反斜杠会触发
+`SyntaxWarning: invalid escape sequence`——本轮 CI 实测到过一次，是本文件引入的。）
 
 **刻意不提供任何默认兜底。** 原实现 `reviewers.size === 0` 就塞两个人，把「没匹配上」
 静默变成「两人共同域」——那正是缺陷的藏身处。没有默认行时无人负责应当是**显式错误**，
