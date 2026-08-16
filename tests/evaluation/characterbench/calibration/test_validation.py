@@ -467,3 +467,74 @@ def test_require_valid_raises_joined_problems(make_candidate):
     invalid = replace(record, annotation=replace(record.annotation, note="不应填写"))
     with pytest.raises(CalibrationValidationError, match="pending"):
         require_valid_calibration_record(invalid)
+
+
+# ---------------------------------------------------------------------------
+# 兜底分支「decision 未被任何校验分支覆盖」：可达性 + 诊断不回显值（`#68` 数据边界）
+# ---------------------------------------------------------------------------
+
+_ECHO_SENTINEL = "LEAK-SENTINEL-decision-value"
+
+
+class _ReprEchoProbe:
+    """`repr()` 与 `str()` 都吐出 sentinel 的探针。
+
+    比直接塞一个字符串更有判别性：字符串版只能证明「这一个值没被打印」，而任何
+    对值调用 `repr()` / `str()` / f-string 插值的实现，都会被本探针抓到——它证明的是
+    诊断**根本没有读取值**，而不是恰好这次读到的东西不敏感。
+    """
+
+    def __repr__(self) -> str:  # pragma: no cover - 只在断言失败时才会被真正打印
+        return _ECHO_SENTINEL
+
+    __str__ = __repr__
+
+
+def _decision_replaced(make_candidate, decision):
+    """除 `decision` 外一切合法的记录——**判别性输入**。
+
+    刻意不用 pending 记录改 decision：那样 `_required_review_fields()` 会顺手报出
+    owner / evidence / reviewer / review_timestamp 四条无关 problem，兜底分支被整条
+    删掉时异常照样抛出，「未知 decision 被静默放行」就变得无法证伪。这里让兜底分支
+    成为唯一可能的失败原因。
+    """
+    record = pending_record(make_candidate)
+    return replace(record, annotation=completed_annotation(record, decision))
+
+
+def test_a_non_enum_decision_survives_construction_and_is_the_sole_problem(make_candidate):
+    """本组用例的**可证伪前提**：非枚举 decision 能被正常构造，且只触发兜底分支。
+
+    构造侧不需要 `object.__setattr__` 之类的低层篡改——类型注解运行时不生效，
+    `HumanAnnotation` 也没有 `__post_init__`。这条不成立时（比如将来加了 exact-enum
+    构造检查），兜底分支就不再可达，下面几条会退化成什么都没测；届时本条先转红，
+    提示重新判定，而不是让它们静默空跑。
+
+    `len(problems) == 1` 同时钉住判别性：兜底分支被删掉时这条立刻转红，
+    而不是被别的必填检查遮蔽。
+    """
+    record = _decision_replaced(make_candidate, _ECHO_SENTINEL)
+
+    assert record.annotation.decision == _ECHO_SENTINEL
+    assert not isinstance(record.annotation.decision, AnnotationDecision)
+    assert "__post_init__" not in HumanAnnotation.__dict__
+    assert len(validate_calibration_record(record)) == 1
+
+
+@pytest.mark.parametrize("decision", [_ECHO_SENTINEL, _ReprEchoProbe()])
+def test_unknown_decision_is_rejected_without_echoing_the_value(make_candidate, decision):
+    problems = validate_calibration_record(_decision_replaced(make_candidate, decision))
+
+    assert any("未被任何校验分支覆盖" in p for p in problems), "兜底分支没有报告问题"
+    assert not any(_ECHO_SENTINEL in p for p in problems), "诊断回显了 decision 的值"
+    assert any(type(decision).__name__ in p for p in problems), "诊断没有报出类型名"
+
+
+@pytest.mark.parametrize("decision", [_ECHO_SENTINEL, _ReprEchoProbe()])
+def test_the_raised_exception_does_not_carry_the_decision_value(make_candidate, decision):
+    """异常是这条诊断真正外泄的载体：`#68` B2-D 之后 release 路径会把它抛到产物边界。"""
+    with pytest.raises(CalibrationValidationError) as excinfo:
+        require_valid_calibration_record(_decision_replaced(make_candidate, decision))
+
+    assert _ECHO_SENTINEL not in str(excinfo.value)
+    assert not any(_ECHO_SENTINEL in str(arg) for arg in excinfo.value.args)
