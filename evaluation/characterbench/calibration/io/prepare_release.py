@@ -133,8 +133,10 @@ def prepare_release_artifacts(
     # 逐记录完整业务校验（`#68` B2-D）。core 不变量回答的是「对象图 / 顺序 / identity
     # 是否自洽」，它按设计**不看** annotation 业务矩阵——实测一条 `decision=pending`
     # 但 `note` 非 null 的记录能被 dataclasses.replace() 正常构造、并完整通过
-    # assert_calibration_core_invariants()。这类记录结构合法、业务非法，只能在这条
-    # release trust boundary 上 fail closed。
+    # assert_calibration_core_invariants()。这类记录结构合法、业务非法，不能依赖构造或
+    # core 不变量拒绝；在 release preparation 路径上必须由独立 business-state gate 在
+    # payload 装配前 fail closed。（摄入路径另有自己的业务 validator；本行界定的范围仅限
+    # release path 必须自带这道门，对其他路径的校验不作任何声称。）
     #
     # 用 require_valid_calibration_record() 而不是 validate_calibration_record()：
     # 后者返回 problems 列表不抛异常，在这里调用它而不检查返回值，是一种「看起来接了、

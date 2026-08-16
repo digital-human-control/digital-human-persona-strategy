@@ -17,12 +17,18 @@
 
 判据是**非法状态能不能被正常构造出来**：B2-C 的非法状态原则上不该存在一个正常构造出的
 record（身份不自洽的记录根本不该被造出来）；B2-D 的非法状态**可以**是结构完全合法的
-`CalibrationRecord`，只是业务上不合法，因此只能在 release trust boundary 上 fail closed。
+`CalibrationRecord`，只是业务上不合法。这类记录不能依赖构造或 core 不变量拒绝；在
+release preparation 路径上必须由独立 business-state gate 在 payload 装配前 fail closed。
 
 所以本档的反例不需要 `object.__setattr__`：`dataclasses.replace()` 就能造出
 `decision=pending` 且 `note` 非 null 的记录，它通过构造门禁、通过 core 不变量，
-只被完整业务 validator 拒绝。每条负向用例都先断言 core gate 放行，证明失败是 B2-D
-自己承重，不是被上游顺手拒掉。
+只被完整业务 validator 拒绝。
+
+「失败是 B2-D 自己承重、不是被上游顺手拒掉」由两件事合起来证明，而不是每条用例各自
+重复一遍 core assertion：`test_the_business_invalid_record_is_structurally_legal`
+独立证明该合成形态通过构造与 core gate；release 负向用例进一步要求
+`CalibrationValidationError`（`ValueError` 子类），而 core gate 一律以 `AssertionError`
+拒绝，因此上游 core 的拒绝**不能**冒充 B2-D 的拒绝证据。
 """
 
 from __future__ import annotations
@@ -130,8 +136,14 @@ def test_the_rejected_record_is_not_the_first_one(make_build):
 def test_release_uses_the_same_validation_authority():
     """release 侧用的是**同一个函数对象**，不是另写一份业务判断。
 
-    spy 只能证明「每条都经过了某个东西」；身份相等才挡住将来有人在 release 侧新建
-    第二个 business authority——那正是 `#37` §7.3 分层要防的事。
+    身份相等证明 release 当前使用的 `require_valid_calibration_record` 就是 validation
+    模块中的同一函数对象；结合逐记录 spy，证明所有成功经过 release gate 的当前记录都进入
+    该 authority。
+
+    本测试**不**声称机械禁止将来额外增加其他业务判断：有人先写一个本地
+    `_extra_business_check()`、再照常调用原 `require_valid_calibration_record()`，
+    身份断言与 spy 都可能继续绿，但业务规则已经多了一份。当前 production diff 中
+    未复制任何业务规则——这是本轮的实测事实，不是本测试提供的机械保证。
     """
     assert (
         prepare_release.require_valid_calibration_record
