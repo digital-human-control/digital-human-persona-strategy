@@ -53,6 +53,12 @@ load → build v0.3 → scope check → materialize → build v1.2 → provenanc
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import (
+    BOT_ADAPTER,
+    BOT_SOURCE_ID,
+    materialize_source_views,
+)
+
 import json
 import subprocess
 import sys
@@ -153,7 +159,7 @@ def _argv(tmp_path: Path, *extra: str, out: str = "out",
           decisions: str | None = None) -> list[str]:
     argv = ["--input", str(_raw_input(tmp_path)),
             "--output-root", str(tmp_path / out),
-            "--classification-lexicon", str(_lexicon_file(tmp_path))]
+            "--source-id", BOT_SOURCE_ID, "--classification-lexicon", str(_lexicon_file(tmp_path))]
     if decisions is not None:
         argv += ["--manual-review-decisions", decisions]
     return argv + list(extra)

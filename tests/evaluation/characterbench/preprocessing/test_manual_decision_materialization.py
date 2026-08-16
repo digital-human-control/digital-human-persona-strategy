@@ -30,6 +30,12 @@ all_reviewed_records.json       与 decision list 顺序无关     ← B2 字节
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import (
+    BOT_ADAPTER,
+    BOT_SOURCE_ID,
+    materialize_source_views,
+)
+
 import copy
 import hashlib
 import json
@@ -112,7 +118,7 @@ def v02(lexicon):
     data = [_record("SYN_PASS", _FACTS),
             _record("SYN_BRACKET", _FACTS + "这里有未闭合的括号（内容。"),
             _record("SYN_FEWFACT", _ONE_FACT)]
-    built = pipeline.build_v02(data, lexicon=lexicon, source_scope="synthetic only")
+    built = pipeline.build_v02(data, source_id=BOT_SOURCE_ID, lexicon=lexicon, source_scope="synthetic only")
     queue = built["review_queue"]
     assert len(queue) == 3, f"合成 fixture 前提失效：review_queue={len(queue)}，期望 3"
     assert any("quality_review" in e["review_type"] for e in queue)

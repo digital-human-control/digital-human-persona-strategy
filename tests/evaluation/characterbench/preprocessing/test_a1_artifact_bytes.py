@@ -30,6 +30,8 @@ A1 的产物里有一个特别的：`all_processed_records.json` 是 A3-L1 的�
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import BOT_SOURCE_ID
+
 import hashlib
 import json
 from pathlib import Path
@@ -192,7 +194,8 @@ def test_regenerating_the_baseline_reproduces_the_canonical_artifact_byte_for_by
     raw = json.loads(_RAW_SOURCE.read_text(encoding="utf-8"))
     result = characterbench_pipeline.build_v02(
         raw, lexicon=lexicon,
-        source_scope=characterbench_pipeline.source_file_scope(_RAW_SOURCE))
+        source_scope=characterbench_pipeline.source_file_scope(_RAW_SOURCE),
+        source_id=BOT_SOURCE_ID)
 
     out = tmp_path / characterbench_pipeline.A1_RULE_BASELINE_DIRNAME
     characterbench_pipeline.export_v02(result, out, _RAW_SOURCE)

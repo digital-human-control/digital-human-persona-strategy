@@ -49,6 +49,12 @@ v0.3 完全不动：`A1_RULE_BASELINE_VERSION` 保持 `0.3.0`，A1 输入身份
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import (
+    BOT_ADAPTER,
+    BOT_SOURCE_ID,
+    materialize_source_views,
+)
+
 import copy
 import json
 
@@ -149,7 +155,7 @@ def v02(lexicon):
             _record("SYN_BRACKET", _FACTS + "这里有未闭合的括号（内容。"),
             _record("SYN_FEWFACT", _ONE_FACT),
             _record("SYN_PLAIN", _FACTS)]
-    built = pipeline.build_v02(data, lexicon=lexicon, source_scope="synthetic only")
+    built = pipeline.build_v02(data, source_id=BOT_SOURCE_ID, lexicon=lexicon, source_scope="synthetic only")
     queue = built["review_queue"]
     assert 0 < len(queue) < len(built["records"]), (
         f"合成 fixture 前提失效：review_queue={len(queue)}、records={len(built['records'])}；"

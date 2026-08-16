@@ -61,6 +61,8 @@ response 三者非空。不满足就会锁住一条 exclude / review 路径—�
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import BOT_SOURCE_ID
+
 import copy
 import hashlib
 import json
@@ -202,6 +204,7 @@ def _build_and_export(tmp_path: Path, lexicon, record=None) -> Path:
 
     result = pipeline.build_v02(
         raw, SEED, lexicon=lexicon, source_scope=pipeline.source_file_scope(source),
+        source_id=BOT_SOURCE_ID,
     )
     out = tmp_path / "export"
     pipeline.export_v02(result, out, source)

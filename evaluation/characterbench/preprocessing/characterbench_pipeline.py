@@ -53,6 +53,11 @@ from typing import Any, Iterable
 from ..artifact_io import write_characterbench_pipeline_json_v1
 
 from evaluation.characterbench.preprocessing import legacy_rules as legacy
+from evaluation.characterbench.preprocessing.source_adapters import (
+    known_source_ids,
+    materialize_source_views,
+    resolve_source_adapter,
+)
 from evaluation.characterbench.preprocessing.private_assets import (
     DECISION_TASK_TYPES,
     ManualReviewDecisionAsset,
@@ -291,7 +296,8 @@ def _subset_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _review_record(record: dict[str, Any], priority_sets: dict[str, set[str]]) -> dict[str, Any]:
+def _review_record(record: dict[str, Any], priority_sets: dict[str, set[str]],
+                   source_views: Any) -> dict[str, Any]:
     meta = record["processing_metadata"]
     rid = uid(record)
     low_conf = confidence(record) < CLASSIFICATION_THRESHOLD and quality_status(record) != "exclude"
@@ -309,7 +315,11 @@ def _review_record(record: dict[str, Any], priority_sets: dict[str, set[str]]) -
         affects = False
 
     provisional = eligible_subsets(record)
-    query, answer, response = legacy.get_query_answer_response(record)
+    # 第三个消费者，同样吃 sidecar view（`#88`），按 source_index 回指同一条记录的 view。
+    # 这里若重新调 adapter 解释一次，就会出现「同一条 raw record 被解释三次」。
+    query, answer, response = legacy.source_view_query_answer_response(
+        source_views[meta["source_index"]]
+    )
     return {
         "record_uid": rid,
         "source_index": meta["source_index"],
@@ -483,13 +493,25 @@ def _review_provenance(asset: ManualReviewDecisionAsset) -> dict[str, Any]:
 
 def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED, *,
               lexicon: "legacy.ClassificationLexicon",
-              source_scope: str) -> dict[str, Any]:
-    """`lexicon` 与 `source_scope` 均必填且只转交：builder 不做 IO、不碰路径。
+              source_scope: str,
+              source_id: str) -> dict[str, Any]:
+    """`lexicon` / `source_scope` / `source_id` 均必填且只转交：builder 不做 IO、不碰路径。
 
     `source_scope` 由 `source_file_scope()` 从实际输入算出、经调用方注入——
     builder 拿不到也不该拿 source path（`#6A` 立的规矩）。
+
+    `source_id` 是 **dispatch authority**（`#88`），与 `source_scope` 是两件事：后者是报告
+    信息，不参与决定用哪个 adapter。**不从字段形状或文件名猜来源**——猜错会产出一份看起来
+    正常、实则来自错误结构假设的产物，这正是 human_test 被判 250/250 exclude 的成因。
+
+    adapter **resolve 一次**，每条 raw record **materialize 一个 view**，随后作为 sidecar
+    下传；quality / dedup identity / review queue 三个消费者共用同一批 view。
     """
-    records, base_report = legacy.process_records(raw_data, lexicon=lexicon)
+    adapter = resolve_source_adapter(source_id)
+    source_views = materialize_source_views(adapter, raw_data)
+    records, base_report = legacy.process_records(
+        raw_data, lexicon=lexicon, source_views=source_views,
+    )
     for record in records:
         meta = record["processing_metadata"]
         # 重建而不是直接赋值：process_records() 不再产出 processing_version，
@@ -535,7 +557,7 @@ def build_v02(raw_data: list[dict[str, Any]], seed: int = MIXED_RANDOM_SEED, *,
         "deferred_review": deferred_review,
     }
     review_queue = [
-        _review_record(r, priority_sets)
+        _review_record(r, priority_sets, source_views)
         for r in records
         if quality_status(r) == "review" or (confidence(r) < CLASSIFICATION_THRESHOLD and quality_status(r) != "exclude")
     ]
@@ -1141,6 +1163,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--input", required=True)
     parser.add_argument("--output-root", required=True)
     parser.add_argument("--seed", type=int, default=MIXED_RANDOM_SEED)
+    # dispatch authority（`#88`）。**必填**：library 层显式而 CLI 层内定一个默认
+    # source_id，等于留了一个能绕过 dispatch 的生产入口。合法值向 resolver 取，
+    # 不在这里另抄一份 choices 列表——那就是第二份 authority。
+    parser.add_argument("--source-id", required=True,
+                        help=f"输入来源 ID，已注册：{known_source_ids()}")
     parser.add_argument("--classification-lexicon",
                         default=str(DEFAULT_CLASSIFICATION_LEXICON_PATH),
                         help="私有分类词表路径；默认指向 canonical gitignored 位置")
@@ -1175,7 +1202,8 @@ def main(argv: list[str] | None = None) -> None:
 
     raw = json.loads(source.read_text(encoding="utf-8"))
     v02 = build_v02(raw, args.seed, lexicon=lexicon,
-                    source_scope=source_file_scope(source))
+                    source_scope=source_file_scope(source),
+                    source_id=args.source_id)
     report = {A1_RULE_BASELINE_DIRNAME: v02["report"]}
 
     v10 = None

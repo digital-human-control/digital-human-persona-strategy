@@ -11,6 +11,12 @@
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import (
+    BOT_ADAPTER,
+    BOT_SOURCE_ID,
+    materialize_source_views,
+)
+
 import sys
 from pathlib import Path
 
@@ -157,7 +163,7 @@ def test_benchmark_duplicate_does_not_affect_eligibility():
         "dialogue": [{"speaker": "user", "text": f"第{i}句"} for i in range(6)],
         "annotation_score": 3,
     }
-    processed, report = process_records([dict(raw_item), dict(raw_item)], lexicon=EMPTY_LEXICON)
+    processed, report = process_records([dict(raw_item), dict(raw_item)], lexicon=EMPTY_LEXICON, source_views=materialize_source_views(BOT_ADAPTER, [dict(raw_item), dict(raw_item)]))
 
     second = processed[1]["processing_metadata"]
     assert "duplicate_character_query_answer_record" in second["quality_assessment"]["hard_errors"]
@@ -229,7 +235,7 @@ def test_every_processed_record_carries_eligibility():
          "messages": {"output": {"query": "q", "answer": "a"}}},
         {"character_name": "", "character_profile": "短", "messages": {}},
     ]
-    processed, report = process_records(raw, lexicon=EMPTY_LEXICON)
+    processed, report = process_records(raw, lexicon=EMPTY_LEXICON, source_views=materialize_source_views(BOT_ADAPTER, raw))
     assert all("mapping_eligibility" in r["processing_metadata"] for r in processed)
     assert report["mapping_eligibility_statuses"]["ineligible"] >= 1
 
