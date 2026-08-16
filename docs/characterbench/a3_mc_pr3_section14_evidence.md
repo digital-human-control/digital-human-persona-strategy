@@ -155,10 +155,13 @@ G 真实输入        4    PASS  4    FAIL 0    PARTIAL 0
 
 **可勾 `[x]` 的数量 = PASS 数 = 58。**
 
-> **`58 / 0` 是本表这 58 条的状态，不是 `#68` 的生命周期状态。`#68` 仍为 `OPEN`**，
-> 原因是 B2-D 未完成：`require_valid_calibration_record()` 所需的 release production
-> wiring 尚未建立（B2-C 合并后实测其生产调用点仍为 `0`）。B2-D 不属于这 58 条，因此
-> 不影响本表计数；**不得因为「0 FAIL」关闭 `#68`**。
+> **`58 / 0` 是本表这 58 条的状态，不是 `#68` 的生命周期状态；两者互不蕴含。**
+> B2-D（`require_valid_calibration_record()` 的 release production wiring）**不属于**
+> 这 58 条，因此它无论完成与否都不影响本表计数——**不得由「0 FAIL」推断 `#68` 的
+> 任何生命周期状态**，两个方向都不行。`#68` 的开闭取决于它自己的验收清单。
+>
+> B2-D 的实际进展另行记录，不写进本表计数：`2026-08-16` 由 PR `#82`（merge commit
+> `da272d1`）完成接线；此前 B2-C 合并当时实测其生产调用点为 `0`。
 
 三项的正确状态演进是 `FAIL → 修复（#68）→ 新证据 → PASS`，**不是把历史误判覆盖掉**。
 在对应修复**合并进 `dev-persona`** 并交付新证据之前，任何地方都不得把该项重新写成
@@ -168,8 +171,8 @@ G 真实输入        4    PASS  4    FAIL 0    PARTIAL 0
 #68 B2-A（PR #72，已合并 cb16441）   第 30 项 → PASS      当时 56 / 2
 #68 B2-B（PR #75，已合并 1a15cac）   第 31 项 → PASS      当时 57 / 1
 #68 B2-C（PR #79，已合并 86db9c1）   第 33 项 → PASS      当前 58 / 0
-#68 B2-D（未开）                     不在 30/31/33 之内，不是这三项的阻塞条件；
-                                     但它是 #68 的验收内容，#68 因此仍为 OPEN
+#68 B2-D（PR #82，已合并 da272d1）   不在 30/31/33 之内，不是这三项的阻塞条件，
+                                     也不进本表计数；它是 #68 的验收内容
 ```
 
 **恢复 `PASS` 时必须同时改写命题，不能只翻状态。** 第 30 项原措辞「全部整数字段拒绝
@@ -472,6 +475,67 @@ current-state gate 的生产执行入口     = 3
 B2-C 不触碰 B2-D。`require_valid_calibration_record()` 所需的 release production wiring
 尚未建立——B2-C 合并后实测其生产调用点仍为 `0`。B2-D 不属于 §14 的 58 条，因此
 **`58 / 0` 不能被读成 `#68` 已完成**。
+
+## B2-D 完成（`2026-08-16`）—— 不属于本表 58 条，只登记不计数
+
+PR `#82`（merge commit `da272d1`）把 `require_valid_calibration_record()` 接进
+`prepare_release_artifacts()`，位置在 core 不变量之后、payload 装配之前：
+
+```
+assert_calibration_core_invariants(build)        core / current-state
+for record in build.all_records:                 逐条完整业务校验   ← B2-D
+    require_valid_calibration_record(record)
+payloads = build_private_batch_payloads_v1(build)
+```
+
+**这一项不进 §14 计数。** 本表 58 条在 B2-D 之前之后都是 `58 PASS / 0 FAIL`，
+第 30 / 31 / 33 项的命题一字未改。这里登记它，只是因为本文件此前把「B2-D 未完成」
+写成了当前状态的一部分，而那句现在已经过期。
+
+### 与 B2-C 的判据差别
+
+```
+B2-C   非法状态不该存在一个正常构造出的 record（身份不自洽）
+B2-D   非法状态可以是结构完全合法的 CalibrationRecord，只是业务不合法
+```
+
+因此 B2-D 的反例不需要 `object.__setattr__`：`dataclasses.replace()` 就能造出
+`decision=pending` 且 `note` 非 null 的记录，它通过构造门禁、通过 core 不变量，
+只被完整业务 validator 拒绝。这类记录不能依赖构造或 core 不变量拒绝，必须由
+release path 自己的 business-state gate 在 payload 装配前 fail closed。
+
+### 反证矩阵（bash 驱动，`PYTHONDONTWRITEBYTECODE=1`，零 mutation 基线 `total=0`）
+
+```
+D0  零 mutation 基线                                   total=0   本档 0   其他 0
+D1  删除 release 业务校验接线                           total=3   本档 3   其他 0
+D2  只校验第一条记录                                    total=3   本档 3   其他 0
+D3  业务校验挪到 payload 之后                            total=1   本档 1   其他 0
+D4  改调 validate_calibration_record 并忽略 problems     total=3   本档 3   其他 0
+```
+
+`D1` / `D2` / `D4` 红集相同，`D3` 只红 fail-stop 那条——ordering 证据有独立区分度。
+另有测试侧反事实 `D2′`（按 B2-B `N13` 先例，不计作 production mutation）：`D2` 加上
+「夹具改成污染第一条」后，主拒绝用例与 fail-stop 用例**双双转绿**，证明「污染最后一条」
+是承重设计而不是风格。
+
+### 同轮的 validator 诊断修复
+
+B2-D 的接线让 `validate_calibration_record()` 兜底分支里一处既有的 value-echo 诊断
+第一次成为 release 可达行为。该性质缺口由前置 PR `#83`（merge commit `9629203`）单独
+修掉——诊断改为只报类型名，不回显值——B2-D 的 PR 因此保持「只做接线、`validation.py`
+不在其 diff 中」的边界。
+
+### 冻结产物字节
+
+```
+PR3 冻结产物字节    99 passed    unchanged
+键序 golden        135 passed   unchanged
+```
+
+这两档钉的是写死的 `GOLDEN_SHA256` / `GOLDEN_BYTES` / `GOLDEN_LENGTH` 常量，且实测
+这五份档案在整个 `#68` 期间**一字未改**（`git diff` 为空），所以「全绿」在这里等价于
+「字节未变」，而不只是「测试通过」。
 
 ## Non-blocking gaps discovered during PR3 acceptance
 
