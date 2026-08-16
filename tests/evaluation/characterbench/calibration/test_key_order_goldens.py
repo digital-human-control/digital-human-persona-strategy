@@ -4,12 +4,47 @@
 
 原话是「6.2 的 **17 组**键序常量每一组都有字面量断言；改任一层键序 golden 转红
 （红绿双证）」。回填时实测：17/17 确实有字面量断言，但「改键序 golden 转红」只对
-**12/16** 个常量成立——另外四个没有任何生产输出消费者：
+**12/16** 个常量成立。
 
-    CORRECTED_CONSTRAINT_KEYS       键序另有独立字面量断言，但不走该常量（两份真相源）
-    OWNER_ANNOTATION_KEYS           PR3 产物里恒为 null，键序不物化
-    EVIDENCE_ANNOTATION_KEYS        同上
-    SOURCE_DECISION_ARTIFACT_KEYS   PR4 形状，preview.0 中为 null
+## 三个数字描述三件不同的事（`#87` 重新机械 inventory）
+
+    test-side golden 可证伪覆盖        16/16    本文件的 synthetic miniature 对每一组
+                                               都能做 reorder falsification
+    active production consumer         13/16    键序真的影响某个产物字节或接受条件
+    production ↔ oracle cross-binding  12/16    生产结果与**独立** frozen oracle 有
+                                               机械绑定
+
+所以本文件从前那句笼统的「12/16 改键序 golden 会转红」措辞不准：**12/16 说的是
+cross-binding**，不是 golden 的可证伪性。
+
+## 缺 cross-binding 的四组，原因**不相同**
+
+    OWNER_ANNOTATION_KEYS           无 active production consumer：PR3 记录恒 pending，
+    EVIDENCE_ANNOTATION_KEYS        这三个嵌套值恒为 null，键序从不物化；PR4 的 graft
+    CORRECTED_CONSTRAINT_KEYS       确实产出完成态记录，但它们停在
+                                    IngestedDecisionSnapshot.records，而 annotation
+                                    state 的十个顶层键里没有 records 字段，所以仍未进
+                                    任何产物。反序列化按 key **集合**校验，也不构成
+                                    接受条件。
+                                    （CORRECTED_CONSTRAINT 另有两个展示面：
+                                     test_schema.py 的本地 8 键 literal 是直接的
+                                     key-order mirror；test_validation.py 的
+                                     `_FIELD_ORDER` 是 **positional** mirror，用于
+                                     `_with_field()` 定位构造参数，碰巧同序但不断言
+                                     序列化键序。两者都未接到独立 oracle 上。）
+
+    SOURCE_DECISION_ARTIFACT_KEYS   **已由 `#87` 补上 cross-binding。**
+
+> **历史订正（`#87`，2026-08-17）：** 上面第四组此前与前三组一起被解释成「没有任何生产
+> 输出消费者（PR4 形状，preview.0 中为 null）」。该理由**在 PR4（`#70`）落地后即已过期**：
+> `build_annotation_state_v1()` 真实构造 `source_decision_artifact` 四键，
+> `assert_annotation_state_schema_v1()` 又用 `tuple(artifact) != ..._V1` 把该顺序变成
+> **生产接受条件**。它当时的真实处境是「有 consumer、缺 cross-binding」，与前三组不同。
+>
+> **`12/16` 这个数字在 cross-binding 口径下当时仍然成立**，所以只核数字的复核发现不了
+> 这处错位——过期的是理由，不是计数。本次只订正分类说明，不重写「PR4 落地以前确实没有
+> consumer」这段历史。cross-binding 补上后该口径为 `13/16`，见
+> `test_annotation_state_artifact.py::test_the_source_decision_artifact_key_order_is_frozen`。
 
 **「当前没有生产消费者」不等于「不可测试」。** 每一组都可以用 synthetic miniature
 独立物化，这正是 `#37` §11.1 要的形态：仓库内只提交完全合成的 miniature golden。
