@@ -33,8 +33,23 @@ dataclass 随时可以被直接构造，名义类型不是 capability——`Prep
 
 ## 校验的编排
 
-有合同意义、被测试钉住的偏序只有五条（core 不变量先于 payload；bundle 后于两份私有
-字节；manifest / preview 后于 bundle；哨兵门禁后于公开序列化；全部校验先于 return）。
+有合同意义、被测试钉住的偏序是：
+
+    core 不变量先于 payload；
+    逐记录完整业务校验先于 payload（`#68` B2-D）；
+    bundle 后于两份私有字节；
+    manifest / preview 后于 bundle；
+    哨兵门禁后于公开序列化；
+    全部校验先于 return。
+
+这里刻意不再写「只有 N 条」：数量是最容易在增删时静默过期的写法，而它本身没有被任何
+测试钉住——写成枚举，加一条就加一行。
+
+**`core → business` 这个先后本身不是合同**，只登记为当前实现次序。被钉住的是「两者
+都先于 payload」；把它们之间的顺序也读成冻结合同，会让一条没有测试支撑的次序获得合同
+地位。（实现上确实先跑 core：对象图先自洽，逐记录业务诊断才指得准，这是诊断质量考虑，
+不是正确性要求。）
+
 其余次序——两个 object 校验谁先谁后、两份公开 payload 谁先序列化——**没有合同意义**，
 不要在测试里锁死，也不要在这里写成注释暗示它们是合同。
 
@@ -53,6 +68,7 @@ from ..build_calibration_set import (
     CalibrationCoreBuild,
     assert_calibration_core_invariants,
 )
+from ..validation import require_valid_calibration_record
 from .generate_manifest import (
     build_annotation_preview0_v1,
     build_public_manifest_v1,
@@ -113,6 +129,24 @@ def prepare_release_artifacts(
     # core 不变量先跑。手工拼出来的 build 是 PR3 的真实入口，它没有任何不变量跑过；
     # 先装配再校验等于已经在一个可能自相矛盾的分组上产出了值。
     assert_calibration_core_invariants(build)
+
+    # 逐记录完整业务校验（`#68` B2-D）。core 不变量回答的是「对象图 / 顺序 / identity
+    # 是否自洽」，它按设计**不看** annotation 业务矩阵——实测一条 `decision=pending`
+    # 但 `note` 非 null 的记录能被 dataclasses.replace() 正常构造、并完整通过
+    # assert_calibration_core_invariants()。这类记录结构合法、业务非法，不能依赖构造或
+    # core 不变量拒绝；在 release preparation 路径上必须由独立 business-state gate 在
+    # payload 装配前 fail closed。（摄入路径另有自己的业务 validator；本行界定的范围仅限
+    # release path 必须自带这道门，对其他路径的校验不作任何声称。）
+    #
+    # 用 require_valid_calibration_record() 而不是 validate_calibration_record()：
+    # 后者返回 problems 列表不抛异常，在这里调用它而不检查返回值，是一种「看起来接了、
+    # 实际全放行」的接线，比不接更危险。业务判断的唯一 authority 仍在 validation.py，
+    # 本层不复制任何规则。
+    #
+    # 位置在 payload 装配之前而不是 serializer 内部：冻结的缺陷是「release 路径没有
+    # 逐条执行完整 validator」，authority 应挂在唯一的 release preparation 入口上。
+    for record in build.all_records:
+        require_valid_calibration_record(record)
 
     payloads = build_private_batch_payloads_v1(build)
     batch1_bytes = calibration_artifact_json_bytes_v1(payloads.batch1)
