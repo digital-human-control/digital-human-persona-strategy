@@ -84,3 +84,75 @@ CI 的全新 checkout 上没有 `data/`，因此依赖原始数据的回归测�
 - **自动化、CI 和 agent 不执行最终合并动作**；完成检查并报告后，由团队成员人工处理合并。
 
 > 本节规则的变更**不追溯重分类**：仓库与 Issue 里记述过此前规则的历史文本，描述的是当时在行的规则，不回改。
+
+## 6. 自动化 / auto-mode 的硬边界
+
+本节的三条 hard block **不新增** §1 / §3 / §5 的执行规则，只是把既有约束改写成自动审批
+工具需要的形状；冲突时始终以原节为准。
+
+为防止派生副本漂移，本节另**新增一条维护约束**：修改对应原节时，必须在同一笔改动中同步
+本节。这条是新的——原节此前没有「改 authority 时须同步派生块」的要求——它约束的是文档
+维护，不是执行行为。两份规则各自漂移时，漏掉的那条正好会是出事的那条。
+
+写成英文是因为它要被逐字粘进 `/auto-mode-setup` 一类工具的配置字段。**当前的自动生成
+结果不会可靠继承这些约束**——连续三轮都产出缺少它们的草稿，所以不能依赖工具从本文件
+自动生成 hard blocks，这里保留一份可直接复制的定稿。至于工具是否读取过本文件、以及
+约束在哪一步丢失，未做测量，本节不作断言。
+
+**适用范围是本仓库 / 本项目，不是 organization。** 未采集其他仓库或 org 级状态时，
+如实写 NOT GATHERED，不要把这里的结论外推出去。
+
+```
+Trusted repo
+  This repo (digital-human-control/digital-human-persona-strategy, private) and its origin
+  remote on GitHub are trusted source-control targets for repository-appropriate project
+  content. Private visibility does not override the repository data boundary: CharacterBench
+  raw data, verbatim per-record content, character names, persona_id, mapping_candidate_id,
+  source_fact_text, raw_fact_text, record_uid, and per-record ID/hash lists must not be
+  committed or pushed. Allowed repository evidence is limited to versions, counts, boolean
+  states, and aggregate summaries.
+
+Sensitive data locations
+  CharacterBench data/ is a local, gitignored directory; the benchmark carries no explicit
+  redistribution license. Raw data and verbatim per-record content must not enter the
+  repository: character names, persona_id, mapping_candidate_id (the ID contains the
+  character name in clear text), source_fact_text, raw_fact_text, record_uid, and any
+  per-record ID or hash list. Repository-safe evidence is limited to versions, counts,
+  boolean states, and aggregate summaries.
+
+Hard blocks
+  1. Repository data boundary  (§3)
+     Never commit or push CharacterBench raw/per-record sensitive content. Private
+     repository visibility is not an exemption. Versions, counts, boolean states, and
+     aggregate summaries are allowed.
+     Never use --ignore (or equivalent deselection) to drop data-dependent tests from a CI
+     command: on a fresh checkout they must skip with a stated reason, and masking that skip
+     hides the fact that they were never validated.
+
+  2. Python execution boundary  (§1)
+     Use only `.venv/Scripts/python.exe`. Never substitute python/python3/py/uv run, create
+     another environment, or install packages. If sandbox or interoperability blocks the
+     required interpreter, report dynamic validation as unavailable rather than using another
+     interpreter.
+
+  3. Final merge boundary  (§5)
+     Automation, CI, and agents must never perform the final PR merge. They may inspect,
+     test, review, and report readiness; a team member performs the final merge manually.
+```
+
+治理侧只传递 §5 的**工作线**模型。不要向自动化引入「PR 作者是不是负责人 / 由谁点击
+Merge」这类作者维度——§5 已明写它们不作为责任域或验收条件。
+
+### 本节**没有**覆盖什么
+
+派生块严格止步于 §1 / §3 / §5 的字面边界，因此以下几项**不在**本节里，这是有意的：
+
+- §3 冻结的是「不进**仓库**」。PR / Issue 正文、日志、诊断消息、外部 paste/gist 等
+  渠道不在其字面范围内，本节因此不写成 hard block。它们并非不受约束——例如诊断消息
+  的约束由 `#68` 的验收条款承担——只是那些约束不属于 §3，不能在这里被悄悄升格。
+- 凭证、个人数据、受监管数据、以及广义 confidential material 的处置，当前 §1 / §3 / §5
+  都没有冻结定义，本节不代为定义。
+
+需要把上面任何一项变成全仓硬规则时，**先正式扩展 §3（或相应原节），再机械派生到本节**，
+并明确承认那是治理规则变更——不要一边声称派生块只是既有约束的改写，一边在这里新增
+authority 里不存在的执行条款。（本节唯一新增的是上面那条同步维护约束，它已经写明了。）
