@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -321,22 +322,83 @@ def test_the_workflow_delegates_to_the_resolver():
     assert any("ownership.py" in b for b in _scripts()), "workflow 没有调用 CODEOWNERS 解析器"
 
 
-def test_the_workflow_checks_out_the_base_side_explicitly():
-    """必须显式 checkout base SHA。
+# ---------------------------------------------------------------------------
+# Topology gates（`#86` 第二阶段）：控制面代码与 ownership 数据是**两个** authority
+# ---------------------------------------------------------------------------
+#
+# `#90` 修好了实现却没有改变生产行为：`pull_request_target` 从**默认分支**加载 workflow
+# 定义，而修复只进了 `dev-persona`。`#92` 作为合并后第一个 PR 仍被旧逻辑路由
+# （run 31963794023：step 名 `Select and request reviewers`、`touchesPersona` 命中 2 次、
+# `ownership.py` 命中 0 次）。
+#
+# 因此这一版把两个 authority 分开：
+#
+#     控制面可执行代码   checkout ${{ github.sha }}      —— 默认分支那一份
+#     ownership 数据     API 取 CODEOWNERS，ref = pull_request.base.sha
+#     changed files      API listFiles
+#
+# 早先那条 `test_the_workflow_checks_out_the_base_side_explicitly` 断言 checkout 必须是
+# `base.sha`——**那个设计是错的**，不是措辞问题：`dev-dialogue` / `dev-llm` 上根本没有
+# `.github/scripts/ownership.py`（实测），从 base 侧 checkout 取 resolver 在那两条线上必然
+# 找不到脚本。它被下面的 T1 取代。
 
-    `pull_request_target` 下默认 ref 本来就是 base 侧，所以这条防的不是今天的行为，而是
-    将来有人加一行 `ref: head.sha`——被执行的脚本会瞬间变成 PR 可控代码，而
-    `pull_request_target` 恰好带写权限。显式写让那种编辑变成显眼冲突。
-    """
-    refs = [
+def _checkout_refs() -> list:
+    return [
         (step.get("with") or {}).get("ref")
         for job in _workflow().get("jobs", {}).values()
         for step in job.get("steps", []) or []
         if str(step.get("uses", "")).startswith("actions/checkout")
     ]
+
+
+def test_t1_the_control_plane_code_comes_from_the_default_branch():
+    """**T1 control-plane executable authority。**
+
+    `checkout` 必须取 `${{ github.sha }}`——`pull_request_target` 下它指向默认分支，也就是
+    真正被加载的那份控制面。改成 `base.sha` 会重新引入 `#86` 第二阶段要消掉的那个缺陷
+    （另外两条集成分支没有 resolver）；改成 `head.sha` 更糟：被执行的脚本会变成 PR 可控
+    代码，而本 workflow 带 `pull-requests: write`。
+    """
+    refs = _checkout_refs()
     assert refs, "workflow 没有显式的 checkout step"
-    assert all(r and "base.sha" in r for r in refs), f"checkout 的 ref 不是 base 侧：{refs}"
-    assert not any(r and "head" in r for r in refs), "checkout 了 PR head，脚本会变成 PR 可控代码"
+    assert all(r and "github.sha" in r for r in refs), (
+        f"控制面 checkout 的 ref 不是 github.sha：{refs}"
+    )
+    for bad in ("base.sha", "head.sha", "head.ref"):
+        assert not any(r and bad in r for r in refs), (
+            f"控制面 checkout 用了 {bad}——可执行代码必须来自默认分支控制面"
+        )
+
+
+def test_t2_the_ownership_data_comes_from_the_pr_base_sha():
+    """**T2 ownership-data authority。**
+
+    `CODEOWNERS` 必须经 API 按 `pull_request.base.sha` 取得：归属数据要跟着 PR 的 base 走
+    （`dev-dialogue` / `dev-llm` 的 CODEOWNERS 与 `dev-persona` 已经分叉），但**不执行**
+    base 分支的任何代码。
+
+    取成默认分支那一份是错的：那会让所有 PR 都按 `main` 的历史归属路由。
+    """
+    bodies = "\n".join(_scripts())
+    assert "CODEOWNERS" in bodies, "workflow 没有取 CODEOWNERS"
+    assert "getContent" in bodies or "repos/contents" in bodies, (
+        "CODEOWNERS 应经 GitHub API 取得，而不是从 checkout 出来的工作区读"
+    )
+
+    # **断言 `ref:` 这个实参本身，而不是「字符串出现过」。**
+    #
+    # 初版写成 `"pull_request.base.sha" in bodies`，被单点反证证伪：把
+    # `ref: context.payload.pull_request.base.sha` 改成 `ref: context.sha` 之后，
+    # 本条**仍然通过**——因为同一段脚本里那行 core.info 日志也含这个字符串。
+    # 在脚本文本里做子串匹配分不清「真的在用」和「只是提到」，与
+    # `test_ci_workflow_steps.py` 当初靠变异补出 `_strip_shell_comments()` 是同一类错误。
+    assert re.search(r"\bref:\s*context\.payload\.pull_request\.base\.sha\b", bodies), (
+        "getContent 的 ref 实参不是 pull_request.base.sha——归属数据必须跟着 PR 的 base 走"
+    )
+    for bad in (r"\bref:\s*context\.sha\b", r"\bref:\s*['\"]main['\"]"):
+        assert not re.search(bad, bodies), (
+            "CODEOWNERS 取成了默认分支那一份；那会让所有 PR 都按 main 的历史归属路由"
+        )
 
 
 def test_the_workflow_still_uses_pull_request_target():
@@ -350,6 +412,30 @@ def test_the_workflow_still_uses_pull_request_target():
     triggers = doc.get(True, doc.get("on"))
     assert triggers is not None, "解析不出 on: 段"
     assert "pull_request_target" in triggers, "触发器不再是 pull_request_target"
+
+
+#: 四条必须覆盖的目标分支。`main` 不能漏：旧 workflow 的触发列表里有它，新版若丢掉，
+#: 指向 main 的 PR 会**完全没有** reviewer 路由——而这种缺失不会报错，只是静默不发请求。
+EXPECTED_TRIGGER_BRANCHES = frozenset({"main", "dev-persona", "dev-dialogue", "dev-llm"})
+
+
+def test_t3_the_trigger_covers_exactly_the_four_target_branches():
+    """**T3 trigger coverage。**
+
+    断言的是**解析后的分支集合**，不是「四个字符串出现过」。后者挡不住三种情形：
+    分支名写重复、拼错一个字母（原名仍在别处出现）、或把值放进注释里。
+    """
+    doc = _workflow()
+    triggers = doc.get(True, doc.get("on"))
+    branches = (triggers or {}).get("pull_request_target", {}).get("branches")
+    assert branches is not None, "pull_request_target 没有 branches 过滤"
+
+    parsed = list(branches)
+    assert len(parsed) == len(set(parsed)), f"branches 有重复项：{parsed}"
+    assert set(parsed) == EXPECTED_TRIGGER_BRANCHES, (
+        f"触发分支集合不符：实得 {sorted(set(parsed))}，"
+        f"期望 {sorted(EXPECTED_TRIGGER_BRANCHES)}"
+    )
 
 
 # ---------------------------------------------------------------------------

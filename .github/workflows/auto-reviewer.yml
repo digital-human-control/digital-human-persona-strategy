@@ -20,6 +20,7 @@ name: Auto Request Reviewers
 on:
   pull_request_target:
     branches:
+      - main
       - dev-persona
       - dev-dialogue
       - dev-llm
@@ -49,10 +50,18 @@ jobs:
       # `ref: ${{ github.event.pull_request.head.sha }}`（例如"想让 workflow 测到 PR 的
       # 改动"），被执行的 resolver 就瞬间变成 PR 可控代码，而本 workflow 恰好带写权限。
       # 显式 base SHA 让那种编辑变成一处显眼的冲突，而不是一次静默的权限升级。
-      - name: Check out base-side scripts and CODEOWNERS
+      - name: Check out the default-branch control plane
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # pull_request_target 下 github.sha 指向**默认分支**——也就是本 workflow
+          # 定义实际被加载的那一份。resolver 必须与它同源，否则会出现
+          # 「实现合并进 dev-persona，而线上跑的还是旧控制面」（#86 的实测缺陷）。
+          #
+          # 刻意**不用** base.sha：dev-dialogue / dev-llm 上没有
+          # .github/scripts/ownership.py（实测），从 base 侧取 resolver 在那两条线上
+          # 必然找不到脚本。更不能用 head.sha —— 那会让被执行的代码变成 PR 可控，
+          # 而本 workflow 带 pull-requests: write。
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       # changed-files 来自 API，且必须如此：那是 PR 的**数据**（改了哪些路径），
@@ -74,18 +83,39 @@ jobs:
             core.info(`changed files: ${paths.length}`);
             fs.writeFileSync(process.env.CHANGED_JSON, JSON.stringify(paths));
 
+      # ownership **数据**跟着 PR 的 base 走，但**不执行** base 分支的任何代码。
+      # 经 API 取而不是从工作区读：工作区里是默认分支那一份，用它会让所有 PR 都按
+      # main 的历史归属路由（main 的 CODEOWNERS 仍是旧 governance snapshot）。
+      - name: Fetch base-side CODEOWNERS as ownership data
+        uses: actions/github-script@v9
+        env:
+          CODEOWNERS_FILE: ${{ runner.temp }}/CODEOWNERS
+        with:
+          script: |
+            const fs = require("fs");
+            const { owner, repo } = context.repo;
+            const { data } = await github.rest.repos.getContent({
+              owner, repo,
+              path: ".github/CODEOWNERS",
+              ref: context.payload.pull_request.base.sha,
+            });
+            const text = Buffer.from(data.content, data.encoding).toString("utf8");
+            core.info(`CODEOWNERS @ ${context.payload.pull_request.base.sha}: ${text.length} bytes`);
+            fs.writeFileSync(process.env.CODEOWNERS_FILE, text);
+
       # resolver 只用标准库，因此直接用 runner 自带的 python3，不额外装环境。
       # 它对不认识的 CODEOWNERS pattern / owner 形态会非零退出，让整个 run 失败并报出该行
       # ——刻意没有任何默认兜底，"没匹配上"必须是显式错误而不是悄悄扩大责任面。
       - name: Resolve responsibility set from CODEOWNERS
         env:
           CHANGED_JSON: ${{ runner.temp }}/changed.json
+          CODEOWNERS_FILE: ${{ runner.temp }}/CODEOWNERS
           ROUTING_JSON: ${{ runner.temp }}/routing.json
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
           python3 .github/scripts/ownership.py \
-            .github/CODEOWNERS "$CHANGED_JSON" "$PR_AUTHOR" > "$ROUTING_JSON"
+            "$CODEOWNERS_FILE" "$CHANGED_JSON" "$PR_AUTHOR" > "$ROUTING_JSON"
           echo "routing: $(cat "$ROUTING_JSON")"
 
       - name: Request actionable reviewers
