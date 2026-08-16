@@ -27,8 +27,26 @@ data/characterbench/raw/attribute_consistency_bot_test.json
 ```bash
 python -m evaluation.characterbench.preprocessing.characterbench_pipeline \
   --input data/characterbench/raw/attribute_consistency_bot_test.json \
+  --source-id attribute_consistency_bot_test \
   --output-root layer1_output/characterbench_cleaning
 ```
+
+`--source-id` **必填**（`#88`）：它是 dispatch authority，决定用哪个 source adapter 读取
+输入的字段结构。刻意不提供默认值——猜错来源不会报错，只会产出一份**看起来正常、实则来自
+错误结构假设**的产物，而这正是 `attribute_consistency_human_test` 曾被整批判成
+`missing_reference_answer` 的成因。合法值由 `source_adapters` 注册表决定，当前为：
+
+```text
+attribute_consistency_bot_test      本目录记述的清洗规则针对它
+attribute_consistency_human_test    #88 阶段 A 接入，其参考答案位于 messages.reference
+```
+
+**`human` 目前只完成了阶段 A**：adapter 与字段合同已由合成夹具验证，但**尚未在真实
+受控输入上复跑过**（`#88` 阶段 B）。所以「已注册」不等于「已验收」——本节第 3 行描述的
+清洗规则仍是从 bot 语料推导的，未声称对 human 同等适用。
+
+注意 `--source-id` 与报告里的 `source_scope` 是两件事：后者由输入文件名派生、只进报告，
+**不参与决定用哪个 adapter**。
 
 `--output-root` 是本次运行的**导出目录**，按产物版本分子目录：
 
