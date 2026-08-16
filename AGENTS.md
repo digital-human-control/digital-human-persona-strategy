@@ -58,9 +58,25 @@ PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe -m pytest tests/ persona_schem
 - 不得因为生产代码字节未变而沿用上一轮全量结果。
 - targeted tests、mutation / falsification、字节 golden、`compileall` 等都是**附加证据**，不能替代 full suite。
 - dependency graph 只解释这条规则为什么必要，**不作为逐 PR 判断「这次能不能不跑」的程序**。本仓库已有测试直接或经 fixture 间接读取 `README` 与设计文档；靠扩展名或静态搜索判断测试依赖会漏边。
-- 若因 §1 所述环境限制无法用规定解释器跑全量，如实登记「最终 head 未取得动态全量验证」，**不换解释器**，也不把旧 head 的结果记到当前 head 名下。
+- 若因 §1 所述环境限制无法用规定解释器跑全量，如实登记「最终 head 未取得**本地**动态全量验证」，**不换解释器**，也不把旧 head 的结果记到当前 head 名下。本地失败只能证明本地没取得验证；另有 exact-head CI 时，不能由此推出该 head 完全没有动态验证。
 
 **全量结果只归属于实际执行它的那个 commit。** final head 变化后，此前的全量结果不得直接记作新 head 的实测结果——即使 diff 看起来只改了文档，也要重新执行。
+
+full suite 可以由符合 §1 的**本地执行**或 **CI** 提供，两者都算，但**不得互相冒充**：本地执行仍受 §1 的解释器约束；CI 是独立验证面，不要把 CI 结果表述成「规定解释器实测」。
+
+**CI 只有在测试实际 checkout 并执行于最终 head commit 时，才满足本条的 exact-head 要求。** 仅有 check 关联到该 head、而实际执行的是 GitHub 合成的 PR merge commit，**不构成**该 head 的实跑证据；那份结果单独记为 merge-candidate evidence。两者都有价值，但归属不同：
+
+```
+on: pull_request + 默认 actions/checkout
+  → 实际 checkout refs/remotes/pull/<n>/merge
+  → 日志：HEAD is now at <synthetic> Merge <head> into <base>
+  → 这是 merge-candidate 证据
+
+要取得 exact-head 证据：对该分支 workflow_dispatch 手工触发，
+并在日志里核到 `HEAD is now at <期望的 head>`
+```
+
+`check.head_sha` 等于某个 commit，**只说明 check 归属于它**，不说明测试进程执行的就是它。这两件事分开核。
 
 写「最终待合并 head」而不是「每个 commit」：开发过程中的 RED / GREEN 小步仍然可以只跑 targeted，强制点在冻结前那一次。
 
