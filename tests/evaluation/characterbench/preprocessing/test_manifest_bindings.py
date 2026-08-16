@@ -55,6 +55,12 @@ decision metadata，与给无裁决记录挂空 provenance 是同一类错误。
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import (
+    BOT_ADAPTER,
+    BOT_SOURCE_ID,
+    materialize_source_views,
+)
+
 import json
 from pathlib import Path
 
@@ -150,7 +156,7 @@ def exported(tmp_path):
     """真跑一次两阶段导出，返回两份 manifest 与两份 report。"""
     source = _raw_input(tmp_path)
     raw = json.loads(source.read_text(encoding="utf-8"))
-    v02 = pipeline.build_v02(raw, lexicon=_lexicon(tmp_path),
+    v02 = pipeline.build_v02(raw, source_id=BOT_SOURCE_ID, lexicon=_lexicon(tmp_path),
                              source_scope=pipeline.source_file_scope(source))
     asset = _asset(tmp_path, v02["review_queue"])
     decisions = pipeline.materialize_manual_review_decisions(v02["review_queue"], asset)
@@ -268,7 +274,7 @@ def test_source_file_scope_derives_from_the_actual_input(tmp_path):
     """
     source = _raw_input(tmp_path, "renamed_probe.json")
     raw = json.loads(source.read_text(encoding="utf-8"))
-    v02 = pipeline.build_v02(raw, lexicon=_lexicon(tmp_path),
+    v02 = pipeline.build_v02(raw, source_id=BOT_SOURCE_ID, lexicon=_lexicon(tmp_path),
                              source_scope=pipeline.source_file_scope(source))
     asset = _asset(tmp_path, v02["review_queue"])
     decisions = pipeline.materialize_manual_review_decisions(v02["review_queue"], asset)
@@ -315,7 +321,7 @@ def test_a1_processed_records_sha_bridges_to_the_a3_authority(tmp_path):
     """
     source = _RAW_SOURCE
     raw = json.loads(source.read_text(encoding="utf-8"))
-    v02 = pipeline.build_v02(raw, lexicon=load_classification_lexicon(_LEXICON_PATH),
+    v02 = pipeline.build_v02(raw, source_id=BOT_SOURCE_ID, lexicon=load_classification_lexicon(_LEXICON_PATH),
                              source_scope=pipeline.source_file_scope(source))
     out = tmp_path / pipeline.A1_RULE_BASELINE_DIRNAME
     pipeline.export_v02(v02, out, source)

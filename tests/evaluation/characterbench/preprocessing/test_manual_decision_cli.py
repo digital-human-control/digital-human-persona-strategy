@@ -24,6 +24,12 @@ baseline 的构建与发布**不依赖**人工决定资产；apply-decisions 则
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import (
+    BOT_ADAPTER,
+    BOT_SOURCE_ID,
+    materialize_source_views,
+)
+
 import json
 import subprocess
 import sys
@@ -122,7 +128,7 @@ def _run(tmp_path: Path, *extra: str, out: str = "out", expect_ok: bool = True):
          "evaluation.characterbench.preprocessing.characterbench_pipeline",
          "--input", str(_raw_input(tmp_path)),
          "--output-root", str(tmp_path / out),
-         "--classification-lexicon", str(_lexicon_file(tmp_path)), *extra],
+         "--source-id", BOT_SOURCE_ID, "--classification-lexicon", str(_lexicon_file(tmp_path)), *extra],
         cwd=str(_REPO), capture_output=True, text=True, encoding="utf-8", errors="replace")
     if expect_ok:
         assert proc.returncode == 0, proc.stderr[-2000:]
@@ -256,7 +262,7 @@ def test_decision_asset_is_loaded_exactly_once(tmp_path, monkeypatch):
     pipeline.main([
         "--input", str(_raw_input(tmp_path)),
         "--output-root", str(tmp_path / "once"),
-        "--classification-lexicon", str(_lexicon_file(tmp_path)),
+        "--source-id", BOT_SOURCE_ID, "--classification-lexicon", str(_lexicon_file(tmp_path)),
         "--manual-review-decisions", str(asset_path),
         "--stage", "apply-decisions",
     ])
@@ -277,7 +283,7 @@ def test_materializer_receives_the_same_asset_object(tmp_path, monkeypatch):
     pipeline.main([
         "--input", str(_raw_input(tmp_path)),
         "--output-root", str(tmp_path / "same"),
-        "--classification-lexicon", str(_lexicon_file(tmp_path)),
+        "--source-id", BOT_SOURCE_ID, "--classification-lexicon", str(_lexicon_file(tmp_path)),
         "--manual-review-decisions", str(_asset_file(tmp_path, queue)),
         "--stage", "apply-decisions",
     ])

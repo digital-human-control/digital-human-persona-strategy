@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import BOT_SOURCE_ID
+
 import argparse
 import json
 from pathlib import Path
@@ -74,8 +76,11 @@ def collect_failures(source_path: Path, *,
                      lexicon: ClassificationLexicon) -> list[tuple[str, Any, Any]]:
     raw = json.loads(source_path.read_text(encoding="utf-8"))
     fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+    # 本脚本按设计只核 bot 基线（见模块 docstring 与 CLI 帮助），因此显式写死
+    # BOT_SOURCE_ID —— 显式常量可 grep、可审计，比隐式默认好（`#88`）。
     report = cbp.build_v02(raw, seed=20260718, lexicon=lexicon,
-                          source_scope=cbp.source_file_scope(source_path))["report"]
+                          source_scope=cbp.source_file_scope(source_path),
+                          source_id=BOT_SOURCE_ID)["report"]
 
     failures: list[tuple[str, Any, Any]] = []
     for path in CHECKED_PATHS:

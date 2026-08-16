@@ -12,6 +12,12 @@ fail-fast 掩盖。决定资产的 CLI 面见 `test_manual_decision_cli.py`。
 """
 from __future__ import annotations
 
+from evaluation.characterbench.preprocessing.source_adapters import (
+    BOT_ADAPTER,
+    BOT_SOURCE_ID,
+    materialize_source_views,
+)
+
 import json
 import subprocess
 import sys
@@ -100,7 +106,7 @@ def test_cli_loads_the_lexicon_exactly_once(tmp_path, monkeypatch):
         "--input", str(_input_file(tmp_path)),
         "--output-root", str(tmp_path / "out"),
         "--stage", "baseline",
-        "--classification-lexicon", str(lex_path),
+        "--source-id", BOT_SOURCE_ID, "--classification-lexicon", str(lex_path),
     ])
     assert len(calls) == 1, f"loader 被调用 {len(calls)} 次，应恰好 1 次"
     assert calls[0] == lex_path
@@ -111,18 +117,19 @@ def test_build_v02_receives_the_same_lexicon_object(tmp_path, monkeypatch):
     seen: list[object] = []
     real = pipeline.build_v02
 
-    def spy(raw, seed=None, *, lexicon, source_scope):
+    def spy(raw, seed=None, *, lexicon, source_scope, source_id):
         seen.append(lexicon)
         if seed is not None:
-            return real(raw, seed, lexicon=lexicon, source_scope=source_scope)
-        return real(raw, lexicon=lexicon, source_scope=source_scope)
+            return real(raw, seed, lexicon=lexicon, source_scope=source_scope,
+                        source_id=source_id)
+        return real(raw, lexicon=lexicon, source_scope=source_scope, source_id=source_id)
 
     monkeypatch.setattr(pipeline, "build_v02", spy)
     pipeline.main([
         "--input", str(_input_file(tmp_path)),
         "--output-root", str(tmp_path / "out"),
         "--stage", "baseline",
-        "--classification-lexicon", str(_lexicon_file(tmp_path)),
+        "--source-id", BOT_SOURCE_ID, "--classification-lexicon", str(_lexicon_file(tmp_path)),
     ])
     assert len(seen) == 1
     assert seen[0].schema_version == CLASSIFICATION_LEXICON_SCHEMA_VERSION
@@ -158,7 +165,7 @@ def test_importing_the_module_reads_no_files():
 
 
 def test_cli_fails_fast_when_the_asset_is_missing(tmp_path):
-    out = _run(tmp_path, "--classification-lexicon", str(tmp_path / "nope.json"), expect_ok=False)
+    out = _run(tmp_path, "--source-id", BOT_SOURCE_ID, "--classification-lexicon", str(tmp_path / "nope.json"), expect_ok=False)
     assert out.returncode != 0
     assert "nope.json" in (out.stderr + out.stdout)
 
@@ -174,7 +181,7 @@ def test_cli_error_contains_no_lexicon_members(tmp_path):
         "known_non_human_names": [],
         "non_human_subcategory_overrides": {g: [] for g in OVERRIDE_GROUPS},
     }), ensure_ascii=False), encoding="utf-8")
-    out = _run(tmp_path, "--classification-lexicon", str(bad), expect_ok=False)
+    out = _run(tmp_path, "--source-id", BOT_SOURCE_ID, "--classification-lexicon", str(bad), expect_ok=False)
     assert out.returncode != 0
     blob = out.stderr + out.stdout
     assert SYN not in blob, f"错误信息泄漏了词表成员：{blob[-800:]}"
@@ -183,7 +190,7 @@ def test_cli_error_contains_no_lexicon_members(tmp_path):
 
 def test_cli_runs_with_an_injected_synthetic_lexicon(tmp_path):
     """正向：显式传合成词表能跑通完整 CLI，CI 不需要真实 `data/`。"""
-    _run(tmp_path, "--classification-lexicon", str(_lexicon_file(tmp_path)))
+    _run(tmp_path, "--source-id", BOT_SOURCE_ID, "--classification-lexicon", str(_lexicon_file(tmp_path)))
     assert (tmp_path / "out" / "v0.3" / "all_processed_records.json").is_file()
 
 

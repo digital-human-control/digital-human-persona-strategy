@@ -7,7 +7,7 @@ main()
   ↓ load once（唯一碰路径的地方）
 ClassificationLexicon
   ↓
-build_v02(..., lexicon=...)
+build_v02(..., source_id=BOT_SOURCE_ID, lexicon=...)
   ↓ 只转交
 process_records(..., lexicon=...)
   ↓ 只转交
@@ -31,6 +31,12 @@ classify_character(..., lexicon=...)
 本文件分别钉住它们。
 """
 from __future__ import annotations
+
+from evaluation.characterbench.preprocessing.source_adapters import (
+    BOT_ADAPTER,
+    BOT_SOURCE_ID,
+    materialize_source_views,
+)
 
 import json
 from pathlib import Path
@@ -107,7 +113,7 @@ def test_process_records_result_matches_direct_classify(lexicon):
     """
     item = _raw(SYN_NONHUMAN)
     direct = legacy.classify_character(item, NEUTRAL_PROFILE, lexicon=lexicon)
-    records, _ = legacy.process_records([item], lexicon=lexicon)
+    records, _ = legacy.process_records([item], lexicon=lexicon, source_views=materialize_source_views(BOT_ADAPTER, [item]))
     got = records[0]["processing_metadata"]["character_classification"]
     assert got["main_category"] == direct["main_category"]
     assert got["sub_category"] == direct["sub_category"]
@@ -123,7 +129,7 @@ def test_process_records_does_not_touch_the_filesystem(lexicon, monkeypatch):
 
     monkeypatch.setattr(
         "evaluation.characterbench.preprocessing.private_assets.load_classification_lexicon", boom)
-    legacy.process_records([_raw(SYN_IP)], lexicon=lexicon)
+    legacy.process_records([_raw(SYN_IP)], lexicon=lexicon, source_views=materialize_source_views(BOT_ADAPTER, [_raw(SYN_IP)]))
 
 
 # ------------------------------------------------------------ 第三层：build_v02
@@ -159,7 +165,7 @@ def test_build_v02_only_forwards_and_never_loads(lexicon, monkeypatch):
         return real(data, lexicon=lexicon, **kw)
 
     monkeypatch.setattr(legacy, "process_records", spy)
-    pipeline.build_v02([_raw(SYN_IP)], source_scope="synthetic only", lexicon=lexicon)
+    pipeline.build_v02([_raw(SYN_IP)], source_scope="synthetic only", source_id=BOT_SOURCE_ID, lexicon=lexicon)
 
     assert len(seen) == 1, "整个 run 只应转交一次词表"
     assert seen[0] is lexicon, "转交的必须是**同一个对象**，不是重建的副本"
@@ -174,7 +180,7 @@ def test_pipeline_evidence_records_membership_facts(lexicon):
     它与优先级无关：不管最终 primary 选了谁，只要名字在任一主分类组里，
     `known_name_list` 就该出现在 evidence 里。
     """
-    meta = pipeline.build_v02([_raw(SYN_IP)], source_scope="synthetic only", lexicon=lexicon)["records"][0]["processing_metadata"]
+    meta = pipeline.build_v02([_raw(SYN_IP)], source_scope="synthetic only", source_id=BOT_SOURCE_ID, lexicon=lexicon)["records"][0]["processing_metadata"]
     prov = meta["classification_provenance"]
     assert "known_name_list" in prov.get("evidence_methods", []), prov
 
@@ -187,7 +193,7 @@ def test_membership_in_multiple_groups_keeps_priority_but_records_all_evidence(t
     both = "SYNTHETIC_IN_TWO_GROUPS"
     lex = load_classification_lexicon(_write(tmp_path, _payload(
         known_ip_names=[both], known_non_human_names=[both]), "both.json"))
-    meta = pipeline.build_v02([_raw(both)], source_scope="synthetic only", lexicon=lex)["records"][0]["processing_metadata"]
+    meta = pipeline.build_v02([_raw(both)], source_scope="synthetic only", source_id=BOT_SOURCE_ID, lexicon=lex)["records"][0]["processing_metadata"]
     prov = meta["classification_provenance"]          # membership fact 在这里
     cls = meta["character_classification"]            # classification priority 在这里
     assert "known_name_list" in prov.get("evidence_methods", []), prov
@@ -207,7 +213,8 @@ def test_subtype_overrides_are_not_used_for_main_category_evidence(tmp_path):
                                          "animal_or_hybrid": [],
                                          "object_or_celestial_entity": []}), "ov.json"))
     meta = pipeline.build_v02([_raw(SYN_OVERRIDE_ONLY)], source_scope="synthetic only",
-                              lexicon=lex)["records"][0]["processing_metadata"]
+                              lexicon=lex,
+                              source_id=BOT_SOURCE_ID)["records"][0]["processing_metadata"]
     prov = meta["classification_provenance"]
     assert "known_name_list" not in prov.get("evidence_methods", []), prov
 

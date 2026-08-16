@@ -207,13 +207,52 @@ def split_profile_facts(profile_text: str) -> tuple[list[str], list[dict[str, st
 
 
 def get_query_answer_response(item: dict[str, Any]) -> tuple[str, str, str]:
-    messages = item.get("messages") or {}
-    output = messages.get("output") or {}
-    query = output.get("query") or messages.get("response") or ""
-    answer = output.get("answer") or ""
-    response_messages = item.get("response_messages") or {}
-    response = response_messages.get("response") or item.get("response_zh") or ""
-    return normalize_text(query), normalize_text(answer), normalize_text(response)
+    """**兼容 wrapper**，不再是字段路径 authority（`#88`）。
+
+    bot 的字段路径现在只在 `source_adapters.BOT_ADAPTER` 一处。这里保留函数是为了不打断
+    既有调用方，但它**不得**再自己写一份 `output.get(...)`——那只是把「双 authority」
+    从三个消费者挪成两个 helper。
+
+    生产链路已不经过本函数（由 `test_source_dispatch.py` 的 monkeypatch 用例守住）。
+    """
+    from .source_adapters import BOT_ADAPTER
+
+    view = BOT_ADAPTER.source_view(item)
+    return (
+        normalize_text(view.query), normalize_text(view.answer), normalize_text(view.response),
+    )
+
+
+def source_view_query_answer_response(view: Any) -> tuple[str, str, str]:
+    """已定位的 view → 归一化后的三元组。**归一化留在共享层**，adapter 不做。"""
+    return (
+        normalize_text(view.query), normalize_text(view.answer), normalize_text(view.response),
+    )
+
+
+def count_user_turns_in_view(view: Any) -> int:
+    """`count_user_turns()` 的 view 版本。逻辑逐字相同，只是取值来源改成 view。
+
+    刻意不改 `count_user_turns()` 自身：它按 raw item 取值，仍被既有调用方与 commit 1 的
+    characterization 直接使用，改它会同时改动两个东西。
+    """
+    user_name = normalize_text(view.user_name)
+    n = 0
+    for message in view.dialogue or []:
+        speaker = normalize_text(message.get("speaker"))
+        if speaker.lower() == "user" or (user_name and speaker == user_name):
+            n += 1
+    return n
+
+
+def dialogue_ends_with_user_in_view(view: Any) -> bool:
+    """`dialogue_ends_with_user()` 的 view 版本，逻辑逐字相同。"""
+    dialogue = view.dialogue or []
+    if not dialogue:
+        return False
+    speaker = normalize_text(dialogue[-1].get("speaker"))
+    user_name = normalize_text(view.user_name)
+    return speaker.lower() == "user" or (user_name and speaker == user_name)
 
 
 def count_user_turns(item: dict[str, Any]) -> int:
@@ -408,7 +447,8 @@ def classify_character(item: dict[str, Any], profile_text: str, *,
 LEXICAL_SUPPORT_THRESHOLD = 0.55  # unchanged threshold; only its consequence changes (v0.6/A1.5 patch)
 
 
-def quality_assessment(item: dict[str, Any], profile_text: str, facts: list[str], removed_facts: list[dict[str, str]]) -> dict[str, Any]:
+def quality_assessment(item: dict[str, Any], profile_text: str, facts: list[str],
+                       removed_facts: list[dict[str, str]], *, source_view: Any) -> dict[str, Any]:
     """v0.6/A1.5 patch: 'reference_answer_weakly_supported_by_profile' downgraded from a
     review_flags gate to a diagnostic_flags signal. It is a character-overlap heuristic
     (answer_support_ratio), not a semantic judgment -- it cannot reliably tell
@@ -420,14 +460,16 @@ def quality_assessment(item: dict[str, Any], profile_text: str, facts: list[str]
     review_flags: list[str] = []
     diagnostic_flags: list[str] = []
 
-    query, answer, response = get_query_answer_response(item)
-    user_turns = count_user_turns(item)
+    # 取自上游 resolve 一次、逐条 materialize 一次的 sidecar view（`#88`）。
+    # 本函数不再直读 raw 的来源相关字段——那会形成同一 source schema 的第二个读取边界。
+    query, answer, response = source_view_query_answer_response(source_view)
+    user_turns = count_user_turns_in_view(source_view)
 
     if len(compact_key(profile_text)) < MIN_PROFILE_CHARS:
         hard_errors.append(f"profile_too_short<{MIN_PROFILE_CHARS}")
     if user_turns < MIN_USER_TURNS:
         hard_errors.append(f"user_turns_too_few<{MIN_USER_TURNS}")
-    if not dialogue_ends_with_user(item):
+    if not dialogue_ends_with_user_in_view(source_view):
         hard_errors.append("dialogue_does_not_end_with_user")
     if not query:
         hard_errors.append("missing_query")
@@ -542,8 +584,13 @@ def stable_id(item: dict[str, Any], index: int) -> str:
 
 
 def process_records(data: list[dict[str, Any]], *,
-                    lexicon: ClassificationLexicon) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """`lexicon` 必填且**只转交**——本函数不碰路径、不加载、不缓存。
+                    lexicon: ClassificationLexicon,
+                    source_views: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """`lexicon` 与 `source_views` 都必填且**只转交**——本函数不碰路径、不加载、不缓存，
+    也**不自己解析 source schema**（`#88`）。
+
+    `source_views` 是上游 resolve 一次、逐条 materialize 一次的 sidecar，与 `data` 逐位
+    对应。本函数按 index 取用，长度不符时显式失败而不是 `zip` 静默截断。
 
     整个 A1 run 只在 `main()` 加载一次词表。让下游各自加载会带来三个问题：同一次 run
     里可能读到两份不同的资产；provenance 记的是哪一份变得不确定；测试与并行运行都要
@@ -563,17 +610,26 @@ def process_records(data: list[dict[str, Any]], *,
         "duplicate_records_excluded": 0,
     }
 
+    from .source_adapters import assert_views_align
+
+    assert_views_align(source_views, data)
+
     for index, original in enumerate(data):
         item = copy.deepcopy(original)
+        source_view = source_views[index]
         profile_text, parse_mode = parse_profile(item.get("character_profile"))
         facts, removed_facts = split_profile_facts(profile_text)
         classification = classify_character(item, profile_text, lexicon=lexicon)
-        quality = quality_assessment(item, profile_text, facts, removed_facts)
+        quality = quality_assessment(item, profile_text, facts, removed_facts,
+                                     source_view=source_view)
         # 和 quality 平行，从同一批输入各算各的。刻意放在下面的重复判定之前：
         # 那段会改写 quality，放在它之前，"benchmark 内容重复不影响映射资格"
         # 就是结构性的，不依赖谁记得别去改。
         eligibility = mapping_eligibility(item, profile_text, facts, parse_mode)
-        query, answer, _ = get_query_answer_response(item)
+        # 与 quality 用**同一个** view（`#88`）：dedup_key 进记录身份，两处若各自解释一次
+        # raw record，human adapter 日后稍有 fallback 差异就会让同一条记录在两个消费者眼里
+        # 不是同一组 query/answer。
+        query, answer, _ = source_view_query_answer_response(source_view)
 
         dedup_key = f"{compact_key(item.get('character_name'))}|{compact_key(query)}|{compact_key(answer)}"
         if dedup_key in duplicate_keys:
@@ -753,6 +809,9 @@ def main() -> None:
     parser.add_argument("--input", required=True, help="Input CharacterBench JSON file")
     parser.add_argument("--output-dir", required=True, help="Output directory")
     parser.add_argument("--seed", type=int, default=MIXED_RANDOM_SEED, help="Deterministic seed for mixed set")
+    # 同 characterbench_pipeline：这个独立 CLI 也是生产入口，不能绕过 dispatch。
+    parser.add_argument("--source-id", required=True,
+                        help="输入来源 ID，合法值由 source_adapters 注册表决定")
     parser.add_argument("--classification-lexicon", required=True,
                         help="私有分类词表路径。**必填、无默认值**：本模块是被按文件路径"
                              "加载的 legacy 入口，给默认值等于在这里再开一条隐式来源。")
@@ -767,7 +826,11 @@ def main() -> None:
         raise ValueError("Input must be a JSON list of objects")
 
     lexicon = load_classification_lexicon(args.classification_lexicon)
-    records, report = process_records(raw, lexicon=lexicon)
+    from .source_adapters import materialize_source_views, resolve_source_adapter
+    adapter = resolve_source_adapter(args.source_id)
+    records, report = process_records(
+        raw, lexicon=lexicon, source_views=materialize_source_views(adapter, raw),
+    )
     daily = make_daily_core(records)
     fictional = make_fictional_stress(records)
     mixed, mixed_report = make_mixed_generalization(records, seed=args.seed)
