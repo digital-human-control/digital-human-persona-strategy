@@ -145,14 +145,31 @@ def validate_calibration_record(record: CalibrationRecord) -> list[str]:
         if annotation.matches_rule_output is not None:
             problems.append(f"{annotation.decision.value} 时 matches_rule_output 必须为 null")
     else:
-        # 公开路径到不了这里：AnnotationDecision 只有四个成员，PENDING 在上面
-        # 已经提前 return，HUMAN_CONFIRMED / REJECTED / UNSUPPORTED 由前两个
-        # 分支穷举。保留它的理由和 _validate_evidence 的去重防御、
-        # sampling._fill_to_target 的候选池耗尽守卫一致：枚举是会被加成员的，
-        # 而加了成员却忘了在这里加分支时，删掉这条兜底的版本会把一条**完全
-        # 没被校验过**的记录当成合法记录放行——那正是最不该静默通过的形态。
-        # 不为了覆盖率把它删掉，也不构造一个假枚举成员去够它。
-        problems.append(f"未知 decision: {annotation.decision!r}")
+        # 有两种到达方式，诊断必须同时对两者成立：
+        #
+        #   1. `AnnotationDecision` 将来加了成员，却忘了在本函数里补分支。现有四个
+        #      成员已被穷举（PENDING 在上面提前 return，其余三个由前两个分支覆盖），
+        #      所以加成员时这条兜底是唯一还会说话的地方。删掉它的版本会把一条**完全
+        #      没被校验过**的记录当成合法记录放行——那正是最不该静默通过的形态。
+        #      理由与 _validate_evidence 的去重防御、sampling._fill_to_target 的
+        #      候选池耗尽守卫一致；不为了覆盖率删它，也不构造假枚举成员去够它。
+        #
+        #   2. `decision` 根本不是 `AnnotationDecision`。类型注解在运行时不生效，
+        #      `HumanAnnotation` 没有 `__post_init__`，`CalibrationRecord.__post_init__`
+        #      也不看 annotation，所以 `dataclasses.replace(annotation, decision=<任意
+        #      对象>)` 能被正常构造、通过 core 不变量，一路到达这里。（此处原注释写的
+        #      「公开路径到不了这里」是假事实，实测可达。）
+        #
+        # 因此**只报类型名，不回显值**（`#68` 数据边界：诊断只报字段名与类型名）。
+        # 情形 2 的值是调用方提供的任意对象，`{...!r}` 会把它原样拼进
+        # CalibrationValidationError；`#68` B2-D 之后 release 路径逐条调用本 validator，
+        # 这条异常因此是产物边界上的生产可达诊断，不能带值。
+        #
+        # 类型名本身已经分开了两种情形：`AnnotationDecision` = 情形 1（忘了补分支），
+        # 其他任何类型 = 情形 2（decision 压根不是枚举）。
+        problems.append(
+            f"decision 未被任何校验分支覆盖，实得类型 {type(annotation.decision).__name__}"
+        )
     return problems
 
 
