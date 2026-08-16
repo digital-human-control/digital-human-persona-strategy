@@ -50,6 +50,22 @@ PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe -m pytest tests/ persona_schem
 | `--basetemp=.pytest_tmp` | 默认 basetemp 是 `C:\Users\<user>\AppData\Local\Temp\pytest-of-<user>`，本机不可枚举，pytest 在 `os.scandir()` 处抛 `PermissionError: [WinError 5]`，所有使用 `tmp_path` 的测试集体 ERROR | **无关**。默认 temp 不在 OneDrive 下，也不是中文路径 |
 | `-p no:cacheprovider` | 不报错，只是 `.pytest_cache/` 落进 OneDrive 同步的仓库目录 | 有关，但只是卫生要求 |
 
+### 最终 head 必须跑全量
+
+每个 PR 在进入最终合并判断前，必须在**最终待合并 head** 上实际运行仓库完整 pytest suite。
+
+- 不得因为改动仅涉及 Markdown、workflow、配置文件或其他非 Python 文件而沿用上一轮全量结果。
+- 不得因为生产代码字节未变而沿用上一轮全量结果。
+- targeted tests、mutation / falsification、字节 golden、`compileall` 等都是**附加证据**，不能替代 full suite。
+- dependency graph 只解释这条规则为什么必要，**不作为逐 PR 判断「这次能不能不跑」的程序**。本仓库已有测试直接或经 fixture 间接读取 `README` 与设计文档；靠扩展名或静态搜索判断测试依赖会漏边。
+- 若因 §1 所述环境限制无法用规定解释器跑全量，如实登记「最终 head 未取得动态全量验证」，**不换解释器**，也不把旧 head 的结果记到当前 head 名下。
+
+**全量结果只归属于实际执行它的那个 commit。** final head 变化后，此前的全量结果不得直接记作新 head 的实测结果——即使 diff 看起来只改了文档，也要重新执行。
+
+写「最终待合并 head」而不是「每个 commit」：开发过程中的 RED / GREEN 小步仍然可以只跑 targeted，强制点在冻结前那一次。
+
+> 这条规则来自一次差点发生的错误推导：`da272d1` 实测 `2570 passed`，其后两笔 PR 只改 `.md`，于是「代码字节未变 ⇒ 沿用」看起来成立。但本仓库确实有测试消费 Markdown，该推导的前提是假的；`f4e5f4d` 上重跑才真正得到同一个 `2570 passed, 1 skipped`。**结论相同不等于推导成立**——那一次凑巧相等，下一次不会。
+
 ## 3. 数据边界
 
 `data/` 是本地目录且已 gitignore。CharacterBench 没有明确的再分发许可，**原始数据与逐字正文一律不进仓库**，包括：
