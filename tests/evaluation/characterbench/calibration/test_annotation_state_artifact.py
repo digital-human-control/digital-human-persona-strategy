@@ -60,6 +60,7 @@ from evaluation.characterbench.calibration.io.serialize_batches import (
     calibration_artifact_json_bytes_v1,
 )
 
+from tests.evaluation.characterbench.calibration import frozen_key_orders as F
 from tests.evaluation.characterbench.calibration.test_artifact_ingestion import (  # noqa: F401
     artifact,
     batch_bytes,
@@ -287,11 +288,31 @@ def test_the_top_level_key_order_is_the_frozen_one(partial):
 
 
 def test_the_source_decision_artifact_key_order_is_frozen(partial):
+    """`#87`：两条断言分别钉 builder 与 production constant，**期望值来自独立 oracle**。
+
+    ## 为什么原来那份裸 tuple 不够
+
+    改之前这里是「生产输出 == 生产常量」加一份**本地**字面量。三处协调改动
+    （常量 + builder + 本地字面量）可以让全量保持绿，而
+    `frozen_key_orders.SOURCE_DECISION_ARTIFACT_KEYS` 仍是旧序——两条链各自闭合、
+    互相分叉，谁都没红。这不是假设：`#87` 上实测过一次，全量 `2605 passed`。
+
+    ## 两条为什么都要留
+
+        production output   == F.oracle     钉 builder；builder 绕开生产常量自己拼字典
+                                            也会红
+        production constant == F.oracle     钉常量本身；它是 schema gate 的接受条件
+
+    只留后者挡不住一个不读常量的 builder；只留前者则常量漂了而 builder 恰好仍对时
+    不会红。两条覆盖的是不同漂移面。
+
+    期望值一律取自 `frozen_key_orders`——它在 `tests/` 下、是**独立**的 literal
+    authority。**不要反过来让它 import 生产常量**，那会把独立对照退化成同源自证，
+    正是 `frozen_key_orders.py` 自己 docstring 明确要避免的写法。
+    """
     state = build(partial[0])
-    assert tuple(state["source_decision_artifact"]) == SOURCE_DECISION_ARTIFACT_KEYS_V1
-    assert SOURCE_DECISION_ARTIFACT_KEYS_V1 == (
-        "decision_schema_version", "sha256", "covers_full_batch", "covered_candidate_count",
-    )
+    assert tuple(state["source_decision_artifact"]) == tuple(F.SOURCE_DECISION_ARTIFACT_KEYS)
+    assert SOURCE_DECISION_ARTIFACT_KEYS_V1 == tuple(F.SOURCE_DECISION_ARTIFACT_KEYS)
 
 
 def test_the_counts_key_order_is_frozen(partial):
