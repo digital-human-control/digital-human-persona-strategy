@@ -72,8 +72,9 @@ on: pull_request + 默认 actions/checkout
   → 日志：HEAD is now at <synthetic> Merge <head> into <base>
   → 这是 merge-candidate 证据
 
-要取得 exact-head 证据：对该分支 workflow_dispatch 手工触发，
-并在日志里核到 `HEAD is now at <期望的 head>`
+要取得 exact-head 证据：对该分支 workflow_dispatch 手工触发，并核对
+checkout 实际取得的 commit SHA 与期望 final head 完全相同；核的是 SHA，
+不是某一条固定格式的日志消息
 ```
 
 `check.head_sha` 等于某个 commit，**只说明 check 归属于它**，不说明测试进程执行的就是它。这两件事分开核。
