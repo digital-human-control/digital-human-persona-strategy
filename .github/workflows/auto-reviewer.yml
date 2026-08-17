@@ -1,10 +1,34 @@
-﻿name: Auto Request Reviewers
+name: Auto Request Reviewers
+
+# 责任归属的唯一 authority 是 .github/CODEOWNERS（`#86`）。
+#
+# 本 workflow 此前自带第二份路径表（touchesPersona / touchesDialogue / touchesShared），
+# 与 CODEOWNERS 已经不是同一个模型，实测把 persona-only 的 PR 路由给了对话策略线负责人。
+# 修复方向不是订正那张表，而是取消它：路径归属一律由 .github/scripts/ownership.py
+# 从 CODEOWNERS 派生，本文件不再复述任何路径。
+#
+# 安全链：
+#   pull_request_target
+#     → checkout ${{ github.sha }}：**默认分支**那一份控制面代码（可执行 authority）
+#     → 经 API 取 PR base.sha 下的 CODEOWNERS 作为 ownership **数据**，不执行 base 侧代码
+#     → 运行默认分支的 resolver → responsibility set
+#     → github-script 只做 GitHub API 调用
+#
+# 两个 authority 刻意分开，不要合成一个：
+#   可执行代码      默认分支 / github.sha      —— pull_request_target 实际加载的就是这一份
+#   ownership 数据  PR base.sha 的 CODEOWNERS  —— 责任归属跟着 PR 的 base 走
+#
+# （此处早先写的是「显式 checkout PR base SHA」「运行 base 侧 resolver」。那是 `#90` 之前
+# 的设计，已被 `#93` 证伪并取代：`dev-dialogue` / `dev-llm` 上没有
+# .github/scripts/ownership.py，从 base 侧取 resolver 在那两条线上必然找不到脚本。
+# 对应的旧测试也已被 tests/test_reviewer_routing.py 的 T1 取代。）
+#
+# 保留 pull_request_target 而不是改成 pull_request：本 workflow 从不 checkout PR 代码，
+# 当前形态是安全的，而 pull_request 在 fork 场景下拿不到写 reviewer 所需的权限。
 
 on:
   pull_request_target:
     branches:
-      # main 是集成分支。原先不监听它，于是唯一打向 main 的 PR 类型
-      # ——整支集成——反而是全仓库唯一不受这两道检查保护的。
       - main
       - dev-persona
       - dev-dialogue
@@ -30,81 +54,113 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Select and request reviewers
+      # 显式写 ref 而不是依赖默认值。pull_request_target 下 actions/checkout 的默认值本来
+      # 就是 github.sha（= **默认分支**，不是 PR base 分支——两者只在 PR base 恰好是默认
+      # 分支时重合），与这里要的一致；写出来不为改变今天的行为，而是把「控制面代码必须
+      # 来自默认分支」显式化。将来有人加一行
+      # `ref: ${{ github.event.pull_request.head.sha }}`（例如"想让 workflow 测到 PR 的
+      # 改动"），被执行的 resolver 就瞬间变成 PR 可控代码，而本 workflow 恰好带写权限。
+      # 显式写出来让那种编辑变成一处显眼的冲突，而不是一次静默的权限升级。
+      - name: Check out the default-branch control plane
+        uses: actions/checkout@v4
+        with:
+          # pull_request_target 下 github.sha 指向**默认分支**——也就是本 workflow
+          # 定义实际被加载的那一份。resolver 必须与它同源，否则会出现
+          # 「实现合并进 dev-persona，而线上跑的还是旧控制面」（#86 的实测缺陷）。
+          #
+          # 刻意**不用** base.sha：dev-dialogue / dev-llm 上没有
+          # .github/scripts/ownership.py（实测），从 base 侧取 resolver 在那两条线上
+          # 必然找不到脚本。更不能用 head.sha —— 那会让被执行的代码变成 PR 可控，
+          # 而本 workflow 带 pull-requests: write。
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # changed-files 来自 API，且必须如此：那是 PR 的**数据**（改了哪些路径），
+      # 不是 PR 的**代码**。可信边界划在代码上，不划在输入数据上——换成从 base 树推断，
+      # 路由就算不出 PR 实际改了什么。
+      - name: Collect changed paths
         uses: actions/github-script@v9
+        env:
+          CHANGED_JSON: ${{ runner.temp }}/changed.json
         with:
           script: |
+            const fs = require("fs");
             const { owner, repo } = context.repo;
-            const pull_number = context.payload.pull_request.number;
-            const author = context.payload.pull_request.user.login.toLowerCase();
-
             const files = await github.paginate(
               github.rest.pulls.listFiles,
-              { owner, repo, pull_number, per_page: 100 }
+              { owner, repo, pull_number: context.payload.pull_request.number, per_page: 100 }
             );
             const paths = files.map((file) => file.filename);
-            const reviewers = new Set();
+            core.info(`changed files: ${paths.length}`);
+            fs.writeFileSync(process.env.CHANGED_JSON, JSON.stringify(paths));
 
-            function addReviewer(login) {
-              if (login.toLowerCase() !== author) {
-                reviewers.add(login);
-              }
-            }
-
-            const touchesPersona = paths.some((path) =>
-              path.startsWith("persona_consistency/")
-            );
-            const touchesDialogue = paths.some((path) =>
-              path.startsWith("dialogue_strategy/")
-            );
-            const touchesShared = paths.some((path) =>
-              path.startsWith("llm_clients/") ||
-              path.startsWith("tests/") ||
-              path.startsWith("docs/") ||
-              path.startsWith(".github/") ||
-              path === "pipeline.py" ||
-              path === "requirements.txt" ||
-              path === "README.md"
-            );
-
-            if (touchesPersona) addReviewer("hn666");
-            if (touchesDialogue) addReviewer("Jy1-Xu");
-            if (touchesShared) {
-              addReviewer("hn666");
-              addReviewer("Jy1-Xu");
-            }
-
-            // 未匹配目录，或唯一负责人正好是 PR 作者时，由另一位负责人审核。
-            if (reviewers.size === 0) {
-              addReviewer("hn666");
-              addReviewer("Jy1-Xu");
-            }
-
-            const { data: pullRequest } = await github.rest.pulls.get({
-              owner,
-              repo,
-              pull_number,
+      # ownership **数据**跟着 PR 的 base 走，但**不执行** base 分支的任何代码。
+      # 经 API 取而不是从工作区读：工作区里是默认分支那一份，用它会让所有 PR 都按
+      # main 的历史归属路由（main 的 CODEOWNERS 仍是旧 governance snapshot）。
+      - name: Fetch base-side CODEOWNERS as ownership data
+        uses: actions/github-script@v9
+        env:
+          CODEOWNERS_FILE: ${{ runner.temp }}/CODEOWNERS
+        with:
+          script: |
+            const fs = require("fs");
+            const { owner, repo } = context.repo;
+            const { data } = await github.rest.repos.getContent({
+              owner, repo,
+              path: ".github/CODEOWNERS",
+              ref: context.payload.pull_request.base.sha,
             });
-            const alreadyRequested = new Set(
-              pullRequest.requested_reviewers.map((reviewer) =>
-                reviewer.login.toLowerCase()
-              )
-            );
-            const pendingReviewers = [...reviewers].filter(
-              (reviewer) => !alreadyRequested.has(reviewer.toLowerCase())
-            );
+            const text = Buffer.from(data.content, data.encoding).toString("utf8");
+            core.info(`CODEOWNERS @ ${context.payload.pull_request.base.sha}: ${text.length} bytes`);
+            fs.writeFileSync(process.env.CODEOWNERS_FILE, text);
 
-            if (pendingReviewers.length === 0) {
+      # resolver 只用标准库，因此直接用 runner 自带的 python3，不额外装环境。
+      # 它对不认识的 CODEOWNERS pattern / owner 形态会非零退出，让整个 run 失败并报出该行
+      # ——刻意没有任何默认兜底，"没匹配上"必须是显式错误而不是悄悄扩大责任面。
+      - name: Resolve responsibility set from CODEOWNERS
+        env:
+          CHANGED_JSON: ${{ runner.temp }}/changed.json
+          CODEOWNERS_FILE: ${{ runner.temp }}/CODEOWNERS
+          ROUTING_JSON: ${{ runner.temp }}/routing.json
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ownership.py \
+            "$CODEOWNERS_FILE" "$CHANGED_JSON" "$PR_AUTHOR" > "$ROUTING_JSON"
+          echo "routing: $(cat "$ROUTING_JSON")"
+
+      - name: Request actionable reviewers
+        uses: actions/github-script@v9
+        env:
+          ROUTING_JSON: ${{ runner.temp }}/routing.json
+        with:
+          script: |
+            const fs = require("fs");
+            const { owner, repo } = context.repo;
+            const pull_number = context.payload.pull_request.number;
+            const routing = JSON.parse(fs.readFileSync(process.env.ROUTING_JSON, "utf8"));
+
+            // 两个量分别登记。responsibility 与作者无关；actionable 只是去掉了 GitHub
+            // 不接受的作者本人。责任集里只有作者时正确结果是空集合，不是换一个人。
+            core.info(`responsibility set: ${routing.responsibility.join(", ") || "(none)"}`);
+            core.info(`actionable set:     ${routing.actionable.join(", ") || "(none)"}`);
+
+            // CODEOWNERS 记的是 @login，requestReviewers 要的是不带 @ 的 login。
+            const wanted = routing.actionable.map((o) => o.replace(/^@/, ""));
+            if (wanted.length === 0) {
+              core.info("责任集内没有可请求的人（通常是唯一负责人恰好是作者），不发请求。");
+              return;
+            }
+
+            const { data: pullRequest } = await github.rest.pulls.get({ owner, repo, pull_number });
+            const already = new Set(
+              pullRequest.requested_reviewers.map((r) => r.login.toLowerCase())
+            );
+            const pending = wanted.filter((r) => !already.has(r.toLowerCase()));
+            if (pending.length === 0) {
               core.info("No new reviewers need to be requested.");
               return;
             }
 
-            await github.rest.pulls.requestReviewers({
-              owner,
-              repo,
-              pull_number,
-              reviewers: pendingReviewers,
-            });
-
-            core.info(`Requested reviewers: ${pendingReviewers.join(", ")}`);
-
+            await github.rest.pulls.requestReviewers({ owner, repo, pull_number, reviewers: pending });
+            core.info(`Requested reviewers: ${pending.join(", ")}`);
