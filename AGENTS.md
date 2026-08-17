@@ -89,7 +89,12 @@ checkout 实际取得的 commit SHA 与期望 final head 完全相同；核的�
 
 **byte-preserving cross-branch promotion**：把已经在 source integrated tree 上实现、验证并人工确认的少量 runtime 文件，逐字节提升到另一个**有意不携带**完整业务树 / 测试树的 destination branch。
 
-这不是「非 Python 改动可以不跑测试」的例外，也不是某个具体 PR 的豁免。只有以下条件**全部成立**时，PR 才属于该类别；任一条件不成立，立即退回普通 PR 规则，destination final head 仍必须取得完整 suite：
+这不是「非 Python 改动可以不跑测试」的例外，也不是某个具体 PR 的豁免。验收**分两个阶段**，两者不得互相顶替：
+
+- **pre-merge eligibility**：第 1–8 项必须**全部成立**。任一项不成立，立即退回普通 PR 规则，destination final head 仍必须取得完整 suite。
+- **post-merge completion**：第 9 项是**部署完成门**，**不参与** pre-merge eligibility 的「全部成立」判断。
+
+只有第 1–8 项全部成立、且第 9 项所需的 live canary 已在合并前**预先声明**，promotion PR 才可以进入人工合并判断。
 
 1. PR **开启时**就在正文声明 promotion allowlist；不得在看到最终 diff 后反推 allowlist。
 2. destination head 相对其 base 的 changed-file 集合必须严格等于 allowlist 的子集，且不得包含任何其他改动。
@@ -99,7 +104,7 @@ checkout 实际取得的 commit SHA 与期望 final head 完全相同；核的�
 6. destination head 上**能够执行**的静态、语法、解析和结构验证必须全部执行并登记实际命令与输出。不得因为 source bytes 已测试就跳过 destination-side checks。
 7. destination branch「不存在完整 suite」必须由**实际测量**证明：记录测试入口 / 测试树状态，并实际调用该分支可用的 pytest 入口；若结果是 `no tests ran`，如实登记为 no suite，**绝不得**写成 full-suite PASS。
 8. promotion PR 不得夹带任何非 allowlist 改动，包括治理文件、CODEOWNERS、文档同步、依赖更新或其他所谓「顺手」修改。
-9. PR 合并后必须执行**预先声明**的 live canary；canary 失败意味着 deployment 尚未完成，不得声称 promotion 已完成其生产目标。
+9. **Post-merge completion gate（不参与 pre-merge eligibility）**：PR 必须在合并前预先声明 live canary 的**对象、预期结果和判定条件**；PR 合并后必须实际执行该 canary。canary 失败意味着 deployment 尚未完成，不得声称 promotion 已完成其生产目标。
 
 该合同改变的是**验收证据的形状，不改变证据归属**：
 
@@ -130,11 +135,26 @@ destination@B   full suite unavailable because destination has no suite
                 destination-side available checks PASS
 ```
 
-满足本合同**只意味着** promotion PR 可以进入人工合并判断。production deployment 的完成点仍是 post-merge live canary GREEN；promotion merge 本身**不等于** deployment completion。
+满足第 1–8 项、并预先声明 canary，**只意味着** promotion PR 可以进入人工合并判断。production deployment 的完成点仍是 post-merge live canary GREEN；promotion merge 本身**不等于** deployment completion。完整状态机没有环：
+
+```
+第 1–8 项 PASS  +  canary plan 已预先声明
+        ↓
+eligible for human merge
+        ↓
+manual merge
+        ↓
+第 9 项：实际执行 live canary
+        ↓
+GREEN → production deployment complete
+FAIL  → deployment incomplete，相关 Issue 保持 OPEN
+```
+
+> 分阶段**不是降低标准**：第 9 项一条都没有放松，只是把「合并前可判定」与「合并后才可能发生」这两种性质显式分开。早先把九项合成一个「全部成立」的量词会产生一个逻辑环——取得合并资格要求第 9 项成立，而第 9 项成立要求 PR 已经合并。`#94` 作为第一张真实 promotion PR 把这个环暴露了出来；不修的话，以后每一张 promotion PR 都会遇到同一个「第 9 项算 PASS 还是 PENDING」的解释分叉，而这种分叉总会被解释成对当次最方便的那一侧。
 
 **如果 destination branch 实际存在完整 suite，则本合同的「无 suite」前提不成立**，不得使用 promotion 类别绕过普通 final-head full-suite 规则。
 
-措辞上同样有约束：不得把本合同简述成「promotion PR 可以不跑 full suite」。正确表述是——destination branch 经**实测**不存在完整 suite 时，严格满足本合同的 PR 使用另一套部署证据，而 source full-suite 结果**仍不属于** destination head。前一种写法会迅速退化成漏洞，后一种才保住证据归属。
+措辞上同样有约束：不得把本合同简述成「promotion PR 可以不跑 full suite」。正确表述是——destination branch 经**实测**不存在完整 suite 时，严格满足本合同 **pre-merge eligibility（第 1–8 项）** 的 PR 使用另一套部署证据，而 source full-suite 结果**仍不属于** destination head。前一种写法会迅速退化成漏洞，后一种才保住证据归属。
 
 ## 3. 数据边界
 
