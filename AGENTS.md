@@ -156,6 +156,114 @@ FAIL  → deployment incomplete，相关 Issue 保持 OPEN
 
 措辞上同样有约束：不得把本合同简述成「promotion PR 可以不跑 full suite」。正确表述是——destination branch 经**实测**不存在完整 suite 时，严格满足本合同 **pre-merge eligibility（第 1–8 项）** 的 PR 使用另一套部署证据，而 source full-suite 结果**仍不属于** destination head。前一种写法会迅速退化成漏洞，后一种才保住证据归属。
 
+### Byte-preserving cross-branch governance synchronization 的验收合同
+
+上一节的 promotion contract **不适用于治理资产**——它的第 8 项恰好把「治理文件、CODEOWNERS、文档同步」点名排除在 promotion 之外。治理资产要跨分支收敛，用下面这份**并列**的合同，不得反过来偷用 promotion 那一份。
+
+**byte-preserving cross-branch governance synchronization**：把已经在 source integrated tree 上生效的**治理权威资产**逐字节收敛到其他长期分支，使各分支的治理 authority 一致。
+
+「治理权威资产」指不参与运行时执行、但决定责任归属与执行约束的权威文件（本仓库当前是 `AGENTS.md` 与 `.github/CODEOWNERS`）。**具体清单由每一轮的 allowlist 限定，不写死在本节**——将来出现新的治理 authority 时不必重写整个操作模型。
+
+与 promotion 的分界只有一处，但它正是本合同存在的理由：
+
+```
+runtime promotion
+    source full-suite → byte identity → destination structural evidence
+    → post-merge production activation
+
+governance synchronization
+    source full-suite → byte identity → destination governance checks
+    → post-merge authority convergence
+```
+
+治理资产不是可执行部署，套 live canary 是错配。
+
+验收**分两个阶段**，两者不得互相顶替：
+
+- **pre-merge eligibility**：第 1–6 项必须**全部成立**。
+- **post-merge convergence**：A–D 四项是**收敛完成门**，**不参与** pre-merge 的「全部成立」判断。
+
+#### convergence round
+
+治理收敛以 **round** 为单位，不以单张 PR 为单位。
+
+一轮 round 开始时声明**唯一**的 source anchor `S`（必须是不可变 commit SHA，不得写成可移动的分支名）。该轮所有 destination PR 必须使用**同一个** `S`。round 期间 source branch 上的治理资产**冻结**；若确有新的治理改动必须先落地，则**重启整轮**，不得中途换锚。
+
+这不是形式要求——逐 PR 判定**不蕴含**全局收敛：
+
+```
+PR → main          anchor S     A–D GREEN
+PR → dev-dialogue  anchor S     A–D GREEN
+（source 分支前进到 S'）
+PR → dev-llm       anchor S'    A–D GREEN
+
+⇒ 每张 PR 都完全满足合同，四条分支依然发散
+```
+
+因此 round 的完成判定是**各分支上 allowlist 资产的 blob identity 实测一致**，而不是「每张 PR 都 GREEN」。
+
+#### pre-merge eligibility（第 1–6 项）
+
+1. PR **开启时**就在正文声明 governance allowlist、**唯一的 destination branch**，以及本轮的 source anchor `S`；不得在看到最终 diff 后反推 allowlist。
+2. destination head 相对其 base 的 changed-path 集合必须严格属于 allowlist，不得包含任何其他改动。
+3. allowlist 中每个治理资产必须逐一证明：destination blob == **具名不可变 source integrated commit `S`** 上对应 blob，使用 blob SHA / byte identity 核对。
+4. `S` 必须已经用 §1 规定的解释器实际运行完整 suite；该结果**只归属于 `S`**，不得记到 destination head 名下。
+5. destination branch「不存在完整 suite」必须由**实际测量**证明：记录测试树 / workflow / 依赖状态，并实际调用该分支可用的 pytest 入口；若结果是 `no tests ran`，如实登记为 no suite，**绝不得**写成 full-suite PASS。
+6. destination head 上**能够执行**的治理相关验证必须全部执行并登记实际命令与输出，且不得夹带 allowlist 之外的任何修改。
+
+> 本合同**不设**与 promotion 第 5 项对应的 exact-head / merge-candidate 分层。治理资产的字节早已由普通 PR 进入 source integrated tree，不存在并行开发中的 implementation head 与 merge candidate 之分；这里要证明的是**具名 `S` 的性质**与 **byte identity**。把那一层复制过来只会搬运 runtime promotion 的证据形状，不增加任何信息。
+
+#### post-merge convergence（A–D，不参与 pre-merge eligibility）
+
+**synchronization PR 合并本身 ≠ governance convergence completed。**
+
+合并后必须对该 destination branch 实际取得四项：
+
+```
+A  该 branch 上所有 allowlist 资产 blob == 预声明的 source anchor S
+B  CODEOWNERS 可被消费：GitHub 侧未报告 CODEOWNERS 语法异常；
+   production resolver 对该 branch snapshot 实跑 exit 0，且 unowned_paths = []
+C  AGENTS.md 在该 branch 上路径实际存在、非空、blob == S
+D  合并后该 branch 的实际变化不含 allowlist 之外的路径
+```
+
+```
+A–D 全部 GREEN  →  该 destination 的 governance authority convergence complete
+任一 FAIL       →  synchronization incomplete，相关 Issue 保持 OPEN
+```
+
+B、C 两项必须对**每一条** destination branch 分别取得。**明确禁止**跨 destination 继承证据：
+
+```
+main 上 resolver PASS  →  推断 dev-dialogue / dev-llm 也 PASS      ✗
+```
+
+一张 synchronization PR **只对应一个** destination branch。
+
+#### 证据归属
+
+```
+source integrated commit S
+    → full-suite property
+
+destination synchronization head
+    → blob-identity + destination-side governance-check property
+
+post-merge convergence A–D
+    → governance authority convergence property
+
+convergence round
+    → 各长期分支 governance authority 的一致性
+```
+
+同样禁止把 `S` 的 full-suite 结果记到 destination head 名下，理由与上一节相同。
+
+**如果 destination branch 实际存在完整 suite，则本合同的「无 suite」前提不成立**，该 PR 按普通 §2 规则验收。
+
+措辞约束同样适用：不得把本合同简述成「治理同步可以不跑 full suite」。正确表述是——destination branch 经**实测**不存在完整 suite 时，严格满足本合同 **pre-merge eligibility（第 1–6 项）** 的 PR 使用另一套收敛证据，而 source full-suite 结果**仍不属于** destination head。
+
+最后一条，防自举：**定义或修改本合同自身的 PR 不是 governance synchronization PR。** 它落在带有完整 suite 的 source branch 上，按普通 §2 规则验收。不得用一份尚未生效的合同，给引入这份合同的那张 PR 开路。
+
 ## 3. 数据边界
 
 `data/` 是本地目录且已 gitignore。CharacterBench 没有明确的再分发许可，**原始数据与逐字正文一律不进仓库**，包括：
