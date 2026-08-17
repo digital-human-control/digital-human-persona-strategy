@@ -83,6 +83,59 @@ checkout 实际取得的 commit SHA 与期望 final head 完全相同；核的�
 
 > 这条规则来自一次差点发生的错误推导：`da272d1` 实测 `2570 passed`，其后两笔 PR 只改 `.md`，于是「代码字节未变 ⇒ 沿用」看起来成立。但本仓库确实有测试消费 Markdown，该推导的前提是假的；`f4e5f4d` 上重跑才真正得到同一个 `2570 passed, 1 skipped`。**结论相同不等于推导成立**——那一次凑巧相等，下一次不会。
 
+### Byte-preserving cross-branch promotion 的验收合同
+
+上述「最终待合并 head 必须实际运行完整 pytest suite」仍是普通 PR 的默认规则。只有一种严格受限的跨分支操作可以使用下面的替代验收路径：
+
+**byte-preserving cross-branch promotion**：把已经在 source integrated tree 上实现、验证并人工确认的少量 runtime 文件，逐字节提升到另一个**有意不携带**完整业务树 / 测试树的 destination branch。
+
+这不是「非 Python 改动可以不跑测试」的例外，也不是某个具体 PR 的豁免。只有以下条件**全部成立**时，PR 才属于该类别；任一条件不成立，立即退回普通 PR 规则，destination final head 仍必须取得完整 suite：
+
+1. PR **开启时**就在正文声明 promotion allowlist；不得在看到最终 diff 后反推 allowlist。
+2. destination head 相对其 base 的 changed-file 集合必须严格等于 allowlist 的子集，且不得包含任何其他改动。
+3. 每个 promoted path 必须逐一证明：destination blob == **具名 source integrated commit** 上对应 blob，使用 blob SHA / byte identity 核对；source authority 必须是不可变 commit SHA，不得写成可移动的 branch name。
+4. source integrated commit 必须已经用 §1 规定的解释器实际运行完整 suite；该结果**只归属于 source commit**，不得记到 destination head 名下。
+5. source implementation 的 exact-head evidence 与其和 source integration base 的 merge-candidate evidence 必须分别登记、分别归属；二者不得互相冒充。
+6. destination head 上**能够执行**的静态、语法、解析和结构验证必须全部执行并登记实际命令与输出。不得因为 source bytes 已测试就跳过 destination-side checks。
+7. destination branch「不存在完整 suite」必须由**实际测量**证明：记录测试入口 / 测试树状态，并实际调用该分支可用的 pytest 入口；若结果是 `no tests ran`，如实登记为 no suite，**绝不得**写成 full-suite PASS。
+8. promotion PR 不得夹带任何非 allowlist 改动，包括治理文件、CODEOWNERS、文档同步、依赖更新或其他所谓「顺手」修改。
+9. PR 合并后必须执行**预先声明**的 live canary；canary 失败意味着 deployment 尚未完成，不得声称 promotion 已完成其生产目标。
+
+该合同改变的是**验收证据的形状，不改变证据归属**：
+
+```
+source integrated commit
+    → full-suite property
+
+destination promotion head
+    → blob-identity + destination-side structural / deployment property
+
+post-merge live canary
+    → production activation property
+```
+
+因此禁止如下记账：
+
+```
+source@A        2654 passed
+destination@B   ← 记成「继承 2654 passed」        ✗
+```
+
+必须如实写成：
+
+```
+source@A        full suite PASS
+destination@B   full suite unavailable because destination has no suite
+                promoted blobs byte-identical to source@A
+                destination-side available checks PASS
+```
+
+满足本合同**只意味着** promotion PR 可以进入人工合并判断。production deployment 的完成点仍是 post-merge live canary GREEN；promotion merge 本身**不等于** deployment completion。
+
+**如果 destination branch 实际存在完整 suite，则本合同的「无 suite」前提不成立**，不得使用 promotion 类别绕过普通 final-head full-suite 规则。
+
+措辞上同样有约束：不得把本合同简述成「promotion PR 可以不跑 full suite」。正确表述是——destination branch 经**实测**不存在完整 suite 时，严格满足本合同的 PR 使用另一套部署证据，而 source full-suite 结果**仍不属于** destination head。前一种写法会迅速退化成漏洞，后一种才保住证据归属。
+
 ## 3. 数据边界
 
 `data/` 是本地目录且已 gitignore。CharacterBench 没有明确的再分发许可，**原始数据与逐字正文一律不进仓库**，包括：
