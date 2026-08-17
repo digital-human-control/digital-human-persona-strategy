@@ -9,10 +9,19 @@ name: Auto Request Reviewers
 #
 # 安全链：
 #   pull_request_target
-#     → 显式 checkout PR base SHA（脚本必须来自可信的 base 侧）
-#     → 运行 base 侧 resolver，读同一 base SHA 下的 CODEOWNERS
-#     → responsibility set
+#     → checkout ${{ github.sha }}：**默认分支**那一份控制面代码（可执行 authority）
+#     → 经 API 取 PR base.sha 下的 CODEOWNERS 作为 ownership **数据**，不执行 base 侧代码
+#     → 运行默认分支的 resolver → responsibility set
 #     → github-script 只做 GitHub API 调用
+#
+# 两个 authority 刻意分开，不要合成一个：
+#   可执行代码      默认分支 / github.sha      —— pull_request_target 实际加载的就是这一份
+#   ownership 数据  PR base.sha 的 CODEOWNERS  —— 责任归属跟着 PR 的 base 走
+#
+# （此处早先写的是「显式 checkout PR base SHA」「运行 base 侧 resolver」。那是 `#90` 之前
+# 的设计，已被 `#93` 证伪并取代：`dev-dialogue` / `dev-llm` 上没有
+# .github/scripts/ownership.py，从 base 侧取 resolver 在那两条线上必然找不到脚本。
+# 对应的旧测试也已被 tests/test_reviewer_routing.py 的 T1 取代。）
 #
 # 保留 pull_request_target 而不是改成 pull_request：本 workflow 从不 checkout PR 代码，
 # 当前形态是安全的，而 pull_request 在 fork 场景下拿不到写 reviewer 所需的权限。
@@ -45,11 +54,13 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 显式写 ref 而不是依赖默认值。pull_request_target 下 actions/checkout 的默认 ref
-      # 本来就是 base 侧，所以这行防的不是今天的行为，而是将来某次编辑：有人加一行
+      # 显式写 ref 而不是依赖默认值。pull_request_target 下 actions/checkout 的默认值本来
+      # 就是 github.sha（= **默认分支**，不是 PR base 分支——两者只在 PR base 恰好是默认
+      # 分支时重合），与这里要的一致；写出来不为改变今天的行为，而是把「控制面代码必须
+      # 来自默认分支」显式化。将来有人加一行
       # `ref: ${{ github.event.pull_request.head.sha }}`（例如"想让 workflow 测到 PR 的
       # 改动"），被执行的 resolver 就瞬间变成 PR 可控代码，而本 workflow 恰好带写权限。
-      # 显式 base SHA 让那种编辑变成一处显眼的冲突，而不是一次静默的权限升级。
+      # 显式写出来让那种编辑变成一处显眼的冲突，而不是一次静默的权限升级。
       - name: Check out the default-branch control plane
         uses: actions/checkout@v4
         with:
