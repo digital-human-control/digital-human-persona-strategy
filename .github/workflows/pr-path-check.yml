@@ -30,30 +30,42 @@ jobs:
 
             const branchModules = {
               'dev-persona': {
-                directory: 'persona_consistency/',
-                label: '人设一致性',
+                  directories: [
+                    'persona_consistency/',
+                    'persona_schema/',
+                    'personas/',
+                    'evaluation/',
+                  ],
+                  label: '人设一致性',
               },
               'dev-dialogue': {
-                directory: 'dialogue_strategy/',
+                directories: ['dialogue_strategy/'],
                 label: '对话策略',
               },
               'dev-llm': {
-                directory: 'llm_clients/',
+                directories: ['llm_clients/'],
                 label: '大模型接口',
               },
             };
 
             const moduleDirectories = Object.fromEntries(
-              Object.entries(branchModules).map(([branch, module]) => [
-                module.directory,
-                { branch, label: module.label },
-              ]),
+              Object.entries(branchModules).flatMap(([branch, module]) =>
+                module.directories.map((directory) => [
+                  directory,
+                  { branch, label: module.label },
+                ]),
+              ),
             );
 
             const publicDirectories = [
               'tests/',
               'docs/',
               '.github/',
+              // 字节敏感验收环境的依赖约束（#26 剩余范围、#41 前置项）。
+              // 与 requirements.txt 分工：后者是项目允许的范围，这里是精确约束。
+              // 不登记的话它既不是 publicDirectory 也不在 publicRootFiles 精确
+              // 匹配集合里，会落进 unknownPaths 直接拦掉 PR。
+              'constraints/',
             ];
 
             const publicRootFiles = new Set([
@@ -61,7 +73,13 @@ jobs:
               'pipeline.py',
               'requirements.txt',
               '.gitignore',
+              '.gitattributes',
               'LICENSE',
+              // 编码 agent 的执行约定。必须放仓库根目录：Codex CLI 只自动读取
+              // 根目录的 AGENTS.md，Claude Code 只自动读取根目录的 CLAUDE.md，
+              // 挪进 docs/ 就不会被自动加载，等于没写。
+              'AGENTS.md',
+              'CLAUDE.md',
             ]);
 
             const changedFiles = await github.paginate(
@@ -99,13 +117,16 @@ jobs:
               }
             }
 
-            const expectedModule = branchModules[targetBranch];
             const mismatchedModules = [...detectedModules.entries()].filter(
-              ([directory]) => directory !== expectedModule.directory,
+              ([, module]) => module.branch !== targetBranch,
             );
 
             const moduleSummary = detectedModules.size > 0
-              ? [...detectedModules.values()].map((module) => module.label).join('、')
+              ? [
+                  ...new Set(
+                    [...detectedModules.values()].map((module) => module.label),
+                  ),
+                ].join('、')
               : '仅公共路径';
 
             await core.summary
