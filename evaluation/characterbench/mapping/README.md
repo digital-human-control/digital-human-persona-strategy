@@ -71,7 +71,7 @@ python -m evaluation.characterbench.mapping.run_layer1 \
 
 python -m evaluation.characterbench.mapping.verify_release_csv \
   data/characterbench/processed/all_processed_records.json \
-  --audit-file evaluation/characterbench/audits/layer1_v4_14/auto_mapped_audit.json
+  --audit-file data/characterbench/private/auto_mapped_audit.json
 ```
 
 ## 固定输入基线

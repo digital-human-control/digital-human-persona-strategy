@@ -44,6 +44,7 @@ from pathlib import Path
 import pytest
 
 from evaluation.characterbench.preprocessing.private_asset_registry import (
+    ASSET_TYPES,
     DEFAULT_REGISTRY_PATH,
     load_private_asset_registry,
 )
@@ -314,6 +315,10 @@ def test_missing_source_review_queue_size_fails(tmp_path):
 
 
 def test_registry_still_loads_unchanged():
-    """正向回归：封口之后仓库里那份注册表仍然合法。"""
+    """正向回归：封口之后仓库里那份注册表仍然合法。
+
+    对齐的是 `ASSET_TYPES` 而不是一份手抄的集合——loader 自己就要求两者相等
+    （缺任何一类都会抛），手抄一份只会在下次新增资产时无故转红。
+    """
     registry = load_private_asset_registry()
-    assert set(registry) == {"classification_lexicon", "manual_review_decisions"}
+    assert set(registry) == set(ASSET_TYPES)

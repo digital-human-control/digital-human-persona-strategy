@@ -37,6 +37,24 @@
       "allowed_consumers": [
         "characterbench_pipeline reviewed/apply-decisions stage"
       ]
+    },
+    {
+      "asset_type": "auto_mapped_audit",
+      "schema_version": "auto_mapped_audit_v0.1",
+      "artifact_version": "layer1_v4_14",
+      "artifact_sha256": "ecbcf795f038a54511f8eeb7ff9c342ddfc460f0eab8cd49b1225f500d012756",
+      "record_count": {
+        "audit_records": 34,
+        "audited_candidates": 34
+      },
+      "source": {
+        "migrated_from": "tracked repository audit artifact",
+        "migration_issue": "#69"
+      },
+      "privacy_level": "private_dataset_identifiers",
+      "allowed_consumers": [
+        "verify_release_csv release audit gate"
+      ]
     }
   ]
 }

@@ -31,6 +31,11 @@ version/provenance 重构。
 | --- | --- |
 | `classification_lexicon` | `membership_occurrences` / `unique_names` |
 | `manual_review_decisions` | `review_queue_records` / `decision_entries` |
+| `auto_mapped_audit` | `audit_records` / `audited_candidates` |
+
+`auto_mapped_audit` 的两个子字段当前**取值相同**（各 34）。正因为相同才必须分开登记：
+同一个数字在两种口径下碰巧相等时，只写一个数会让「每条候选恰好一条审计记录」这条
+不变量退化成不可核对。
 
 ## `source` 与 `allowed_consumers` 都写身份，不写路径
 
@@ -62,12 +67,13 @@ REGISTRY_FIELDS = (
     "allowed_consumers",
 )
 
-ASSET_TYPES = ("classification_lexicon", "manual_review_decisions")
+ASSET_TYPES = ("classification_lexicon", "manual_review_decisions", "auto_mapped_audit")
 
 #: 每类资产的 `record_count` 子字段。固定下来才能消除"这个数字指什么"的歧义。
 RECORD_COUNT_FIELDS: dict[str, tuple[str, ...]] = {
     "classification_lexicon": ("membership_occurrences", "unique_names"),
     "manual_review_decisions": ("review_queue_records", "decision_entries"),
+    "auto_mapped_audit": ("audit_records", "audited_candidates"),
 }
 
 #: 注册表**根节点**允许出现的全部字段。
@@ -84,6 +90,7 @@ PRIVACY_LEVELS = ("private_dataset_identifiers", "private_review_content")
 CONSUMER_VOCABULARY = (
     "characterbench_pipeline baseline classification",
     "characterbench_pipeline reviewed/apply-decisions stage",
+    "verify_release_csv release audit gate",
 )
 
 _BASELINE_CONSUMER = "characterbench_pipeline baseline classification"
@@ -92,6 +99,7 @@ _BASELINE_CONSUMER = "characterbench_pipeline baseline classification"
 SOURCE_FIELDS: dict[str, tuple[str, ...]] = {
     "classification_lexicon": ("migrated_from", "migration_issue"),
     "manual_review_decisions": ("migrated_from", "migration_issue", "source_review_queue_size"),
+    "auto_mapped_audit": ("migrated_from", "migration_issue"),
 }
 
 

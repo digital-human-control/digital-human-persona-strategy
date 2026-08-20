@@ -45,6 +45,12 @@ from evaluation.characterbench.preprocessing.private_assets import (
 _PRIVATE = Path(__file__).resolve().parents[4] / "data" / "characterbench" / "private"
 _LEXICON_PATH = _PRIVATE / "classification_lexicon.json"
 _DECISIONS_PATH = _PRIVATE / "manual_review_decisions_asset.json"
+_AUDIT_PATH = _PRIVATE / "auto_mapped_audit.json"
+
+#: 三份发布 manifest 通过 `reused_audit_artifact_sha256` 指向审计产物。
+#: `#69` A1 把产物移出版本控制后，**这条指向必须仍然可核对**——否则删除动作会把
+#: 三份已冻结的发布 manifest 变成指向不存在对象的悬空引用。
+_AUDITS_DIR = Path(__file__).resolve().parents[4] / "evaluation" / "characterbench" / "audits"
 
 #: 实测冻结值。**只作为核对依据存在于测试里**，不进注册表。
 FROZEN_GROUP_COUNTS = {
@@ -59,6 +65,15 @@ FROZEN_MEMBERSHIP_FINGERPRINT = (
     "74e481c3ff40d5fdcd3355d7f0b28e5205012a329bf8409df7b05c64b6d40973")
 
 
+#: 每份资产由哪个 Issue 迁出。**逐项钉住**，不放宽成「像个 Issue 号就行」——
+#: 迁出动作的归属正是 `source` 要回答的问题。
+_MIGRATION_ISSUE = {
+    "classification_lexicon": "#6",
+    "manual_review_decisions": "#6",
+    "auto_mapped_audit": "#69",
+}
+
+
 @pytest.fixture(scope="module")
 def registry():
     return load_private_asset_registry()
@@ -67,14 +82,14 @@ def registry():
 # ------------------------------------------------------------ 结构层
 
 
-def test_both_assets_are_registered_separately(registry):
-    """两份**分开**登记，不合成 bundle。
+def test_all_assets_are_registered_separately(registry):
+    """每份**分开**登记，不合成 bundle。
 
     它们的隐私性质、消费入口与失效条件都不同；合成一份会让「baseline 不需要决定资产」
-    这条边界消失。
+    这条边界消失。`#69` 迁入的审计产物同理：它只被 release 校验消费。
     """
     assert set(registry) == set(ASSET_TYPES)
-    assert len(registry) == 2
+    assert len(registry) == 3
 
 
 @pytest.mark.parametrize("asset_type", ASSET_TYPES)
@@ -108,7 +123,7 @@ def test_registered_counts_match_the_frozen_measurements(registry):
 @pytest.mark.parametrize("asset_type", ASSET_TYPES)
 def test_source_records_identity_not_a_filesystem_path(registry, asset_type):
     source = registry[asset_type]["source"]
-    assert source["migration_issue"] == "#6"
+    assert source["migration_issue"] == _MIGRATION_ISSUE[asset_type]
     assert source["migrated_from"]
     for key, value in source.items():
         if isinstance(value, str):
@@ -162,9 +177,11 @@ def test_registry_schema_versions_match_the_loaders(registry, asset_type):
 
     两处各写各的会让注册表逐渐变成一份"曾经是这样"的文档。
     """
+    from evaluation.characterbench.mapping import verify_release_csv as vrc
     from evaluation.characterbench.preprocessing import private_assets as pa
     expected = {"classification_lexicon": pa.CLASSIFICATION_LEXICON_SCHEMA_VERSION,
-                "manual_review_decisions": pa.MANUAL_REVIEW_DECISION_SCHEMA_VERSION}
+                "manual_review_decisions": pa.MANUAL_REVIEW_DECISION_SCHEMA_VERSION,
+                "auto_mapped_audit": vrc.AUTO_MAPPED_AUDIT_SCHEMA_VERSION}
     assert registry[asset_type]["schema_version"] == expected[asset_type]
 
 
@@ -322,3 +339,61 @@ def test_no_registry_string_appears_inside_the_private_assets():
     assert not (set(strings) & members), "注册表出现了词表成员"
     notes = {d.note for d in asset._decisions.values()}
     assert not (set(strings) & notes), "注册表出现了审核理由正文"
+
+
+# --------------------------------------------------- #69 迁入的审计产物
+
+
+def _release_manifests() -> list[dict]:
+    return [json.loads(p.read_text(encoding="utf-8"))
+            for p in sorted(_AUDITS_DIR.glob("layer1_v4_*/manifest.json"))]
+
+
+def test_auto_mapped_audit_is_registered(registry):
+    """`#69` A1 把审计产物移出版本控制，身份必须留在注册表里。
+
+    否则「仓库依赖一份不可分发的审计资产」就退回成只有本机知道的隐性依赖——正是本
+    注册表存在的理由。
+    """
+    assert "auto_mapped_audit" in registry
+
+
+def test_auto_mapped_audit_registration_still_binds_the_release_manifests(registry):
+    """删除动作不得把三份已冻结的发布 manifest 变成悬空引用。
+
+    这一条不需要真实资产即可执行：manifest 与注册表都是 tracked 的，CI 上照跑。
+    """
+    entry = registry["auto_mapped_audit"]
+    referencing = [m for m in _release_manifests() if "reused_audit_artifact_sha256" in m]
+    assert referencing, "没有任何发布 manifest 引用审计产物，本条断言会变成空断言"
+    for manifest in referencing:
+        assert manifest["reused_audit_artifact_sha256"] == entry["artifact_sha256"]
+        assert manifest["auto_mapped_audit_pool_size"] == \
+            entry["record_count"]["audited_candidates"]
+        assert manifest["audit_record_count"] == entry["record_count"]["audit_records"]
+
+
+_needs_real_audit = pytest.mark.skipif(
+    not _AUDIT_PATH.is_file(),
+    reason="真实审计资产不在 gitignored data/ 中（CI 预期如此）；"
+           "注册值与真实资产的一致性属于 release gate，只在受控环境验证",
+)
+
+
+@_needs_real_audit
+def test_registered_audit_facts_match_the_real_asset(registry):
+    """口径必须写明：这里的 `artifact_sha256` 是**整份文件的原始字节**摘要。
+
+    另外两份资产登记的是 `payload_sha256`（规范化后的载荷摘要）。两种口径不可互换，
+    而三份发布 manifest 断言的正是原始字节摘要，所以本资产沿用原始字节口径。
+    """
+    import hashlib
+
+    entry = registry["auto_mapped_audit"]
+    raw = _AUDIT_PATH.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == entry["artifact_sha256"]
+
+    records = json.loads(raw.decode("utf-8"))
+    assert len(records) == entry["record_count"]["audit_records"]
+    assert len({r["mapping_candidate_id"] for r in records}) == \
+        entry["record_count"]["audited_candidates"]
