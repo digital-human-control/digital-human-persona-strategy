@@ -1,7 +1,7 @@
 """tracked universe 的逐条标识门禁（`#69` A1）。测试支持模块。
 
-判据的来历、两张网各自挡什么、为什么阈值取 1、以及反证形态，全部写在
-`test_tracked_content_gate.py` 的模块 docstring 里。这里只放实现。
+判据如何由测量得到、为什么必须 **structure ∧ shape**（两张网都不能单用）、以及反证
+形态，全部写在 `test_tracked_content_gate.py` 的模块 docstring 里。这里只放实现。
 
 四条实现约束：
 
