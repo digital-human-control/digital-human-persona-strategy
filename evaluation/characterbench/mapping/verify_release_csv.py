@@ -8,13 +8,16 @@ evaluation.characterbench.mapping.verify_release_csv
   - CSV全部5个列表字段、每一行都能被json.loads()正确解析
   - 正序/倒序输入产出的candidates.json字节级一致
   - auto_mapped候选数量和版本化快审记录(auto_mapped_audit.json)对得上，
-    不存在没有被人工/审核流程看过的新auto_mapped候选（见
-    evaluation/characterbench/audits/layer1_v4_14/auto_mapped_audit.json）
+    不存在没有被人工/审核流程看过的新auto_mapped候选
+
+审计产物按 `#69` A1 移出了版本控制：它的 34 条记录逐条含数据集派生标识，不能作为
+普通仓库资产存在。资产身份（schema/artifact 版本、sha256、聚合计数、允许的消费入口）
+登记在 preprocessing/private_asset_registry.json，内容本身留在 gitignored 的私有区。
 
 用法：
     python -m evaluation.characterbench.mapping.verify_release_csv \
         data/characterbench/processed/all_processed_records.json \
-        --audit-file evaluation/characterbench/audits/layer1_v4_14/auto_mapped_audit.json
+        --audit-file data/characterbench/private/auto_mapped_audit.json
 """
 from __future__ import annotations
 
@@ -31,10 +34,17 @@ from .run_layer1 import run
 _LIST_FIELDS = ("source_record_uids", "source_domains", "source_annotation_scores",
                  "source_fact_texts", "segment_indices", "mapping_risk_flags")
 
+#: canonical 默认路径指向 gitignored 私有区，`--audit-file` 仍可注入。
+#:
+#: 两件事都必须成立，与 private_assets 的第一条硬规则同源：写死私有位置会让 CI 连
+#: 合成测试都跑不了；而完全去掉默认值，则等于把「发布前必须核对审计记录」变成一句
+#: 需要人记得的口头约定。文件缺失时 _verify_auto_mapped_against_audit() 直接判为
+#: problem（exit 1），不退回任何 fallback。
 _AUDIT_FILE = (
-    Path(__file__).resolve().parent.parent
-    / "audits"
-    / "layer1_v4_14"
+    Path(__file__).resolve().parents[3]
+    / "data"
+    / "characterbench"
+    / "private"
     / "auto_mapped_audit.json"
 )
 
@@ -108,6 +118,12 @@ def _verify_determinism(input_path: Path) -> list[str]:
                     problems.append(f"正序/倒序输入产出的personas_preview/{fwd_p.name}不是字节级一致")
     return problems
 
+
+#: 审计资产的 schema 版本。资产按 `#69` A1 移出版本控制后，注册表里那条登记的
+#: `schema_version` 必须锚在**实际校验它的这一处**，否则两处各写各的，注册表会慢慢
+#: 变成一份「曾经是这样」的文档。校验形状由下面的 _REQUIRED_AUDIT_FIELDS 与
+#: _ALLOWED_REVIEWER_TYPES 共同定义。
+AUTO_MAPPED_AUDIT_SCHEMA_VERSION = "auto_mapped_audit_v0.1"
 
 _ALLOWED_REVIEWER_TYPES = frozenset({"ai_assisted_code_review", "human_review"})
 _REQUIRED_AUDIT_FIELDS = ("mapping_candidate_id", "audit_decision", "reviewer_type", "reviewer",

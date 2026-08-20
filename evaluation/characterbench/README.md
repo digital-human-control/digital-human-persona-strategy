@@ -9,12 +9,14 @@ characterbench/
 ├─ preprocessing/             # A1：数据预处理与审核任务生成
 ├─ mapping/                   # A3-L1 规则映射与 A3-L1.5 数据契约
 ├─ audits/                    # 与输入、规则和映射版本绑定的审计资产
-│  ├─ layer1_v4_14/           # 34 条 auto_mapped 审计记录 + 该版本 manifest
+│  ├─ layer1_v4_14/           # 仅 manifest：审计记录已按 #69 A1 移出版本控制
 │  └─ layer1_v4_15/           # 仅 manifest：4.15 流水线发布，复用 v4.14 审计记录
 └─ artifacts/                 # P snapshot / benchmark 发布说明
 ```
 
-审计记录留在 `layer1_v4_14/` 不动。#24 没有改动规则层、`dedup_key()` 或 candidate ID，34 条记录逐条仍然有效，`layer1_v4_15/manifest.json` 通过 `reused_audit_artifact` 加 SHA-256 指向它，而不是复制一份。`verify_release_csv.py` 的 `_AUDIT_FILE` 仍指向 v4.14 那份，未改动。
+审计记录本身按 `#69` A1 **移出了版本控制**：34 条记录逐条含数据集派生标识，不能作为普通仓库资产存在。资产身份（`layer1_v4_14` / sha256 / 聚合计数 / 允许的消费入口）登记在 `preprocessing/private_asset_registry.json`，内容留在 gitignored 的 `data/characterbench/private/`。
+
+三份发布 manifest 的 `reused_audit_artifact_sha256` **仍然有效且仍可核对**——注册表登记的 sha256 与它们逐位相同，由 `test_auto_mapped_audit_registration_still_binds_the_release_manifests` 钉住。#24 没有改动规则层、`dedup_key()` 或 candidate ID，34 条记录逐条仍然有效，`layer1_v4_15/manifest.json` 通过 `reused_audit_artifact` 加 SHA-256 指向它，而不是复制一份。
 
 ## 离线链路
 
@@ -70,7 +72,7 @@ python -m evaluation.characterbench.mapping.run_layer1 \
 ```bash
 python -m evaluation.characterbench.mapping.verify_release_csv \
   data/characterbench/processed/all_processed_records.json \
-  --audit-file evaluation/characterbench/audits/layer1_v4_14/auto_mapped_audit.json
+  --audit-file data/characterbench/private/auto_mapped_audit.json
 ```
 
 ## 发布审计边界
