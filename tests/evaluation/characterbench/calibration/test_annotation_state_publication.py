@@ -84,3 +84,44 @@ def test_a_verified_snapshot_reaches_disk_as_the_frozen_annotation_state_bytes(
     targets = [p for p in written if p.name == name]
     assert len(targets) == 1, f"发布结果里没有恰好一份 {name}：{[p.name for p in written]}"
     assert targets[0].read_bytes() == calibration_artifact_json_bytes_v1(state)
+
+
+def test_the_bytes_are_frozen_before_the_writer_and_never_recomputed(
+    tmp_path, monkeypatch, partial,
+):
+    """三个 identity 在同一个用例里闭合：
+
+    ```text
+    writer 实际收到的 final_bytes
+      == 测试对同一 state 调**冻结 serializer** 得到的 bytes
+      == 磁盘上的实际字节
+    ```
+
+    分成三个用例写就挡不住「中间那一环被换掉、两头仍然自洽」的情形。这条性质的对手
+    不是今天的实现，而是将来某次「为了方便」把序列化挪进 writer 的重构——那时
+    `writer.py` docstring 里那句「所有内容在首字节写出前已冻结」将不再由结构保证。
+
+    spy 只记录并转交给真实 writer，不替换写盘行为：断言的仍是真实落盘结果。
+    """
+    snapshot, _ = partial
+    monkeypatch.setattr(release, "_repo_root", lambda: tmp_path)
+
+    seen: list[bytes] = []
+    real_writer = release.write_resolved_plan_v1
+
+    def spy(plan):
+        seen.extend(planned.final_bytes for planned in plan.writes)
+        return real_writer(plan)
+
+    monkeypatch.setattr(release, "write_resolved_plan_v1", spy)
+
+    written = release_annotation_state_v1(snapshot, sequence=1)
+
+    state = build_annotation_state_v1(snapshot, sequence=1, where="expected")
+    expected = calibration_artifact_json_bytes_v1(state)
+    name = annotation_state_logical_name_v1(state["annotation_state_version"])
+    targets = [p for p in written if p.name == name]
+
+    assert seen == [expected], "writer 收到的字节不是冻结 serializer 的产物"
+    assert len(targets) == 1
+    assert targets[0].read_bytes() == expected, "磁盘字节与冻结 serializer 的产物不一致"

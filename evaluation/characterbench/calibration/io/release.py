@@ -47,12 +47,27 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from ..build_calibration_set import CalibrationCoreBuild
+from .annotation_state import (
+    annotation_state_logical_name_v1,
+    assert_annotation_state_schema_v1,
+    build_annotation_state_v1,
+)
 from .bind_output import bind_to_output_roots
-from .prepare_release import prepare_release_artifacts
+from .prepare_release import (
+    PUBLIC_VISIBILITY,
+    PreparedArtifact,
+    PreparedArtifactSet,
+    prepare_release_artifacts,
+)
+from .privacy_gate import assert_no_privacy_sentinels_v1, assert_no_structural_leak_v1
+from .serialize_batches import calibration_artifact_json_bytes_v1
 from .writer import write_resolved_plan_v1
+
+if TYPE_CHECKING:                       # 仅类型标注，沿用 annotation_state 的做法
+    from .decision_snapshot import IngestedDecisionSnapshot
 
 #: 相对仓库根的冻结位置（`#37` §9.2 补正、设计 §5.1 / §5.2）。
 #:
@@ -203,6 +218,87 @@ def release_calibration_artifacts_v1(
         public_root.mkdir(parents=True, exist_ok=True)
 
         plan = bind_to_output_roots(prepared, private_root, public_root)
+        return write_resolved_plan_v1(plan)
+
+
+def release_annotation_state_v1(
+    snapshot: "IngestedDecisionSnapshot", *, sequence: int,
+) -> tuple[Path, ...]:
+    """一次 annotation state 发布：已验证的摄入结果 → `preview.N` / `final` 落盘。
+
+    返回值原样来自 writer，与 `release_calibration_artifacts_v1()` 同一条纪律——
+    计划不得冒充实际写出的清单。
+
+    ## 为什么是独立入口，而不是给上面那条加第五份产物
+
+    两条链的 **source authority 不同**：
+
+    ```text
+    release_calibration_artifacts_v1   CalibrationCoreBuild
+                                       → t=0 的 preview.0（source_decision_artifact 为 null）
+
+    release_annotation_state_v1        IngestedDecisionSnapshot（经字节级摄入验证）
+                                       → preview.N / final（必须带 decision 文件的 sha256）
+    ```
+
+    揉成一个入口，等于让「还没有任何人工决定」与「决定已按字节身份摄入」两个生命周期
+    共用一个签名，调用方从此要靠传不传某个可选参数来表达自己处在哪个阶段——而
+    `build_annotation_state_v1()` 对无字节身份的 snapshot 是 fail closed 的，那条边界
+    不该退化成一个可选参数。
+
+    ## 共享的是 seam，不是入口
+
+    ```text
+    _validate_public_destination()      diagnostic_boundary()
+    PreparedArtifact / PreparedArtifactSet
+    bind_to_output_roots()              write_resolved_plan_v1()
+    calibration_artifact_json_bytes_v1()
+    ```
+
+    本函数**不新建 writer、不新建 publication pipeline、不新建 open/write_text/json.dump
+    写盘路径、不新建摘要实现，也不在 writer 侧重新序列化**。冻结字节在下面那一次
+    `calibration_artifact_json_bytes_v1()` 定稿，之后只被搬运：`PreparedArtifact` 只装
+    `bytes`，writer 只认 `Path + bytes`。
+
+    ## 没有 `private_output_dir` 参数
+
+    annotation state 是纯公开产物，本入口因此不接收、也不校验任何私有输出目录。传给
+    `bind_to_output_roots()` 的私有 root 取 canonical 值：即便将来有人往产物集合里加了
+    私有产物，它也只会落到 §9.2 冻结的那个位置，而不是某个由本函数临时编出来的目录。
+    """
+    # 路径策略在诊断边界之外，与 release_calibration_artifacts_v1 同理：
+    # 纯粹的位置错误必须让调用方看得出是哪条规则被违反。
+    public_root = _validate_public_destination()
+
+    with diagnostic_boundary("annotation state 准备与写出"):
+        state = build_annotation_state_v1(
+            snapshot, sequence=sequence, where="release_annotation_state_v1",
+        )
+        # 与 PR3 的 assert_annotation_preview0_schema_v1 **并列**，不替换它：
+        # 那一条断言 preview.0 且 source_decision_artifact 为 null，正是本条相反的两点。
+        assert_annotation_state_schema_v1(state, where="release_annotation_state_v1")
+        assert_no_structural_leak_v1(state)
+
+        final_bytes = calibration_artifact_json_bytes_v1(state)
+        assert_no_privacy_sentinels_v1(final_bytes)
+
+        prepared = PreparedArtifactSet(
+            artifacts=(
+                PreparedArtifact(
+                    PUBLIC_VISIBILITY,
+                    annotation_state_logical_name_v1(
+                        state["annotation_state_version"]
+                    ),
+                    final_bytes,
+                ),
+            )
+        )
+
+        # mkdir 只在全部门禁通过之后。反过来写会出现「业务校验失败，但正式目录已经
+        # 被创建」——文件系统被改了，而这次运行什么都没产出。
+        public_root.mkdir(parents=True, exist_ok=True)
+
+        plan = bind_to_output_roots(prepared, canonical_private_root(), public_root)
         return write_resolved_plan_v1(plan)
 
 
