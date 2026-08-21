@@ -1,5 +1,8 @@
-# 数字人跨组运行时 JSON 接口说明 v0.2
+# 数字人跨组运行时 JSON 接口说明 v0.1
 
+> **合同版本 v0.1** —— 与本文每个 JSON 里的 `"version": "0.1.0"` 是同一根轴；改 JSON 合同才升 v0.2。  
+> **文档修订 r2** —— 只改措辞、示例与说明时递增，不动 JSON 合同。  
+>
 > 目的：只定义**各组之间交换什么 JSON**。  
 > 不讨论 Issue 拆分、实现排期、内部类设计、canonical digest 细节。  
 > 组内可以使用 Python dataclass / typed object；**跨模块、LLM、API、持久化边界统一按本文 JSON 交换**。
