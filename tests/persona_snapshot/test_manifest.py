@@ -51,7 +51,11 @@ from persona_schema.models import (
 )
 from persona_snapshot.eligibility import ReleaseScope
 from persona_snapshot import manifest as manifest_module
-from persona_snapshot.compiler import CompiledPersonas
+from persona_snapshot.compiler import (
+    CompiledPersonas,
+    ConstraintLineage,
+    LineageEdge,
+)
 from persona_snapshot.manifest import (
     MANIFEST_KEYS_V1,
     PERSONA_SNAPSHOT_MANIFEST_VERSION,
@@ -90,6 +94,51 @@ def _persona(persona_id: str, values, version: str = "1.0.0") -> PersonaConstrai
     )
 
 
+def _lineage_for(personas, *, candidates: int):
+    constraints = sorted(
+        (
+            (persona.persona_id, constraint)
+            for persona in personas
+            for group in persona.all_groups().values()
+            for constraint in group
+        ),
+        key=lambda item: item[1].constraint_id,
+    )
+    if candidates < len(constraints):
+        raise ValueError("合成来源数不得少于合成约束数")
+
+    edges_by_constraint = {
+        constraint.constraint_id: [] for _, constraint in constraints
+    }
+    source_rows = list(constraints)
+    source_rows.extend(
+        constraints[index % len(constraints)]
+        for index in range(candidates - len(constraints))
+    )
+    for index, (persona_id, constraint) in enumerate(source_rows, start=1):
+        edges_by_constraint[constraint.constraint_id].append(
+            LineageEdge(
+                mapping_candidate_id=f"cand:{persona_id}:{index:016x}",
+                reviewer="synthetic_reviewer",
+                review_timestamp="2026-08-22T00:00:00Z",
+                evidence_occurrence_id=f"occ:{index:064x}",
+                evidence_span="合成片段",
+            )
+        )
+    return tuple(
+        ConstraintLineage(
+            constraint_id=constraint.constraint_id,
+            edges=tuple(
+                sorted(
+                    edges_by_constraint[constraint.constraint_id],
+                    key=lambda edge: edge.mapping_candidate_id,
+                )
+            ),
+        )
+        for _, constraint in constraints
+    )
+
+
 def _compiled(*, a_values=("甲", "乙", "丙"), b_values=("丁", "戊"), candidates=5):
     personas = tuple(
         sorted(
@@ -97,7 +146,10 @@ def _compiled(*, a_values=("甲", "乙", "丙"), b_values=("丁", "戊"), candid
             key=lambda persona: persona.persona_id,
         )
     )
-    return CompiledPersonas(personas=personas, source_candidate_count=candidates)
+    return CompiledPersonas(
+        personas=personas,
+        lineage=_lineage_for(personas, candidates=candidates),
+    )
 
 
 MEMBERS = (
@@ -235,14 +287,14 @@ def test_覆盖范围与成员按确定顺序投影():
 
 
 def test_约束数与候选数分开记():
-    """即使当前一候选对应一约束，也不得把这个关系写成永久假设。"""
+    """N:1 时来源候选数可大于去重后约束数。"""
     manifest = _build(
         compiled=_compiled(
-            a_values=("甲", "乙", "丙", "己"), b_values=("丁", "戊", "庚"), candidates=5,
+            a_values=("甲", "乙", "丙"), b_values=("丁", "戊"), candidates=7,
         )
     )
-    assert manifest["included_constraint_count"] == 7
-    assert manifest["included_source_candidate_count"] == 5
+    assert manifest["included_constraint_count"] == 5
+    assert manifest["included_source_candidate_count"] == 7
 
 
 def test_成员数与persona数不一致时fail_closed():
@@ -253,7 +305,7 @@ def test_成员数与persona数不一致时fail_closed():
 
 def test_空快照fail_closed():
     with pytest.raises(PersonaSnapshotContractError):
-        CompiledPersonas(personas=(), source_candidate_count=0)
+        CompiledPersonas(personas=(), lineage=())
 
 
 def test_persona未按id升序时载体直接拒绝():
@@ -267,7 +319,10 @@ def test_persona未按id升序时载体直接拒绝():
         )
     )
     with pytest.raises(PersonaSnapshotContractError):
-        CompiledPersonas(personas=unsorted, source_candidate_count=2)
+        CompiledPersonas(
+            personas=unsorted,
+            lineage=_lineage_for(unsorted, candidates=2),
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -20,24 +20,31 @@
 属 `persona_schema` 的 authority，`tests/persona_schema/test_persona_yaml_bytes.py` 已经
 覆盖。这里只证明 compiler 的产物**经由**那个 serializer，不复制一套规则过来。
 
-## 明确延期：逐约束 lineage
+## 逐约束 lineage 留在编译结果内存载体
 
-`#10` 要求「每条进入 P 的约束必须保留 evidence 和完整来源链」，但 `PersonaConstraints`
-没有逐约束的 `mapping_candidate_id` / evidence 字段。本刀只完成确定性编译，
-**不声称 per-constraint provenance 已完成**。`source_domain` 因此保持 `None`：往里塞
-CharacterBench 的原始 domain 等于顺手替 lineage 做了一半决定。
+`#115` Stage 1 把每条入选 candidate 确定投影为 lineage edge，并在
+`IdentityFact.create()` 给出 exact same `constraint_id` 时做 N:1 归并。lineage 不进
+`PersonaConstraints` / `source_domain`，也不进 persona YAML 字节或 snapshot 摘要；这里分别
+验证内容身份与来源身份两条轴。
 """
 
 from __future__ import annotations
 
 import ast
+import inspect
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from evaluation.characterbench.calibration.schema import AnnotationDecision
 from persona_schema.loader import serialize_persona_yaml_v1
-from persona_schema.models import SCHEMA_VERSION, PersonaConstraints
+from persona_schema.models import (
+    SCHEMA_VERSION,
+    IdentityFact,
+    IdentitySubtype,
+    PersonaConstraints,
+)
 from persona_snapshot import compiler as compiler_module
 from persona_snapshot.compiler import CompiledPersonas, compile_persona_snapshot
 from persona_snapshot.eligibility import ReleaseScope
@@ -62,10 +69,15 @@ SCOPE = ReleaseScope(
 VERSIONS = {PERSONA_A: "1.0.0", PERSONA_B: "2.3.1"}
 
 
-def _record(persona_id, suffix, *, subtype="background", value="合成取值"):
+def _record(
+    persona_id, suffix, *, subtype="background", value="合成取值",
+    **annotation_overrides,
+):
     return calibration_record(
         persona_id, suffix,
-        confirmed_annotation(subtype=subtype, value=value),
+        confirmed_annotation(
+            subtype=subtype, value=value, **annotation_overrides,
+        ),
     )
 
 
@@ -108,7 +120,12 @@ def test_公开入口只有一个且收snapshot():
         and getattr(getattr(compiler_module, name), "__module__", "")
         == compiler_module.__name__
     }
-    assert public == {"compile_persona_snapshot", "CompiledPersonas"}
+    assert public == {
+        "compile_persona_snapshot",
+        "CompiledPersonas",
+        "ConstraintLineage",
+        "LineageEdge",
+    }
 
 
 def test_裸records不被接受():
@@ -116,6 +133,18 @@ def test_裸records不被接受():
         compile_persona_snapshot(
             tuple(TWO_PERSONAS), release_scope=SCOPE, persona_versions=VERSIONS,
         )
+
+
+def test_compile签名不接evidence且lineage只投影snapshot():
+    """T12：evidence 只来自 decision snapshot，不开第二个人工入口。"""
+    assert tuple(inspect.signature(compile_persona_snapshot).parameters) == (
+        "snapshot", "release_scope", "persona_versions",
+    )
+    record = _record(
+        PERSONA_A, "0000000000000001", evidence_span="合成投影证据",
+    )
+    compiled = _compile([record], versions={PERSONA_A: "1.0.0"})
+    assert compiled.lineage[0].edges[0].evidence_span == "合成投影证据"
 
 
 def test_非human_confirmed不进编译():
@@ -179,6 +208,20 @@ def test_每个persona的validate都为空():
     assert all(p.validate() == [] for p in _compile().personas)
 
 
+def test_PersonaConstraints的duplicate_id规则保持不变():
+    """T9：Stage 1 不修改 schema；直接构造的重复 ID 仍 fail closed。"""
+    fact = IdentityFact.create(
+        persona_id=PERSONA_A,
+        subtype=IdentitySubtype.BACKGROUND,
+        value="合成重复取值",
+    )
+    persona = PersonaConstraints(
+        persona_id=PERSONA_A,
+        identity_facts=(fact, fact),
+    )
+    assert any("重复的 constraint_id" in problem for problem in persona.validate())
+
+
 def test_compiler不import_constraint_id生成器():
     """静态守卫：以后不会有人为了「方便」在 compiler 里复制一遍 payload 规则。"""
     tree = ast.parse(Path(compiler_module.__file__).read_text(encoding="utf-8"))
@@ -236,14 +279,73 @@ def test_identity_fact的subtype非法fail_closed(bad):
         _compile(records, versions={PERSONA_A: "1.0.0"})
 
 
-def test_同一persona内出现重复约束时失败而不是去重():
-    """自动去重会静默丢掉一条人工结论，且无法判定丢的是哪条。"""
+def test_同一persona内重复确认归并为一个约束和两条edge():
+    """T1：旧理由已不成立：约束去重时两条人工结论都以 edge 存活。"""
     records = [
         _record(PERSONA_A, "0000000000000001", subtype="background", value="同一取值"),
         _record(PERSONA_A, "0000000000000002", subtype="background", value="同一取值"),
     ]
-    with pytest.raises(PersonaSnapshotContractError):
+    compiled = _compile(records, versions={PERSONA_A: "1.0.0"})
+
+    assert len(compiled.personas[0].identity_facts) == 1
+    assert len(compiled.lineage) == 1
+    assert [edge.mapping_candidate_id for edge in compiled.lineage[0].edges] == [
+        record.mapping_candidate_id for record in records
+    ]
+
+
+def test_同subtype不同value永不归并():
+    """T2：只有 exact same constraint_id 才归并。"""
+    records = [
+        _record(PERSONA_A, "0000000000000001", value="合成取值甲"),
+        _record(PERSONA_A, "0000000000000002", value="合成取值乙"),
+    ]
+    compiled = _compile(records, versions={PERSONA_A: "1.0.0"})
+
+    assert len(compiled.personas[0].identity_facts) == 2
+    assert len(compiled.lineage) == 2
+    assert [len(item.edges) for item in compiled.lineage] == [1, 1]
+
+
+def test_不同subtype相同value永不归并():
+    """T3：subtype 参与 persona_schema 的身份生成，不得忽略。"""
+    records = [
+        _record(
+            PERSONA_A, "0000000000000001", subtype="background", value="同一取值",
+        ),
+        _record(
+            PERSONA_A, "0000000000000002", subtype="experience", value="同一取值",
+        ),
+    ]
+    compiled = _compile(records, versions={PERSONA_A: "1.0.0"})
+
+    assert len(compiled.personas[0].identity_facts) == 2
+    assert len(compiled.lineage) == 2
+    assert [len(item.edges) for item in compiled.lineage] == [1, 1]
+
+
+def test_归并后若schema仍报duplicate_id则compiler_fail_closed(monkeypatch):
+    """T10：先归并不等于可以绕过 PersonaConstraints.validate()。"""
+    records = [
+        _record(PERSONA_A, "0000000000000001", value="合成重复取值"),
+        _record(PERSONA_A, "0000000000000002", value="合成重复取值"),
+    ]
+    original_validate = PersonaConstraints.validate
+    validated = []
+
+    def report_post_merge_duplicate(persona):
+        validated.append(persona)
+        problems = original_validate(persona)
+        if len(persona.identity_facts) == 1:
+            problems.append("重复的 constraint_id: synthetic post-merge guard")
+        return problems
+
+    monkeypatch.setattr(PersonaConstraints, "validate", report_post_merge_duplicate)
+    with pytest.raises(PersonaSnapshotContractError, match="重复的 constraint_id"):
         _compile(records, versions={PERSONA_A: "1.0.0"})
+
+    assert len(validated) == 1
+    assert len(validated[0].identity_facts) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -251,14 +353,88 @@ def test_同一persona内出现重复约束时失败而不是去重():
 # ---------------------------------------------------------------------------
 
 def test_计数由内容派生不接受自由参数():
+    """T5：候选数只能从 lineage edges 求和。"""
     compiled = _compile()
+    with pytest.raises(TypeError):
+        CompiledPersonas(
+            personas=compiled.personas,
+            source_candidate_count=compiled.included_source_candidate_count,
+        )
+
     assert compiled.included_personas == tuple(sorted([PERSONA_A, PERSONA_B]))
     assert compiled.included_constraint_types == ("identity_fact",)
     assert compiled.included_constraint_count == 3
     assert compiled.included_source_candidate_count == 3
-    assert set(CompiledPersonas.__dataclass_fields__) == {
-        "personas", "source_candidate_count",
-    }
+    assert compiled.included_source_candidate_count == sum(
+        len(item.edges) for item in compiled.lineage
+    )
+    assert set(CompiledPersonas.__dataclass_fields__) == {"personas", "lineage"}
+
+
+def test_空lineage或空edges替代旧自由计数的正整数守卫():
+    """T5 等价否定：删掉旧计数错误分支后仍然 fail closed。"""
+    compiled = _compile()
+    with pytest.raises(PersonaSnapshotContractError, match="lineage 不得为空"):
+        CompiledPersonas(personas=compiled.personas, lineage=())
+    with pytest.raises(PersonaSnapshotContractError, match="edges 不得为空"):
+        compiler_module.ConstraintLineage(
+            constraint_id=compiled.personas[0].identity_facts[0].constraint_id,
+            edges=(),
+        )
+
+
+def test_重复确认后约束数小于来源候选数():
+    """T4：两个既有计数的差值就是重复确认数。"""
+    records = [
+        _record(PERSONA_A, "0000000000000001", value="合成重复取值"),
+        _record(PERSONA_A, "0000000000000002", value="合成重复取值"),
+    ]
+    compiled = _compile(records, versions={PERSONA_A: "1.0.0"})
+
+    assert compiled.included_constraint_count == 1
+    assert compiled.included_source_candidate_count == 2
+    assert compiled.included_constraint_count < compiled.included_source_candidate_count
+
+
+@pytest.mark.parametrize("mutation", ["lineage_missing", "lineage_extra"])
+def test_lineage与personas的constraint_id集合必须双向相等(mutation):
+    """T6：lineage 少一条或多一条都必须 fail closed。"""
+    compiled = _compile()
+    if mutation == "lineage_missing":
+        broken_lineage = compiled.lineage[1:]
+    else:
+        extra = compiler_module.ConstraintLineage(
+            constraint_id=f"{PERSONA_A}:identity_fact:synthetic_extra",
+            edges=(compiled.lineage[0].edges[0],),
+        )
+        broken_lineage = tuple(
+            sorted((*compiled.lineage, extra), key=lambda item: item.constraint_id)
+        )
+
+    with pytest.raises(PersonaSnapshotContractError, match="constraint_id 集合"):
+        replace(compiled, lineage=broken_lineage)
+
+
+def test_lineage逐约束投影完整decision来源字段():
+    """T13：每个 constraint 都能解析回 candidate / reviewer / evidence。"""
+    record = _record(
+        PERSONA_A,
+        "0000000000000001",
+        reviewer="synthetic_reviewer_alpha",
+        review_timestamp="2026-08-23T12:34:56Z",
+        evidence_span="合成可定位证据",
+    )
+    compiled = _compile([record], versions={PERSONA_A: "1.0.0"})
+    edge = compiled.lineage[0].edges[0]
+
+    assert compiled.lineage[0].constraint_id == (
+        compiled.personas[0].identity_facts[0].constraint_id
+    )
+    assert edge.mapping_candidate_id == record.mapping_candidate_id
+    assert edge.reviewer == record.annotation.reviewer
+    assert edge.review_timestamp == record.annotation.review_timestamp
+    assert edge.evidence_occurrence_id == record.annotation.evidence.occurrence_id
+    assert edge.evidence_span == record.annotation.evidence.evidence_span
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +473,59 @@ def test_同persona内约束按constraint_id排序而不是按候选顺序():
     assert ids == sorted(ids)
 
 
+def test_lineage与edge各自按冻结键升序并拒绝乱序载体():
+    """T7：正向产物与载体 fail-closed 守卫同时承重。"""
+    records = [
+        _record(PERSONA_A, "0000000000000003", value="合成重复取值"),
+        _record(PERSONA_A, "0000000000000001", subtype="interest", value="合成取值甲"),
+        _record(PERSONA_A, "0000000000000002", value="合成重复取值"),
+    ]
+    compiled = _compile(records, versions={PERSONA_A: "1.0.0"})
+
+    lineage_ids = [item.constraint_id for item in compiled.lineage]
+    assert lineage_ids == sorted(lineage_ids)
+    assert all(
+        [edge.mapping_candidate_id for edge in item.edges]
+        == sorted(edge.mapping_candidate_id for edge in item.edges)
+        for item in compiled.lineage
+    )
+
+    assert len(compiled.lineage) > 1, "夹具失效：无法构造乱序 lineage"
+    with pytest.raises(
+        PersonaSnapshotContractError, match="lineage 必须按 constraint_id 升序",
+    ):
+        replace(compiled, lineage=tuple(reversed(compiled.lineage)))
+
+    with_multiple_edges = next(item for item in compiled.lineage if len(item.edges) == 2)
+    with pytest.raises(
+        PersonaSnapshotContractError,
+        match="edges 必须按 mapping_candidate_id 升序",
+    ):
+        compiler_module.ConstraintLineage(
+            constraint_id=with_multiple_edges.constraint_id,
+            edges=tuple(reversed(with_multiple_edges.edges)),
+        )
+
+
+def test_lineage_builder直接收乱序selected仍显式排序edge():
+    """T8a：绕过 eligibility 的同键排序，直接验证 builder 接缝。"""
+    selected = (
+        _record(PERSONA_A, "0000000000000002", value="合成重复取值"),
+        _record(PERSONA_A, "0000000000000001", value="合成重复取值"),
+    )
+    candidate_ids = [record.mapping_candidate_id for record in selected]
+    assert candidate_ids != sorted(candidate_ids), "夹具失效：selected 已经有序"
+
+    compiled = compiler_module._compile_selected_records(
+        selected,
+        persona_versions={PERSONA_A: "1.0.0"},
+    )
+
+    assert [edge.mapping_candidate_id for edge in compiled.lineage[0].edges] == sorted(
+        candidate_ids
+    )
+
+
 def test_同persona内约束输入顺序变化产出同一字节():
     records = [
         _record(PERSONA_A, "0000000000000001", subtype="interest", value="丙"),
@@ -314,6 +543,54 @@ def test_多persona输入顺序变化产出同一产物摘要():
         _members(_compile(list(reversed(TWO_PERSONAS))))
     )
     assert forward == backward
+
+
+def test_lineage变化不改变persona字节与snapshot摘要():
+    """T11：来源身份与内容身份是两条独立的轴。"""
+    baseline_record = _record(
+        PERSONA_A,
+        "0000000000000001",
+        value="合成稳定取值",
+    )
+    reviewer_changed = _record(
+        PERSONA_A,
+        "0000000000000001",
+        value="合成稳定取值",
+        reviewer="synthetic_reviewer_beta",
+    )
+    timestamp_changed = _record(
+        PERSONA_A,
+        "0000000000000001",
+        value="合成稳定取值",
+        review_timestamp="2026-08-24T00:00:00Z",
+    )
+    second_source = _record(
+        PERSONA_A,
+        "0000000000000002",
+        value="合成稳定取值",
+        reviewer="synthetic_reviewer_gamma",
+        review_timestamp="2026-08-25T00:00:00Z",
+    )
+
+    baseline = _compile([baseline_record], versions={PERSONA_A: "1.0.0"})
+    variants = (
+        _compile([reviewer_changed], versions={PERSONA_A: "1.0.0"}),
+        _compile([timestamp_changed], versions={PERSONA_A: "1.0.0"}),
+        _compile(
+            [baseline_record, second_source],
+            versions={PERSONA_A: "1.0.0"},
+        ),
+    )
+
+    assert baseline.lineage != variants[0].lineage
+    assert baseline.lineage != variants[1].lineage
+    assert len(variants[2].lineage[0].edges) == 2
+    assert all(_bytes_of(variant) == _bytes_of(baseline) for variant in variants)
+    baseline_sha = persona_snapshot_artifact_sha256(_members(baseline))
+    assert all(
+        persona_snapshot_artifact_sha256(_members(variant)) == baseline_sha
+        for variant in variants
+    )
 
 
 def test_重复编译完全一致():

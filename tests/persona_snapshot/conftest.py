@@ -33,6 +33,9 @@ def confirmed_annotation(
     constraint_type: str = "identity_fact",
     subtype: Optional[str] = "background",
     value: str = "合成取值",
+    evidence_span: str = "合成片段",
+    reviewer: str = "synthetic_reviewer",
+    review_timestamp: str = "2026-08-22T00:00:00Z",
 ) -> HumanAnnotation:
     occurrence = make_occurrence()
     return HumanAnnotation(
@@ -44,10 +47,10 @@ def confirmed_annotation(
             status=None, subject=None, value=value, topic=None, preferred_position=None,
         ),
         evidence=EvidenceAnnotation(
-            occurrence_id=occurrence.occurrence_id(), evidence_span="合成片段",
+            occurrence_id=occurrence.occurrence_id(), evidence_span=evidence_span,
         ),
-        reviewer="synthetic_reviewer",
-        review_timestamp="2026-08-22T00:00:00Z",
+        reviewer=reviewer,
+        review_timestamp=review_timestamp,
         note=None,
     )
 
