@@ -43,16 +43,21 @@ from evaluation.characterbench.calibration.io.decision_snapshot import (
 )
 from evaluation.characterbench.calibration.schema import AnnotationDecision
 from persona_schema.loader import PERSONA_YAML_BYTES_VERSION
-from persona_schema.models import SCHEMA_VERSION
+from persona_schema.models import (
+    SCHEMA_VERSION,
+    IdentityFact,
+    IdentitySubtype,
+    PersonaConstraints,
+)
 from persona_snapshot.eligibility import ReleaseScope
 from persona_snapshot import manifest as manifest_module
+from persona_snapshot.compiler import CompiledPersonas
 from persona_snapshot.manifest import (
     MANIFEST_KEYS_V1,
     PERSONA_SNAPSHOT_MANIFEST_VERSION,
     PERSONA_SNAPSHOT_RELEASE_STAGES,
     PERSONA_SNAPSHOT_SERIALIZATION_VERSION,
     PROVENANCE_UNAVAILABLE_REASONS,
-    CompiledSnapshot,
     build_persona_snapshot_manifest_v1,
     unavailable_provenance,
 )
@@ -62,8 +67,38 @@ from persona_snapshot.member_index import (
     persona_snapshot_artifact_sha256,
 )
 
-PERSONA_A = "persona_synthetic_island_meteorologist"
-PERSONA_B = "persona_synthetic_harbor_radio_operator"
+PERSONA_A = "persona_synthetic_island_0a1b2c"
+PERSONA_B = "persona_synthetic_harbor_0d4e5f"
+
+
+def _persona(persona_id: str, values, version: str = "1.0.0") -> PersonaConstraints:
+    facts = tuple(
+        sorted(
+            (
+                IdentityFact.create(
+                    persona_id=persona_id,
+                    subtype=IdentitySubtype.BACKGROUND,
+                    value=value,
+                )
+                for value in values
+            ),
+            key=lambda fact: fact.constraint_id,
+        )
+    )
+    return PersonaConstraints(
+        persona_id=persona_id, persona_version=version, identity_facts=facts,
+    )
+
+
+def _compiled(*, a_values=("甲", "乙", "丙"), b_values=("丁", "戊"), candidates=5):
+    personas = tuple(
+        sorted(
+            [_persona(PERSONA_A, a_values), _persona(PERSONA_B, b_values)],
+            key=lambda persona: persona.persona_id,
+        )
+    )
+    return CompiledPersonas(personas=personas, source_candidate_count=candidates)
+
 
 MEMBERS = (
     {"path": f"{PERSONA_A}.yaml", "sha256": "a" * 64},
@@ -75,15 +110,7 @@ SCOPE = ReleaseScope(
     constraint_types=frozenset({"identity_fact"}),
 )
 
-COMPILED = CompiledSnapshot(
-    members=MEMBERS,
-    # 故意给**未排序**的输入：若夹具本身已排序，`list(x)` 与 `sorted(x)` 恰好相等，
-    # 「按确定顺序投影」那条断言就无法区分排序与照抄。
-    included_personas=(PERSONA_A, PERSONA_B),
-    included_constraint_types=("identity_fact",),
-    included_constraint_count=5,
-    included_source_candidate_count=5,
-)
+COMPILED = _compiled()
 
 COUNTS = {"human_confirmed": 5, "rejected": 3, "unsupported": 1, "pending": 7}
 
@@ -111,6 +138,7 @@ def _build(**overrides):
         "snapshot": _snapshot(),
         "release_scope": SCOPE,
         "compiled": COMPILED,
+        "members": MEMBERS,
         "persona_snapshot_version": "0.1.0-preview.1",
         "excluded_by_reason_counts": {
             "outside_release_scope": 0, "rejected": 3, "unsupported": 1, "pending": 7,
@@ -209,10 +237,8 @@ def test_覆盖范围与成员按确定顺序投影():
 def test_约束数与候选数分开记():
     """即使当前一候选对应一约束，也不得把这个关系写成永久假设。"""
     manifest = _build(
-        compiled=CompiledSnapshot(
-            members=MEMBERS, included_personas=(PERSONA_A, PERSONA_B),
-            included_constraint_types=("identity_fact",),
-            included_constraint_count=7, included_source_candidate_count=5,
+        compiled=_compiled(
+            a_values=("甲", "乙", "丙", "己"), b_values=("丁", "戊", "庚"), candidates=5,
         )
     )
     assert manifest["included_constraint_count"] == 7
@@ -222,19 +248,26 @@ def test_约束数与候选数分开记():
 def test_成员数与persona数不一致时fail_closed():
     """目录形状下每个 persona 恰好一个 YAML 成员。"""
     with pytest.raises(PersonaSnapshotContractError):
-        CompiledSnapshot(
-            members=MEMBERS, included_personas=(PERSONA_A,),
-            included_constraint_types=("identity_fact",),
-            included_constraint_count=1, included_source_candidate_count=1,
-        )
+        _build(members=MEMBERS[:1])
 
 
 def test_空快照fail_closed():
     with pytest.raises(PersonaSnapshotContractError):
-        CompiledSnapshot(
-            members=(), included_personas=(), included_constraint_types=(),
-            included_constraint_count=0, included_source_candidate_count=0,
+        CompiledPersonas(personas=(), source_candidate_count=0)
+
+
+def test_persona未按id升序时载体直接拒绝():
+    """顺序属产物身份的一部分，由载体守住；manifest 逐字投影，不再重排。"""
+    unsorted = tuple(
+        reversed(
+            sorted(
+                [_persona(PERSONA_A, ("甲",)), _persona(PERSONA_B, ("乙",))],
+                key=lambda persona: persona.persona_id,
+            )
         )
+    )
+    with pytest.raises(PersonaSnapshotContractError):
+        CompiledPersonas(personas=unsorted, source_candidate_count=2)
 
 
 # ---------------------------------------------------------------------------

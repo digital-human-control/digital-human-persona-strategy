@@ -13,6 +13,7 @@ from .eligibility import (
     excluded_by_reason_counts,
     select_compilable_records,
 )
+from .compiler import CompiledPersonas, compile_persona_snapshot
 from .manifest import (
     MANIFEST_KEYS_V1,
     PERSONA_COMPILER_VERSION,
@@ -20,7 +21,6 @@ from .manifest import (
     PERSONA_SNAPSHOT_RELEASE_STAGES,
     PERSONA_SNAPSHOT_SERIALIZATION_VERSION,
     PROVENANCE_UNAVAILABLE_REASONS,
-    CompiledSnapshot,
     build_persona_snapshot_manifest_v1,
     unavailable_provenance,
 )
@@ -52,12 +52,13 @@ __all__ = [
     "PERSONA_SNAPSHOT_SERIALIZATION_VERSION",
     "PROVENANCE_UNAVAILABLE_REASONS",
     "STAGING_DIR_PREFIX",
-    "CompiledSnapshot",
+    "CompiledPersonas",
     "PersonaSnapshotContractError",
     "PublishedSnapshot",
     "ReleaseScope",
     "build_persona_snapshot_manifest_v1",
     "canonical_member_index_v1",
+    "compile_persona_snapshot",
     "effective_constraint_type",
     "excluded_by_reason_counts",
     "persona_snapshot_artifact_sha256",

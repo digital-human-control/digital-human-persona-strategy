@@ -28,7 +28,6 @@ C 类既不伪造占位 SHA，也不把键删掉——删掉会让「没有声�
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Mapping, Optional
 
 from evaluation.characterbench.calibration.io.annotation_state import (
@@ -38,6 +37,7 @@ from evaluation.characterbench.calibration.io.annotation_state import (
 from persona_schema.loader import PERSONA_YAML_BYTES_VERSION
 from persona_schema.models import SCHEMA_VERSION
 
+from .compiler import CompiledPersonas
 from .eligibility import EXCLUDED_BY_REASON_KEYS, ReleaseScope
 from .member_index import (
     CANONICAL_MEMBER_INDEX_VERSION,
@@ -95,41 +95,6 @@ MANIFEST_KEYS_V1: tuple[str, ...] = (
 )
 
 
-@dataclass(frozen=True)
-class CompiledSnapshot:
-    """编译结果里 manifest 需要的部分。计数由编译器给出，不由 manifest 推断。
-
-    `included_constraint_count` 与 `included_source_candidate_count` 分开记：即使当前
-    通常一候选对应一约束，也不得把这个关系写成永久假设（`#10` 正文第 2 条口径）。
-    """
-
-    members: tuple[Mapping[str, str], ...]
-    included_personas: tuple[str, ...]
-    included_constraint_types: tuple[str, ...]
-    included_constraint_count: int
-    included_source_candidate_count: int
-
-    def __post_init__(self) -> None:
-        if not self.members:
-            raise PersonaSnapshotContractError(
-                "空快照不得发布：它同样能算出一个外观合法的 manifest"
-            )
-        if len(self.members) != len(set(self.included_personas)):
-            raise PersonaSnapshotContractError(
-                f"成员数 {len(self.members)} 与 persona 数 "
-                f"{len(set(self.included_personas))} 不一致：目录形状下每个 persona "
-                "恰好一个 YAML 成员"
-            )
-        for name, value in (
-            ("included_constraint_count", self.included_constraint_count),
-            ("included_source_candidate_count", self.included_source_candidate_count),
-        ):
-            if not isinstance(value, int) or value <= 0:
-                raise PersonaSnapshotContractError(f"{name} 必须是正整数，实得 {value!r}")
-        if not self.included_constraint_types:
-            raise PersonaSnapshotContractError("included_constraint_types 不得为空")
-
-
 def unavailable_provenance(reason: str) -> dict[str, Optional[str]]:
     """构造「来源当前不存在，已登记」的引用对象。"""
     if reason not in PROVENANCE_UNAVAILABLE_REASONS:
@@ -166,7 +131,8 @@ def build_persona_snapshot_manifest_v1(
     snapshot: "IngestedDecisionSnapshot",
     *,
     release_scope: ReleaseScope,
-    compiled: CompiledSnapshot,
+    compiled: CompiledPersonas,
+    members: Mapping[str, str],
     persona_snapshot_version: str,
     excluded_by_reason_counts: Mapping[str, int],
     source_layer1_release_manifest: Mapping[str, object],
@@ -183,9 +149,15 @@ def build_persona_snapshot_manifest_v1(
         raise PersonaSnapshotContractError(
             f"{where} 必须收 IngestedDecisionSnapshot，实得 {type(snapshot).__name__}"
         )
-    if type(compiled) is not CompiledSnapshot:
+    if type(compiled) is not CompiledPersonas:
         raise PersonaSnapshotContractError(
-            f"{where} 必须收 CompiledSnapshot，实得 {type(compiled).__name__}"
+            f"{where} 必须收 CompiledPersonas，实得 {type(compiled).__name__}"
+        )
+    members = tuple(members)
+    if len(members) != len(compiled.personas):
+        raise PersonaSnapshotContractError(
+            f"成员数 {len(members)} 与编译出的 persona 数 {len(compiled.personas)} 不一致："
+            "目录形状下每个 persona 恰好一个 YAML 成员"
         )
     if snapshot.decision_artifact_sha256 is None:
         raise PersonaSnapshotContractError(
@@ -235,9 +207,7 @@ def build_persona_snapshot_manifest_v1(
         "persona_snapshot_serialization_version": PERSONA_SNAPSHOT_SERIALIZATION_VERSION,
         "persona_yaml_bytes_version": PERSONA_YAML_BYTES_VERSION,
         "canonical_member_index_version": CANONICAL_MEMBER_INDEX_VERSION,
-        "persona_snapshot_artifact_sha256": persona_snapshot_artifact_sha256(
-            compiled.members
-        ),
+        "persona_snapshot_artifact_sha256": persona_snapshot_artifact_sha256(members),
         "source_layer1_release_manifest": layer1,
         "source_calibration_manifest": calibration,
         "source_private_batch_bundle_sha256": snapshot.private_batch_bundle_sha256,
@@ -253,8 +223,10 @@ def build_persona_snapshot_manifest_v1(
             "persona_ids": sorted(release_scope.persona_ids),
             "constraint_types": sorted(release_scope.constraint_types),
         },
-        "included_personas": sorted(set(compiled.included_personas)),
-        "included_constraint_types": sorted(set(compiled.included_constraint_types)),
+        # 逐字投影，不再重排：顺序由 CompiledPersonas 自己守住，
+        # 在这里再排一次就是同一条规则的第二个实现。
+        "included_personas": list(compiled.included_personas),
+        "included_constraint_types": list(compiled.included_constraint_types),
         "included_constraint_count": compiled.included_constraint_count,
         "included_source_candidate_count": compiled.included_source_candidate_count,
     }
