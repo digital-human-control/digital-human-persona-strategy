@@ -147,6 +147,37 @@ def test_compile签名不接evidence且lineage只投影snapshot():
     assert compiled.lineage[0].edges[0].evidence_span == "合成投影证据"
 
 
+@pytest.mark.parametrize(
+    "missing_field",
+    ["reviewer", "review_timestamp", "evidence"],
+)
+def test_lineage来源缺少人工确认可追溯字段时fail_closed(missing_field):
+    """这里守人工确认可追溯性，不是 candidate identity。
+
+    后者由 `CalibrationRecord.__post_init__` 与 binding 校验在 schema 层守，
+    compiler 不重复守。
+    """
+    annotation = replace(confirmed_annotation(), **{missing_field: None})
+    record = calibration_record(
+        PERSONA_A,
+        "0000000000000001",
+        annotation,
+    )
+
+    with pytest.raises(
+        PersonaSnapshotContractError,
+        match="缺少 reviewer / review_timestamp / evidence",
+    ):
+        compile_persona_snapshot(
+            ingested_snapshot([record]),
+            release_scope=ReleaseScope(
+                persona_ids=frozenset({PERSONA_A}),
+                constraint_types=frozenset({"identity_fact"}),
+            ),
+            persona_versions={PERSONA_A: "1.0.0"},
+        )
+
+
 def test_非human_confirmed不进编译():
     records = list(TWO_PERSONAS) + [
         calibration_record(
