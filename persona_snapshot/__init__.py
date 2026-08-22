@@ -13,7 +13,12 @@ from .eligibility import (
     excluded_by_reason_counts,
     select_compilable_records,
 )
-from .compiler import CompiledPersonas, compile_persona_snapshot
+from .compiler import (
+    CompiledPersonas,
+    ConstraintLineage,
+    LineageEdge,
+    compile_persona_snapshot,
+)
 from .manifest import (
     MANIFEST_KEYS_V1,
     PERSONA_COMPILER_VERSION,
@@ -53,6 +58,8 @@ __all__ = [
     "PROVENANCE_UNAVAILABLE_REASONS",
     "STAGING_DIR_PREFIX",
     "CompiledPersonas",
+    "ConstraintLineage",
+    "LineageEdge",
     "PersonaSnapshotContractError",
     "PublishedSnapshot",
     "ReleaseScope",

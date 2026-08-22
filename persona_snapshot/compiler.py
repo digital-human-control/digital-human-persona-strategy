@@ -28,12 +28,12 @@
 被选中却不属于一期类型的记录**报错**，不静默跳过：静默跳过会让 manifest 上的计数与
 release_scope 声称的范围对不上，而两边各自看起来都合理。
 
-## 逐约束 lineage 明确延期
+## 逐约束 lineage 是独立的内存投影
 
-`#10` 要求「每条进入 P 的约束必须保留 evidence 和完整来源链」，但 `PersonaConstraints`
-没有逐约束的 `mapping_candidate_id` / evidence 字段。本模块只完成确定性编译，
-**不声称 per-constraint provenance 已完成**；`source_domain` 保持 `None`，因为往里塞
-CharacterBench 原始 domain 等于顺手替 lineage 做了一半决定。
+`#115` Stage 1 将每条入选 candidate 的 reviewer / timestamp / evidence 投影为
+lineage edge。每条 candidate 仍先独立经过 `IdentityFact.create()`，只有得到 exact
+same `constraint_id` 时才归并为一个约束和 N 条 edge。lineage 不进
+`PersonaConstraints` / `source_domain`，也不进 persona YAML 字节或 snapshot 摘要。
 """
 
 from __future__ import annotations
@@ -50,9 +50,38 @@ if TYPE_CHECKING:  # pragma: no cover
     from evaluation.characterbench.calibration.io.decision_snapshot import (
         IngestedDecisionSnapshot,
     )
+    from evaluation.characterbench.calibration.schema import CalibrationRecord
 
 #: 一期编译的 constraint type。加第二个必须是一次显式的合同变更。
 _PHASE1_CONSTRAINT_TYPES = frozenset({"identity_fact"})
+
+
+@dataclass(frozen=True)
+class LineageEdge:
+    """decision snapshot 中一条人工确认来源的内存投影。"""
+
+    mapping_candidate_id: str
+    reviewer: str
+    review_timestamp: str
+    evidence_occurrence_id: str
+    evidence_span: str
+
+
+@dataclass(frozen=True)
+class ConstraintLineage:
+    """一个 exact `constraint_id` 对应的非空、确定排序来源集。"""
+
+    constraint_id: str
+    edges: tuple[LineageEdge, ...]
+
+    def __post_init__(self) -> None:
+        if not self.edges:
+            raise PersonaSnapshotContractError("ConstraintLineage.edges 不得为空")
+        candidate_ids = [edge.mapping_candidate_id for edge in self.edges]
+        if candidate_ids != sorted(candidate_ids):
+            raise PersonaSnapshotContractError(
+                "ConstraintLineage.edges 必须按 mapping_candidate_id 升序"
+            )
 
 
 @dataclass(frozen=True)
@@ -65,7 +94,7 @@ class CompiledPersonas:
     """
 
     personas: tuple[PersonaConstraints, ...]
-    source_candidate_count: int
+    lineage: tuple[ConstraintLineage, ...]
 
     def __post_init__(self) -> None:
         if not self.personas:
@@ -78,10 +107,29 @@ class CompiledPersonas:
                 "personas 必须按 persona_id 升序：顺序属产物身份的一部分，"
                 "由本载体守住，下游不再各自重排"
             )
-        if not isinstance(self.source_candidate_count, int) or (
-            self.source_candidate_count <= 0
-        ):
-            raise PersonaSnapshotContractError("source_candidate_count 必须是正整数")
+        if not self.lineage:
+            raise PersonaSnapshotContractError("lineage 不得为空")
+        lineage_ids = [item.constraint_id for item in self.lineage]
+        if lineage_ids != sorted(lineage_ids):
+            raise PersonaSnapshotContractError(
+                "lineage 必须按 constraint_id 升序"
+            )
+        if len(lineage_ids) != len(set(lineage_ids)):
+            raise PersonaSnapshotContractError("lineage 中 constraint_id 重复")
+
+        persona_constraint_ids = {
+            constraint.constraint_id
+            for persona in self.personas
+            for group in persona.all_groups().values()
+            for constraint in group
+        }
+        lineage_constraint_ids = set(lineage_ids)
+        if lineage_constraint_ids != persona_constraint_ids:
+            raise PersonaSnapshotContractError(
+                "lineage 与 personas 的 constraint_id 集合必须双向相等；"
+                f"lineage 缺少 {len(persona_constraint_ids - lineage_constraint_ids)} 条，"
+                f"多出 {len(lineage_constraint_ids - persona_constraint_ids)} 条"
+            )
 
     @property
     def included_personas(self) -> tuple[str, ...]:
@@ -107,7 +155,7 @@ class CompiledPersonas:
 
     @property
     def included_source_candidate_count(self) -> int:
-        return self.source_candidate_count
+        return sum(len(item.edges) for item in self.lineage)
 
 
 def _assert_versions(persona_ids: set[str], persona_versions: Mapping[str, str]) -> None:
@@ -135,8 +183,97 @@ def _identity_fact(record, persona_id: str) -> IdentityFact:
             f"identity_fact 的 subtype 不属于 {[s.value for s in IdentitySubtype]}，"
             f"实得 {corrected.subtype!r}"
         ) from None
-    # source_domain 保持 None：逐约束 lineage 明确延期，见模块 docstring。
+    # source_domain 保持 None：lineage 是独立内存投影，见模块 docstring。
     return IdentityFact.create(persona_id=persona_id, subtype=subtype, value=corrected.value)
+
+
+def _lineage_edge(record: "CalibrationRecord") -> LineageEdge:
+    annotation = record.annotation
+    evidence = annotation.evidence
+    if (
+        evidence is None
+        or annotation.reviewer is None
+        or annotation.review_timestamp is None
+    ):
+        raise PersonaSnapshotContractError(
+            "human_confirmed 记录缺少 reviewer / review_timestamp / evidence；"
+            "decision snapshot 没有经过 ingestion 业务校验"
+        )
+    return LineageEdge(
+        mapping_candidate_id=record.mapping_candidate_id,
+        reviewer=annotation.reviewer,
+        review_timestamp=annotation.review_timestamp,
+        evidence_occurrence_id=evidence.occurrence_id,
+        evidence_span=evidence.evidence_span,
+    )
+
+
+def _compile_selected_records(
+    selected: tuple["CalibrationRecord", ...],
+    *,
+    persona_versions: Mapping[str, str],
+) -> CompiledPersonas:
+    """私有 builder：为 T8a 暴露绕过 eligibility 排序的可证伪接缝。"""
+    grouped: dict[str, list["CalibrationRecord"]] = {}
+    for record in selected:
+        constraint_type = effective_constraint_type(record)
+        if constraint_type not in _PHASE1_CONSTRAINT_TYPES:
+            raise PersonaSnapshotContractError(
+                f"被选中的记录 constraint_type={constraint_type!r} 不属于一期范围 "
+                f"{sorted(_PHASE1_CONSTRAINT_TYPES)}。静默跳过会让 manifest 上的计数与"
+                "release_scope 声称的范围对不上，而两边各自看起来都合理"
+            )
+        grouped.setdefault(record.persona_id, []).append(record)
+
+    _assert_versions(set(grouped), persona_versions)
+
+    personas = []
+    lineage = []
+    # 生产入口的 selected 按 `cand:{persona_id}:...` 升序；该分隔前缀与
+    # constraint_id 的 `{persona_id}:...` 在 persona 分组上诱导相同次序（不等同于
+    # 裸 persona_id 排序，尤其前缀碰撞时）。组内 constraint_id 和 edges 已显式排序，
+    # 所以 lineage 全局规范序由此结构保证，载体仍独立复核；此处不再二次排序。
+    for persona_id in grouped:
+        facts_by_constraint_id: dict[str, IdentityFact] = {}
+        edges_by_constraint_id: dict[str, list[LineageEdge]] = {}
+
+        for record in grouped[persona_id]:
+            # 每条 candidate 必须独立走 schema authority；不在这里预判语义相等。
+            fact = _identity_fact(record, persona_id)
+            facts_by_constraint_id.setdefault(fact.constraint_id, fact)
+            edges_by_constraint_id.setdefault(fact.constraint_id, []).append(
+                _lineage_edge(record)
+            )
+
+        constraint_ids = sorted(facts_by_constraint_id)
+        facts = tuple(facts_by_constraint_id[constraint_id] for constraint_id in constraint_ids)
+        for constraint_id in constraint_ids:
+            lineage.append(
+                ConstraintLineage(
+                    constraint_id=constraint_id,
+                    edges=tuple(
+                        sorted(
+                            edges_by_constraint_id[constraint_id],
+                            key=lambda edge: edge.mapping_candidate_id,
+                        )
+                    ),
+                )
+            )
+
+        persona = PersonaConstraints(
+            persona_id=persona_id,
+            persona_version=persona_versions[persona_id],
+            identity_facts=facts,
+        )
+        # 归并发生在 schema 构造之前，但不得绕过现有 duplicate-ID 守卫。
+        problems = persona.validate()
+        if problems:
+            raise PersonaSnapshotContractError(
+                f"编译出的 persona 未通过 persona_schema 校验：{'；'.join(problems)}"
+            )
+        personas.append(persona)
+
+    return CompiledPersonas(personas=tuple(personas), lineage=tuple(lineage))
 
 
 def compile_persona_snapshot(
@@ -151,46 +288,7 @@ def compile_persona_snapshot(
         raise PersonaSnapshotContractError(
             "本轮没有任何可编译记录：空快照不得发布"
         )
-
-    grouped: dict[str, list] = {}
-    for record in selected:
-        constraint_type = effective_constraint_type(record)
-        if constraint_type not in _PHASE1_CONSTRAINT_TYPES:
-            raise PersonaSnapshotContractError(
-                f"被选中的记录 constraint_type={constraint_type!r} 不属于一期范围 "
-                f"{sorted(_PHASE1_CONSTRAINT_TYPES)}。静默跳过会让 manifest 上的计数与"
-                "release_scope 声称的范围对不上，而两边各自看起来都合理"
-            )
-        grouped.setdefault(record.persona_id, []).append(record)
-
-    _assert_versions(set(grouped), persona_versions)
-
-    personas = []
-    # 不在这里再排一次：`select_compilable_records()` 按 `mapping_candidate_id` 排序，
-    # 而候选 ID 以 `cand:{persona_id}:` 开头，分组的插入顺序因此已经是 persona_id 升序。
-    # 真正**执行**这条顺序的是 `CompiledPersonas.__post_init__`——上游顺序若变，
-    # 那里会直接拒绝，而不是在这里静默重排把变化盖掉。
-    for persona_id in grouped:
-        facts = tuple(
-            sorted(
-                (_identity_fact(record, persona_id) for record in grouped[persona_id]),
-                key=lambda fact: fact.constraint_id,
-            )
-        )
-        persona = PersonaConstraints(
-            persona_id=persona_id,
-            persona_version=persona_versions[persona_id],
-            identity_facts=facts,
-        )
-        # 重复 ID / persona 前缀 / 内容与 ID 一致性都由这一次调用回答。
-        # 在这里另写一遍，就是同一条规则的第二个实现。
-        problems = persona.validate()
-        if problems:
-            raise PersonaSnapshotContractError(
-                f"编译出的 persona 未通过 persona_schema 校验：{'；'.join(problems)}"
-            )
-        personas.append(persona)
-
-    return CompiledPersonas(
-        personas=tuple(personas), source_candidate_count=len(selected),
+    return _compile_selected_records(
+        selected,
+        persona_versions=persona_versions,
     )
