@@ -77,6 +77,7 @@ digital-human-persona-strategy/
 └─ docs/
    ├─ architecture.md
    ├─ persona_schema_v0.1.md
+   ├─ cross_group_json_interface_v0.1.md   # 跨组运行时 JSON 接口合同
    └─ characterbench/
       ├─ layer1_5_design.md
       └─ a3_mc_calibration_design.md   # A3-MC 校准集设计与冻结合同
@@ -85,6 +86,10 @@ digital-human-persona-strategy/
 ## 二、核心架构
 
 完整一期/二期边界见 [`docs/architecture.md`](docs/architecture.md)。
+
+各组之间实际交换的 JSON 形状——公共结构、逐阶段对象、谁产生谁消费——见
+[`docs/cross_group_json_interface_v0.1.md`](docs/cross_group_json_interface_v0.1.md)。
+那份只定义接口，不定义 Issue 拆分与实现排期。
 
 ### 在线模块关系
 
