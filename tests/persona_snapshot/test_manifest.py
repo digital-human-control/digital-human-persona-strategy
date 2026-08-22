@@ -1,0 +1,339 @@
+"""`persona_snapshot_manifest` preview payload（`#10` Phase 1）。
+
+## 三类字段，来源不同，测试方式也不同
+
+```
+A  #10 自己拥有        版本常量、产物摘要、覆盖范围与计数
+B  上游 authority 投影  persona_schema_version / source_* / decision counts
+C  当前没有生产者       source_layer1_release_manifest / source_calibration_manifest
+```
+
+C 类**不伪造占位 SHA**，也不把字段删掉。删掉会让「这份 manifest 没有声称过来源」与
+「来源不可用」变得不可区分；伪造则更糟。取而代之是一个二选一恰好成立的对象：
+
+```
+{"sha256": <64 hex>, "unavailable_reason": null}      来源可追溯
+{"sha256": null, "unavailable_reason": <封闭词表>}     来源当前不存在，已登记
+```
+
+`#10` 正文对 rc1 的要求是「全部来源 manifest 可追溯」，对 preview 没有这条。因此
+带 `unavailable_reason` 的 manifest 只允许是 `preview`——这把两个发布级别的差别
+变成一条可执行的性质，而不是文档里的一句话。
+
+## 版本是两根轴，不是一根
+
+目录形状下产物字节由两件事共同决定：
+
+```
+persona_yaml_bytes_v1          每个成员文件的字节合同     #41 / #53
+canonical_member_index_v1      成员清单 → 字节的聚合      #10 本轮
+```
+
+只记其中一个时，另一个升版本会静默改变 `persona_snapshot_artifact_sha256` 而 manifest
+上的版本号纹丝不动。所以三个都记，并由测试钉住复合版本不得是任一子版本的别名。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from evaluation.characterbench.calibration.io.decision_coverage import SnapshotCoverage
+from evaluation.characterbench.calibration.io.decision_snapshot import (
+    IngestedDecisionSnapshot,
+)
+from evaluation.characterbench.calibration.schema import AnnotationDecision
+from persona_schema.loader import PERSONA_YAML_BYTES_VERSION
+from persona_schema.models import SCHEMA_VERSION
+from persona_snapshot.eligibility import ReleaseScope
+from persona_snapshot import manifest as manifest_module
+from persona_snapshot.manifest import (
+    MANIFEST_KEYS_V1,
+    PERSONA_SNAPSHOT_MANIFEST_VERSION,
+    PERSONA_SNAPSHOT_RELEASE_STAGES,
+    PERSONA_SNAPSHOT_SERIALIZATION_VERSION,
+    PROVENANCE_UNAVAILABLE_REASONS,
+    CompiledSnapshot,
+    build_persona_snapshot_manifest_v1,
+    unavailable_provenance,
+)
+from persona_snapshot.member_index import (
+    CANONICAL_MEMBER_INDEX_VERSION,
+    PersonaSnapshotContractError,
+    persona_snapshot_artifact_sha256,
+)
+
+PERSONA_A = "persona_synthetic_island_meteorologist"
+PERSONA_B = "persona_synthetic_harbor_radio_operator"
+
+MEMBERS = (
+    {"path": f"{PERSONA_A}.yaml", "sha256": "a" * 64},
+    {"path": f"{PERSONA_B}.yaml", "sha256": "b" * 64},
+)
+
+SCOPE = ReleaseScope(
+    persona_ids=frozenset({PERSONA_A, PERSONA_B}),
+    constraint_types=frozenset({"identity_fact"}),
+)
+
+COMPILED = CompiledSnapshot(
+    members=MEMBERS,
+    # 故意给**未排序**的输入：若夹具本身已排序，`list(x)` 与 `sorted(x)` 恰好相等，
+    # 「按确定顺序投影」那条断言就无法区分排序与照抄。
+    included_personas=(PERSONA_A, PERSONA_B),
+    included_constraint_types=("identity_fact",),
+    included_constraint_count=5,
+    included_source_candidate_count=5,
+)
+
+COUNTS = {"human_confirmed": 5, "rejected": 3, "unsupported": 1, "pending": 7}
+
+
+def _snapshot(*, artifact_sha256: str | None = "f" * 64) -> IngestedDecisionSnapshot:
+    return IngestedDecisionSnapshot(
+        decision_schema_version="1.0.0",
+        calibration_batch_version="batch_v1",
+        private_batch_bundle_sha256="e" * 64,
+        batch_bundle_digest_version="v1",
+        records=(),
+        coverage=SnapshotCoverage(
+            covered_candidate_count=9,
+            batch_total_candidate_count=16,
+            pending_count=7,
+            covers_full_batch=False,
+            source_decision_counts=COUNTS,
+        ),
+        decision_artifact_sha256=artifact_sha256,
+    )
+
+
+def _build(**overrides):
+    payload = {
+        "snapshot": _snapshot(),
+        "release_scope": SCOPE,
+        "compiled": COMPILED,
+        "persona_snapshot_version": "0.1.0-preview.1",
+        "excluded_by_reason_counts": {
+            "outside_release_scope": 0, "rejected": 3, "unsupported": 1, "pending": 7,
+        },
+        "source_layer1_release_manifest": unavailable_provenance(
+            "PRODUCER_NOT_IMPLEMENTED"
+        ),
+        "source_calibration_manifest": unavailable_provenance("PRODUCER_NOT_IMPLEMENTED"),
+    }
+    payload.update(overrides)
+    snapshot = payload.pop("snapshot")
+    return build_persona_snapshot_manifest_v1(snapshot, **payload)
+
+
+# ---------------------------------------------------------------------------
+# 键序与键集合
+# ---------------------------------------------------------------------------
+
+def test_顶层键序冻结():
+    assert tuple(_build()) == MANIFEST_KEYS_V1
+
+
+def test_键集合恰好等于冻结集合():
+    """多一个键或少一个键都必须先改合同。"""
+    assert set(_build()) == set(MANIFEST_KEYS_V1)
+    assert len(MANIFEST_KEYS_V1) == len(set(MANIFEST_KEYS_V1))
+
+
+# ---------------------------------------------------------------------------
+# A 类：#10 自己拥有
+# ---------------------------------------------------------------------------
+
+def test_产物摘要复用同一个聚合算法():
+    """manifest 不得自己再实现一遍摘要。"""
+    assert _build()["persona_snapshot_artifact_sha256"] == persona_snapshot_artifact_sha256(
+        MEMBERS
+    )
+
+
+def test_三个版本字段各自到位且复合版本不是别名():
+    manifest = _build()
+    assert manifest["persona_yaml_bytes_version"] == PERSONA_YAML_BYTES_VERSION
+    assert manifest["canonical_member_index_version"] == CANONICAL_MEMBER_INDEX_VERSION
+    assert manifest["persona_snapshot_serialization_version"] == (
+        PERSONA_SNAPSHOT_SERIALIZATION_VERSION
+    )
+    assert PERSONA_SNAPSHOT_SERIALIZATION_VERSION not in {
+        PERSONA_YAML_BYTES_VERSION, CANONICAL_MEMBER_INDEX_VERSION,
+    }
+
+
+@pytest.mark.parametrize(
+    "field, symbol",
+    [
+        ("persona_schema_version", "SCHEMA_VERSION"),
+        ("persona_yaml_bytes_version", "PERSONA_YAML_BYTES_VERSION"),
+        ("canonical_member_index_version", "CANONICAL_MEMBER_INDEX_VERSION"),
+    ],
+)
+def test_版本字段是投影而不是字面量(field, symbol, monkeypatch):
+    """把上游常量换掉，manifest 必须跟着变。
+
+    断言 `== 上游常量` 抓不到写死字面量——两者当前恰好相等。改上游值才能区分
+    「投影」与「碰巧写对了同一个字符串」。
+    """
+    monkeypatch.setattr(manifest_module, symbol, "9.9.9-synthetic")
+    assert _build()[field] == "9.9.9-synthetic"
+
+
+def test_manifest自身版本与发布级别():
+    manifest = _build()
+    assert manifest["persona_snapshot_manifest_version"] == PERSONA_SNAPSHOT_MANIFEST_VERSION
+    assert manifest["persona_snapshot_release_stage"] == "preview"
+    assert PERSONA_SNAPSHOT_RELEASE_STAGES == ("preview", "rc1", "v1.0")
+
+
+def test_发布级别词表之外fail_closed():
+    """来源必须全部可追溯，否则会被 preview-only 那条先拦下——那样这条就通过得没有理由。"""
+    with pytest.raises(PersonaSnapshotContractError):
+        _build(
+            release_stage="beta",
+            source_layer1_release_manifest={"sha256": "1" * 64, "unavailable_reason": None},
+            source_calibration_manifest={"sha256": "2" * 64, "unavailable_reason": None},
+        )
+
+
+def test_覆盖范围与成员按确定顺序投影():
+    manifest = _build()
+    assert manifest["included_personas"] == sorted([PERSONA_A, PERSONA_B])
+    assert manifest["release_scope"] == {
+        "persona_ids": sorted([PERSONA_A, PERSONA_B]),
+        "constraint_types": ["identity_fact"],
+    }
+
+
+def test_约束数与候选数分开记():
+    """即使当前一候选对应一约束，也不得把这个关系写成永久假设。"""
+    manifest = _build(
+        compiled=CompiledSnapshot(
+            members=MEMBERS, included_personas=(PERSONA_A, PERSONA_B),
+            included_constraint_types=("identity_fact",),
+            included_constraint_count=7, included_source_candidate_count=5,
+        )
+    )
+    assert manifest["included_constraint_count"] == 7
+    assert manifest["included_source_candidate_count"] == 5
+
+
+def test_成员数与persona数不一致时fail_closed():
+    """目录形状下每个 persona 恰好一个 YAML 成员。"""
+    with pytest.raises(PersonaSnapshotContractError):
+        CompiledSnapshot(
+            members=MEMBERS, included_personas=(PERSONA_A,),
+            included_constraint_types=("identity_fact",),
+            included_constraint_count=1, included_source_candidate_count=1,
+        )
+
+
+def test_空快照fail_closed():
+    with pytest.raises(PersonaSnapshotContractError):
+        CompiledSnapshot(
+            members=(), included_personas=(), included_constraint_types=(),
+            included_constraint_count=0, included_source_candidate_count=0,
+        )
+
+
+# ---------------------------------------------------------------------------
+# B 类：投影自上游 authority
+# ---------------------------------------------------------------------------
+
+def test_schema版本取自persona_schema的当前取值():
+    assert _build()["persona_schema_version"] == SCHEMA_VERSION
+
+
+def test_上游来源与计数逐项投影():
+    manifest = _build()
+    assert manifest["source_private_batch_bundle_sha256"] == "e" * 64
+    assert manifest["source_completed_decisions_sha256"] == "f" * 64
+    assert manifest["source_decision_counts"] == COUNTS
+    assert manifest["source_annotation_complete"] is False
+
+
+def test_没有字节身份时拒绝产出():
+    """未经字节级摄入的路径不得产出公开冻结产物——与 annotation state 同一条。"""
+    with pytest.raises(PersonaSnapshotContractError):
+        _build(snapshot=_snapshot(artifact_sha256=None))
+
+
+def test_标注完整时source_annotation_complete为真():
+    snapshot = IngestedDecisionSnapshot(
+        decision_schema_version="1.0.0", calibration_batch_version="batch_v1",
+        private_batch_bundle_sha256="e" * 64, batch_bundle_digest_version="v1",
+        records=(),
+        coverage=SnapshotCoverage(
+            covered_candidate_count=9, batch_total_candidate_count=9, pending_count=0,
+            covers_full_batch=True,
+            source_decision_counts={
+                "human_confirmed": 5, "rejected": 3, "unsupported": 1, "pending": 0,
+            },
+        ),
+        decision_artifact_sha256="f" * 64,
+    )
+    assert _build(
+        snapshot=snapshot,
+        excluded_by_reason_counts={
+            "outside_release_scope": 0, "rejected": 3, "unsupported": 1, "pending": 0,
+        },
+    )["source_annotation_complete"] is True
+
+
+# ---------------------------------------------------------------------------
+# C 类：当前没有生产者
+# ---------------------------------------------------------------------------
+
+def test_不可用来源是二选一恰好成立的对象():
+    manifest = _build()
+    assert manifest["source_calibration_manifest"] == {
+        "sha256": None, "unavailable_reason": "PRODUCER_NOT_IMPLEMENTED",
+    }
+
+
+def test_两者同时给出时fail_closed():
+    with pytest.raises(PersonaSnapshotContractError):
+        _build(
+            source_calibration_manifest={
+                "sha256": "c" * 64, "unavailable_reason": "PRODUCER_NOT_IMPLEMENTED",
+            }
+        )
+
+
+def test_两者同时为空时fail_closed():
+    with pytest.raises(PersonaSnapshotContractError):
+        _build(source_calibration_manifest={"sha256": None, "unavailable_reason": None})
+
+
+def test_不可用原因词表封闭():
+    assert PROVENANCE_UNAVAILABLE_REASONS == ("PRODUCER_NOT_IMPLEMENTED",)
+    with pytest.raises(PersonaSnapshotContractError):
+        unavailable_provenance("BECAUSE_I_SAID_SO")
+
+
+def test_来源可用时正常接受():
+    manifest = _build(
+        source_calibration_manifest={"sha256": "c" * 64, "unavailable_reason": None}
+    )
+    assert manifest["source_calibration_manifest"]["sha256"] == "c" * 64
+
+
+def test_带不可用来源时只允许preview():
+    """`#10` 对 rc1 的要求是「全部来源 manifest 可追溯」。"""
+    with pytest.raises(PersonaSnapshotContractError):
+        _build(release_stage="rc1")
+
+
+def test_来源全部可用时rc1被接受():
+    manifest = _build(
+        release_stage="rc1",
+        source_layer1_release_manifest={"sha256": "1" * 64, "unavailable_reason": None},
+        source_calibration_manifest={"sha256": "2" * 64, "unavailable_reason": None},
+    )
+    assert manifest["persona_snapshot_release_stage"] == "rc1"
+
+
+def test_排除计数键序被校验():
+    with pytest.raises(PersonaSnapshotContractError):
+        _build(excluded_by_reason_counts={"rejected": 3, "unsupported": 1, "pending": 7})
