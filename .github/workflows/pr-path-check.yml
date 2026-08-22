@@ -33,6 +33,7 @@ jobs:
                   directories: [
                     'persona_consistency/',
                     'persona_schema/',
+                    'persona_snapshot/',
                     'personas/',
                     'evaluation/',
                   ],
