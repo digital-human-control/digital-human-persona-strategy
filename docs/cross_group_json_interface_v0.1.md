@@ -1,11 +1,4 @@
-# 数字人跨组运行时 JSON 接口说明 v0.1
-
-> **合同版本 v0.1** —— 与本文每个 JSON 里的 `"version": "0.1.0"` 是同一根轴；改 JSON 合同才升 v0.2。  
-> **文档修订 r2** —— 只改措辞、示例与说明时递增，不动 JSON 合同。  
->
-> 目的：只定义**各组之间交换什么 JSON**。  
-> 不讨论 Issue 拆分、实现排期、内部类设计、canonical digest 细节。  
-> 组内可以使用 Python dataclass / typed object；**跨模块、LLM、API、持久化边界统一按本文 JSON 交换**。
+# 数字人跨组运行时 JSON 接口说明 
 
 ---
 
@@ -43,6 +36,7 @@
 ```
 
 **`turn_id` 必须全局唯一，不是单个会话内的顺序号。**  
+
 `TurnBinding` 只携带 `turn_id` 与摘要，因此必须能仅凭 `turn_id` 唯一定位这一轮。
 
 ### 1.4 候选回复绑定 `CandidateBinding`
@@ -218,6 +212,7 @@ safety_hold
 ```
 
 `route` **由 SafetyPolicy 产生**。  
+
 `UserRiskAssessment.route` 是权威值；`StrategyDecision.route`、`ResponseGenerationPlan.safety.route`
 等下游位置只能复制，并且必须与它相等，不能自行重新判断。一个 Turn 开始时解析一次，本轮内不再变化。
 
@@ -581,8 +576,6 @@ ResponseGenerationPlan.persona.projection 中的 constraint 正文
 - 持久化 / 审计默认只保留 ID、SHA-256、版本、reason code、计数和必要引用等非正文信息。
 - `ProjectionSelection` 内的 `mandatory_refs / exempted_refs` 及 exception rationale 属于人设侧内部信息，不随 Plan 对外展开。
 - 某个模块如果确实需要持久化正文，必须单独定义私有存储边界和访问策略，不能因为“运行时 JSON 里有这个字段”就默认允许写盘。
-
-一句话：
 
 ```text
 运行时可见 ≠ 可持久化 ≠ 可公开 ≠ 可发送给所有外部服务
