@@ -556,6 +556,25 @@ def test_each_audit_only_version_is_required_and_has_no_default(
     _assert_no_calibration_output(calibration_scene)
 
 
+@pytest.mark.parametrize("field", tuple(AUDIT_ONLY_METADATA))
+def test_missing_a1_pipeline_metadata_raises_the_domain_error(
+    calibration_scene, field,
+):
+    del calibration_scene.manifest[field]
+    _write_manifest(calibration_scene)
+    current = release._load_current_a1_release_authority(
+        calibration_scene.manifest_path
+    )
+
+    with pytest.raises(release.A1AuditManifestError, match=field):
+        release._load_a1_release_pipeline_metadata(
+            calibration_scene.input_path,
+            current,
+        )
+
+    _assert_no_calibration_output(calibration_scene)
+
+
 @pytest.mark.parametrize(
     "field",
     [

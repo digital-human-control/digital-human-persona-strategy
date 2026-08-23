@@ -81,6 +81,61 @@ def _record_writer_bytes(monkeypatch) -> list[bytes]:
     return seen
 
 
+class _PrivacyGateRefusal(Exception):
+    """测试专用拒绝信号：证明每一条 privacy gate 都能截断 publication。"""
+
+
+@pytest.mark.parametrize(
+    ("refusing_gate", "expected_trace"),
+    [
+        (
+            "assert_no_structural_leak_v1",
+            ["assert_no_structural_leak_v1"],
+        ),
+        (
+            "assert_no_privacy_sentinels_v1",
+            [
+                "assert_no_structural_leak_v1",
+                "assert_no_privacy_sentinels_v1",
+            ],
+        ),
+    ],
+)
+def test_each_annotation_state_privacy_gate_blocks_publication_until_it_passes(
+    tmp_path, monkeypatch, partial, refusing_gate, expected_trace,
+):
+    """两条 guard 逐条承重，且 structural → sentinel → publication 顺序不可退化。"""
+    snapshot, _ = partial
+    monkeypatch.setattr(release, "_repo_root", lambda: tmp_path)
+    trace: list[str] = []
+
+    for gate_name in (
+        "assert_no_structural_leak_v1",
+        "assert_no_privacy_sentinels_v1",
+    ):
+        real_gate = getattr(release, gate_name)
+
+        def spy(*args, _name=gate_name, _real=real_gate, **kwargs):
+            trace.append(_name)
+            if _name == refusing_gate:
+                raise _PrivacyGateRefusal(_name)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(release, gate_name, spy)
+
+    def publication_spy(plan):
+        trace.append("write_resolved_plan_v1")
+        return ()
+
+    monkeypatch.setattr(release, "write_resolved_plan_v1", publication_spy)
+
+    with pytest.raises(release.SafeReleaseError, match="错误类别 _PrivacyGateRefusal"):
+        release_annotation_state_v1(snapshot, sequence=1)
+
+    assert trace == expected_trace
+    assert not release.canonical_public_root().exists()
+
+
 def test_a_verified_snapshot_reaches_disk_as_the_frozen_annotation_state_bytes(
     tmp_path, monkeypatch, partial,
 ):
