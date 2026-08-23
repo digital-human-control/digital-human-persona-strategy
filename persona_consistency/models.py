@@ -20,12 +20,37 @@ class PersonaSignalContractError(ValueError):
     """
 
 
+class PersonaSignalInputError(ValueError):
+    """Detector 候选输入本身不符合公共合同。"""
+
+
+class ConstraintEvaluationUnavailable(RuntimeError):
+    """Evaluator port 无法完成当前 constraint type 的评估。"""
+
+
 class FindingCode(str, Enum):
     """一期 finding 的封闭词表，与 `#15`「一期检测范围」一一对应。"""
 
     IDENTITY_FACT_CONTRADICTION = "IDENTITY_FACT_CONTRADICTION"
     CONFIRMED_RELATION_CONTRADICTION = "CONFIRMED_RELATION_CONTRADICTION"
     VALUE_BOUNDARY_CONFLICT = "VALUE_BOUNDARY_CONFLICT"
+
+
+class EvaluationReasonCode(str, Enum):
+    """Phase 1.5 evaluation reason-code 的封闭词表。"""
+
+    NO_APPLICABLE_CONSTRAINT_IN_SNAPSHOT = (
+        "NO_APPLICABLE_CONSTRAINT_IN_SNAPSHOT"
+    )
+    SNAPSHOT_UNAVAILABLE = "SNAPSHOT_UNAVAILABLE"
+    SNAPSHOT_SCHEMA_MISMATCH = "SNAPSHOT_SCHEMA_MISMATCH"
+    EVALUATOR_UNAVAILABLE = "EVALUATOR_UNAVAILABLE"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+SUPPORTED_CONSTRAINT_TYPES = frozenset(
+    {"identity_fact", "relationship", "value_boundary"}
+)
 
 
 @dataclass(frozen=True)
@@ -57,6 +82,7 @@ class PersonaConsistencyPayload:
     finding_codes: tuple[FindingCode, ...]
     constraint_ids: tuple[str, ...]
     persona_snapshot_ref: PersonaSnapshotRef
+    evaluated_constraint_types: tuple[str, ...]
 
     def __post_init__(self) -> None:
         for code in self.finding_codes:
@@ -65,9 +91,24 @@ class PersonaConsistencyPayload:
                     f"finding_codes 含封闭词表之外的取值: {code!r}"
                 )
 
+        evaluated = self.evaluated_constraint_types
+        if any(value not in SUPPORTED_CONSTRAINT_TYPES for value in evaluated):
+            raise PersonaSignalContractError(
+                "evaluated_constraint_types 含 supported types 之外的取值: "
+                f"{evaluated!r}"
+            )
+        if len(set(evaluated)) != len(evaluated) or evaluated != tuple(
+            sorted(evaluated)
+        ):
+            raise PersonaSignalContractError(
+                "evaluated_constraint_types 必须无重复且按 constraint_type "
+                "字符串升序"
+            )
+
     def to_dict(self) -> dict:
         return {
             "finding_codes": [code.value for code in self.finding_codes],
             "constraint_ids": list(self.constraint_ids),
             "persona_snapshot_ref": self.persona_snapshot_ref.to_dict(),
+            "evaluated_constraint_types": list(self.evaluated_constraint_types),
         }

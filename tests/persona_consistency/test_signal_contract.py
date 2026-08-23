@@ -2,7 +2,8 @@
 
 本文件冻结的是 **Persona 自己拥有的东西**，不是公共 `RuntimeSignal` 外壳：
 
-    payload schema        finding_codes / constraint_ids / persona_snapshot_ref
+    payload schema        finding_codes / constraint_ids / persona_snapshot_ref /
+                          evaluated_constraint_types
     finding_codes 词表    封闭三值
     状态 × payload 形状   completed / not_applicable / not_evaluable / failed
     disposition 映射      有 finding → block，无 finding → clear，不产生 observe
@@ -46,8 +47,8 @@ def build_snapshot_ref() -> PersonaSnapshotRef:
     )
 
 
-def test_payload_serializes_the_three_phase1_fields():
-    """一期 payload 恰好三个字段，不含 severity / confidence / evidence。
+def test_payload_serializes_the_four_phase15_fields():
+    """Phase 1.5 payload 恰好四个字段，新增已评估类型集合。
 
     这里只断言键集合与取值；键序是另一个性质，由单独的测试驱动，不在本测试里顺带声明。
     """
@@ -55,6 +56,7 @@ def test_payload_serializes_the_three_phase1_fields():
         finding_codes=(FindingCode.IDENTITY_FACT_CONTRADICTION,),
         constraint_ids=(SYNTHETIC_CONSTRAINT_ID,),
         persona_snapshot_ref=build_snapshot_ref(),
+        evaluated_constraint_types=("identity_fact",),
     )
 
     assert payload.to_dict() == {
@@ -66,6 +68,7 @@ def test_payload_serializes_the_three_phase1_fields():
             "release_stage": "preview",
             "snapshot_manifest_sha256": "0" * 64,
         },
+        "evaluated_constraint_types": ["identity_fact"],
     }
 
 
@@ -93,7 +96,52 @@ def test_payload_rejects_a_finding_code_outside_the_closed_vocabulary():
             finding_codes=("STYLE_DRIFT",),
             constraint_ids=(),
             persona_snapshot_ref=build_snapshot_ref(),
+            evaluated_constraint_types=(),
         )
+
+
+def test_payload_rejects_unknown_or_noncanonical_evaluated_constraint_types():
+    """evaluated 只接受三类 supported type，且必须是字符串升序。"""
+    with pytest.raises(PersonaSignalContractError):
+        PersonaConsistencyPayload(
+            finding_codes=(),
+            constraint_ids=(),
+            persona_snapshot_ref=build_snapshot_ref(),
+            evaluated_constraint_types=("language_style",),
+        )
+
+    with pytest.raises(PersonaSignalContractError):
+        PersonaConsistencyPayload(
+            finding_codes=(),
+            constraint_ids=(),
+            persona_snapshot_ref=build_snapshot_ref(),
+            evaluated_constraint_types=("value_boundary", "identity_fact"),
+        )
+
+
+def test_evaluated_constraint_types_serialize_in_string_sort_order():
+    """序列只能是 constraint_type 字符串升序。
+
+    当前三值的字符串序恰好也是 PersonaConstraints 的字段声明序
+    （i < r < v），所以此测试只能钉住结果序列，不能单独证明生产代码的
+    authority 究竟是字符串排序还是字段遍历序。
+    """
+    payload = PersonaConsistencyPayload(
+        finding_codes=(),
+        constraint_ids=(),
+        persona_snapshot_ref=build_snapshot_ref(),
+        evaluated_constraint_types=(
+            "identity_fact",
+            "relationship",
+            "value_boundary",
+        ),
+    )
+
+    assert payload.to_dict()["evaluated_constraint_types"] == [
+        "identity_fact",
+        "relationship",
+        "value_boundary",
+    ]
 
 
 CONTRACT_DOC = (
@@ -169,10 +217,16 @@ def test_clear_and_not_applicable_are_not_distinguishable_by_payload():
     """
     ref = build_snapshot_ref()
     completed_clear = PersonaConsistencyPayload(
-        finding_codes=(), constraint_ids=(), persona_snapshot_ref=ref
+        finding_codes=(),
+        constraint_ids=(),
+        persona_snapshot_ref=ref,
+        evaluated_constraint_types=(),
     )
     not_applicable = PersonaConsistencyPayload(
-        finding_codes=(), constraint_ids=(), persona_snapshot_ref=ref
+        finding_codes=(),
+        constraint_ids=(),
+        persona_snapshot_ref=ref,
+        evaluated_constraint_types=(),
     )
 
     assert completed_clear.to_dict() == not_applicable.to_dict()
@@ -189,6 +243,7 @@ def test_projector_removes_the_two_runtime_only_fields():
         finding_codes=(FindingCode.IDENTITY_FACT_CONTRADICTION,),
         constraint_ids=(SYNTHETIC_CONSTRAINT_ID,),
         persona_snapshot_ref=build_snapshot_ref(),
+        evaluated_constraint_types=("identity_fact",),
     )
 
     projected = project_persona_signal_payload_for_artifact(payload.to_dict())
@@ -200,6 +255,7 @@ def test_projector_removes_the_two_runtime_only_fields():
             "release_stage": "preview",
             "snapshot_manifest_sha256": "0" * 64,
         },
+        "evaluated_constraint_types": ["identity_fact"],
     }
 
 
