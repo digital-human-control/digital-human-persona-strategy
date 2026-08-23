@@ -48,7 +48,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.evaluation.characterbench.release_manifest_authority import (
+from evaluation.characterbench.release_manifest_authority import (
     AUDITS_DIR,
     AUTHORITY_ARTIFACT_TYPE,
     PROJECT_ROOT,

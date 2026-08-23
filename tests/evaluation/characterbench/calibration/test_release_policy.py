@@ -328,14 +328,25 @@ def test_rerunning_into_a_populated_directory_fails(fake_repo, build):
 
 # ---------------------------------------------------------------- CLI 只暴露私有目录
 
+REQUIRED_RELEASE_INPUT_ARGS = [
+    "--input", "synthetic/records_fixture.json",
+    "--a1-audit-manifest", "synthetic/layer1_v4_99/manifest.json",
+]
+
+
 def test_cli_requires_the_private_output_dir():
     with pytest.raises(SystemExit):
-        build_arg_parser().parse_args([])
+        build_arg_parser().parse_args(REQUIRED_RELEASE_INPUT_ARGS)
 
 
 def test_cli_accepts_the_private_output_dir():
-    parsed = build_arg_parser().parse_args(["--private-output-dir", "somewhere"])
+    parsed = build_arg_parser().parse_args([
+        *REQUIRED_RELEASE_INPUT_ARGS,
+        "--private-output-dir", "somewhere",
+    ])
     assert parsed.private_output_dir == "somewhere"
+    assert parsed.input == "synthetic/records_fixture.json"
+    assert parsed.a1_audit_manifest == "synthetic/layer1_v4_99/manifest.json"
 
 
 def test_cli_rejects_a_public_output_dir():
@@ -347,6 +358,7 @@ def test_cli_rejects_a_public_output_dir():
     """
     with pytest.raises(SystemExit):
         build_arg_parser().parse_args([
+            *REQUIRED_RELEASE_INPUT_ARGS,
             "--private-output-dir", "a", "--public-output-dir", "b",
         ])
 
