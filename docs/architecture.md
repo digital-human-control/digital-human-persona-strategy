@@ -163,7 +163,11 @@ fallback
 - 全局最多重生成一次；
 - 已重生成一次且仍未通过时必须 fallback；
 - Arbiter 不直接调用大模型；
-- 信号缺失、超时、invalid 或 abstain 时必须有明确降级语义；
+- 信号自身评估状态（`completed` / `not_applicable` / `not_evaluable` / `failed`）与
+  信号交付状态（`received` / `missing` / `timeout` / `invalid` / `not_configured`）
+  **分层处理**，并分别定义确定性降级语义；两层状态不得互相冒充。具体状态取值、字段与
+  reason codes 以 `docs/cross_group_json_interface_v0.1.md` 的 `RuntimeSignal` /
+  `ArbiterInput` 合同为**唯一 authority**，本文件不复制其枚举权威；
 - 安全信号只预留接口，安全模块由独立负责人实现。
 
 PUB-0 只冻结合同。后续实现再分别创建 Arbiter、Orchestrator 和可观测性任务。
