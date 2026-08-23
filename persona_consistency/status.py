@@ -7,6 +7,11 @@
 """
 from __future__ import annotations
 
+from persona_consistency.models import (
+    EvaluationReasonCode,
+    PersonaSignalContractError,
+)
+
 # 引自合同 §9，顺序与正文一致。
 EVALUATION_STATUS_VALUES: tuple[str, ...] = (
     "completed",
@@ -16,6 +21,43 @@ EVALUATION_STATUS_VALUES: tuple[str, ...] = (
 )
 
 ARBITRATION_DISPOSITION_VALUES: tuple[str, ...] = ("clear", "observe", "block")
+
+_REASON_STATUS = {
+    EvaluationReasonCode.NO_APPLICABLE_CONSTRAINT_IN_SNAPSHOT: "not_applicable",
+    EvaluationReasonCode.SNAPSHOT_UNAVAILABLE: "not_evaluable",
+    EvaluationReasonCode.SNAPSHOT_SCHEMA_MISMATCH: "not_evaluable",
+    EvaluationReasonCode.EVALUATOR_UNAVAILABLE: "not_evaluable",
+    EvaluationReasonCode.INTERNAL_ERROR: "failed",
+}
+
+
+def validate_evaluation_reason_codes(
+    status: str, reason_codes: tuple[EvaluationReasonCode, ...]
+) -> tuple[EvaluationReasonCode, ...]:
+    """验证 reason-code 封闭性及其与 evaluation status 的映射。"""
+    if status not in EVALUATION_STATUS_VALUES:
+        raise PersonaSignalContractError(f"未知 evaluation_status: {status!r}")
+
+    validated = tuple(reason_codes)
+    for code in validated:
+        if not isinstance(code, EvaluationReasonCode):
+            raise PersonaSignalContractError(
+                f"evaluation_reason_codes 含封闭词表之外的取值: {code!r}"
+            )
+        if _REASON_STATUS[code] != status:
+            raise PersonaSignalContractError(
+                f"reason code {code.value!r} 不适用于状态 {status!r}"
+            )
+
+    if status == "completed":
+        if validated:
+            raise PersonaSignalContractError("completed 只能携带空 reason-code 序列")
+    elif not validated:
+        raise PersonaSignalContractError(
+            f"{status!r} 必须携带至少一个已登记 reason code"
+        )
+
+    return validated
 
 
 def disposition_for(status: str, finding_codes: tuple) -> str | None:

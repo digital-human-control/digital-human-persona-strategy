@@ -19,7 +19,14 @@ _SNAPSHOT_REF_DROP = frozenset({"persona_id"})
 
 # 已知键集合。**不是**「除了要删的都放行」——payload 将来长出新字段时，
 # 那种写法会把新字段合法带出去，而它完全符合白名单。
-_PAYLOAD_KEYS = frozenset({"finding_codes", "constraint_ids", "persona_snapshot_ref"})
+_PAYLOAD_KEYS = frozenset(
+    {
+        "finding_codes",
+        "constraint_ids",
+        "persona_snapshot_ref",
+        "evaluated_constraint_types",
+    }
+)
 _SNAPSHOT_REF_KEYS = frozenset(
     {"persona_id", "schema_version", "release_stage", "snapshot_manifest_sha256"}
 )
