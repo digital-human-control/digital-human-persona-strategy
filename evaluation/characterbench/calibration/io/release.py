@@ -38,18 +38,35 @@
 公开位置是仓库 schema 的一部分，不是运行时选择。`--public-output-dir` 一旦存在，
 「正式公开 artifact 在哪里」就重新变成一次命令行决定（§9.2 补正）。
 
-**`main()` 尚未提供。** 从真实输入构造 `CalibrationCoreBuild` 属于真实 149 验收那一步；
-提前写一个拿不到输入的入口只会是死代码。本模块这一档交付的是 library seam 与参数
-定义，两者都已被测试覆盖。
+## production CLI（Issue #24 Phase A）
+
+``python -m evaluation.characterbench.calibration.io.release`` 从显式指定的 A1 processed
+records 与具名冻结 release manifest 构造 ``CalibrationCoreBuild``，然后只调用上面的既有
+release API。三个没有代码 authority 的版本值只从该 manifest 读取；CLI 不接受 override，
+也不带默认值。真实 CharacterBench release、私有批次交付与公开 artifact 提交不属于本入口
+接线变更本身。
 """
 from __future__ import annotations
 
 import argparse
+import json
+import re
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from ..build_calibration_set import CalibrationCoreBuild
+from evaluation.characterbench.mapping.eligibility_gate import (
+    MAPPING_ELIGIBILITY_GATE_VERSION,
+)
+from evaluation.characterbench.preprocessing.characterbench_pipeline import (
+    sha256_file,
+)
+from evaluation.characterbench.preprocessing.legacy_rules import (
+    MAPPING_ELIGIBILITY_SCHEMA_VERSION,
+)
+
+from ..build_calibration_set import CalibrationCoreBuild, build_calibration_core
 from .annotation_state import (
     annotation_state_logical_name_v1,
     assert_annotation_state_schema_v1,
@@ -77,12 +94,42 @@ if TYPE_CHECKING:                       # 仅类型标注，沿用 annotation_st
 PRIVATE_ROOT_RELATIVE = ("data", "characterbench", "calibration")
 PUBLIC_ROOT_RELATIVE = ("evaluation", "characterbench", "calibration", "manifests")
 
+#: A1/A3 release manifest 的冻结命名空间。manifest 路径必须由 CLI 显式给出；本模块
+#: **不发现 latest**，也不判断 freshness——后者仍属于 #66。本轮只保证：操作者指定的
+#: 必须确实是一份具名、身份自洽、与输入字节绑定的正式 release manifest。
+A1_AUDITS_ROOT_RELATIVE = ("evaluation", "characterbench", "audits")
+_A1_RELEASE_DIRECTORY_RE = re.compile(r"^layer1_v4_(\d+)$")
+_A1_RELEASE_ARTIFACT_TYPE = "mapping_pipeline_release_manifest"
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+#: 三个字段在代码里没有 authority，必须逐项从 manifest 读取。不给默认值，也不从
+#: ``artifact_version`` 推导；推导会把三个独立版本轴错误揉成一个。
+_MANIFEST_ONLY_PIPELINE_FIELDS = (
+    "layer1_rule_version",
+    "mapping_pipeline_version",
+    "mapping_risk_schema_version",
+)
+
+_A1_MANIFEST_REQUIRED_FIELDS = (
+    "artifact_version",
+    "artifact_type",
+    "input_file",
+    "input_sha256",
+    *_MANIFEST_ONLY_PIPELINE_FIELDS,
+    "mapping_eligibility_version",
+    "mapping_eligibility_record_schema_version",
+)
+
 
 class SafeReleaseError(Exception):
     """生产入口对外唯一的失败类型（`#37` §10.5）。
 
     它的消息由**白名单事实重建**，不含任何原始异常文本。
     """
+
+
+class A1AuditManifestError(ValueError):
+    """具名 A1/A3 release manifest 缺失、不可读或身份不自洽。"""
 
 
 @contextmanager
@@ -142,6 +189,114 @@ def canonical_private_root() -> Path:
 
 def canonical_public_root() -> Path:
     return _repo_root().joinpath(*PUBLIC_ROOT_RELATIVE)
+
+
+def _load_a1_release_pipeline_metadata(
+    input_path: Path, manifest_path: Path,
+) -> dict[str, str]:
+    """显式具名 release manifest + A1 输入字节 → 六字段 pipeline metadata。
+
+    这里只做 authority 选择与投影，不实现任何新摘要算法：输入字节身份复用 A1 已有的
+    ``sha256_file()``。两个已有代码 authority 同时与 manifest 做相等校验，但最终传给
+    calibration manifest 的值仍来自代码常量；另三个没有代码 authority 的值则只能逐项
+    从本次显式指定的 release manifest 读取。
+
+    路径必须是 ``<repo>/evaluation/characterbench/audits/layer1_v4_N/manifest.json``。
+    接受任意外部 JSON 会把“冻结 manifest authority”降级成“操作者临时写的版本参数文件”。
+    """
+    audits_root = _repo_root().joinpath(*A1_AUDITS_ROOT_RELATIVE).resolve()
+    _assert_inside_repository(audits_root, "A1 release manifest 命名空间")
+
+    resolved_manifest = Path(manifest_path).resolve()
+    directory_match = _A1_RELEASE_DIRECTORY_RE.fullmatch(
+        resolved_manifest.parent.name
+    )
+    if (
+        resolved_manifest.name != "manifest.json"
+        or resolved_manifest.parent.parent != audits_root
+        or directory_match is None
+    ):
+        raise A1AuditManifestError(
+            "A1 release manifest 必须显式指向仓库冻结命名空间中的 "
+            "evaluation/characterbench/audits/layer1_v4_N/manifest.json"
+        )
+    if not resolved_manifest.is_file():
+        raise A1AuditManifestError("具名 A1 release manifest 不存在")
+
+    try:
+        raw = json.loads(resolved_manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        # 不转述 parser / filesystem 的原始消息；这里只报告白名单事实，避免未来某个
+        # manifest 文本片段进入生产 stderr。
+        raise A1AuditManifestError("具名 A1 release manifest 不可读或不是合法 JSON") from None
+    if type(raw) is not dict:
+        raise A1AuditManifestError("具名 A1 release manifest 顶层必须是对象")
+
+    missing = [name for name in _A1_MANIFEST_REQUIRED_FIELDS if name not in raw]
+    if missing:
+        raise A1AuditManifestError(
+            f"具名 A1 release manifest 缺少必需 schema 字段：{missing}"
+        )
+
+    version = int(directory_match.group(1))
+    expected_artifact_version = f"layer1_v4.{version}"
+    if raw["artifact_version"] != expected_artifact_version:
+        raise A1AuditManifestError(
+            "具名 A1 release manifest 的目录版本与 artifact_version 身份不符"
+        )
+    if raw["artifact_type"] != _A1_RELEASE_ARTIFACT_TYPE:
+        raise A1AuditManifestError(
+            "具名 A1 release manifest 的 artifact_type 身份不符"
+        )
+    if not isinstance(raw["input_file"], str) or not raw["input_file"]:
+        raise A1AuditManifestError(
+            "具名 A1 release manifest 的 input_file 必须是非空字符串"
+        )
+    if not _SHA256_RE.fullmatch(str(raw["input_sha256"])):
+        raise A1AuditManifestError(
+            "具名 A1 release manifest 的 input_sha256 不是 64 位小写十六进制"
+        )
+
+    for field in _MANIFEST_ONLY_PIPELINE_FIELDS:
+        if not isinstance(raw[field], str) or not raw[field]:
+            raise A1AuditManifestError(
+                f"具名 A1 release manifest 的 {field} 必须是非空字符串"
+            )
+
+    code_authorities = {
+        "mapping_eligibility_version": MAPPING_ELIGIBILITY_GATE_VERSION,
+        "mapping_eligibility_record_schema_version": (
+            MAPPING_ELIGIBILITY_SCHEMA_VERSION
+        ),
+    }
+    mismatched = [
+        field
+        for field, expected in code_authorities.items()
+        if raw[field] != expected
+    ]
+    if mismatched:
+        raise A1AuditManifestError(
+            f"具名 A1 release manifest 与现有代码 authority 不一致：{mismatched}"
+        )
+
+    # 复用 A1 已有字节摘要 helper；不在 entrypoint 里新建 hashlib/canonical JSON
+    # authority。比较在 build 与 release 之前完成，失配时两个正式输出目录都不存在。
+    measured_input_sha256 = sha256_file(Path(input_path))
+    if measured_input_sha256 != raw["input_sha256"]:
+        raise A1AuditManifestError(
+            "A1 processed records 的实际字节身份与具名 release manifest 不符"
+        )
+
+    return {
+        "input_sha256": measured_input_sha256,
+        "layer1_rule_version": raw["layer1_rule_version"],
+        "mapping_pipeline_version": raw["mapping_pipeline_version"],
+        "mapping_eligibility_version": MAPPING_ELIGIBILITY_GATE_VERSION,
+        "mapping_eligibility_record_schema_version": (
+            MAPPING_ELIGIBILITY_SCHEMA_VERSION
+        ),
+        "mapping_risk_schema_version": raw["mapping_risk_schema_version"],
+    }
 
 
 def _assert_inside_repository(resolved: Path, label: str) -> None:
@@ -303,10 +458,13 @@ def release_annotation_state_v1(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    """生产命令行。**只暴露私有输出目录。**
+    """校准 build 的生产命令行。**只暴露私有输出目录。**
 
     没有 `--public-output-dir`：公开位置是仓库 schema 的一部分，允许命令行指定会让
     「正式公开 artifact 在哪里」重新变成一次运行时选择（`#37` §9.2 补正）。
+
+    三个无代码 authority 的版本字段同样不在 parser 中。调用方只能显式指定一份具名
+    冻结 A1 release manifest，入口从那里读取；不接受逐字段 override，也不设默认值。
     argparse 默认对未知选项报错退出，这条因此是行为约束而不只是文档约定。
     """
     parser = argparse.ArgumentParser(
@@ -317,8 +475,55 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--input",
+        required=True,
+        help="A1 预处理产出的 all_processed_records.json 路径",
+    )
+    parser.add_argument(
+        "--a1-audit-manifest",
+        required=True,
+        help=(
+            "显式具名的冻结 A1/A3 release manifest；必须位于 "
+            "evaluation/characterbench/audits/layer1_v4_N/manifest.json"
+        ),
+    )
+    parser.add_argument(
         "--private-output-dir",
         required=True,
         help="私有批次的输出目录，必须精确等于 data/characterbench/calibration",
     )
     return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """A1 records + 具名 release manifest → 既有 calibration release API。"""
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    input_path = Path(args.input)
+
+    try:
+        # input loader、manifest authority 与 core builder 都先于 release API，因此它们
+        # 任一失败都不可能创建正式输出目录。core 原始诊断可能携带 candidate IDs，必须
+        # 与 release preparation 使用同一种白名单 diagnostic boundary。
+        with diagnostic_boundary("A1 输入、release manifest 与校准构建"):
+            pipeline_metadata = _load_a1_release_pipeline_metadata(
+                input_path, Path(args.a1_audit_manifest)
+            )
+            records = json.loads(input_path.read_text(encoding="utf-8"))
+            if type(records) is not list:
+                raise ValueError("A1 processed records 顶层必须是数组")
+            build = build_calibration_core(records)
+
+        release_calibration_artifacts_v1(
+            build,
+            pipeline_metadata,
+            Path(args.private_output_dir),
+        )
+    except (SafeReleaseError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
