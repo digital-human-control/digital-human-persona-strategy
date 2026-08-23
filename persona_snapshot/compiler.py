@@ -229,10 +229,8 @@ def _compile_selected_records(
 
     personas = []
     lineage = []
-    # 生产入口的 selected 按 `cand:{persona_id}:...` 升序；该分隔前缀与
-    # constraint_id 的 `{persona_id}:...` 在 persona 分组上诱导相同次序（不等同于
-    # 裸 persona_id 排序，尤其前缀碰撞时）。组内 constraint_id 和 edges 已显式排序，
-    # 所以 lineage 全局规范序由此结构保证，载体仍独立复核；此处不再二次排序。
+    # grouped 的插入序来自候选层的 mapping_candidate_id 排序，不拥有任一输出序的
+    # authority。这里仅收集；循环结束后由两条载体合同分别定义 canonical order。
     for persona_id in grouped:
         facts_by_constraint_id: dict[str, IdentityFact] = {}
         edges_by_constraint_id: dict[str, list[LineageEdge]] = {}
@@ -273,7 +271,9 @@ def _compile_selected_records(
             )
         personas.append(persona)
 
-    return CompiledPersonas(personas=tuple(personas), lineage=tuple(lineage))
+    ordered_personas = tuple(sorted(personas, key=lambda persona: persona.persona_id))
+    ordered_lineage = tuple(sorted(lineage, key=lambda item: item.constraint_id))
+    return CompiledPersonas(personas=ordered_personas, lineage=ordered_lineage)
 
 
 def compile_persona_snapshot(

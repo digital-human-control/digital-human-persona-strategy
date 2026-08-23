@@ -55,6 +55,7 @@ from persona_snapshot.compiler import (
     CompiledPersonas,
     ConstraintLineage,
     LineageEdge,
+    compile_persona_snapshot,
 )
 from persona_snapshot.manifest import (
     MANIFEST_KEYS_V1,
@@ -70,9 +71,18 @@ from persona_snapshot.member_index import (
     PersonaSnapshotContractError,
     persona_snapshot_artifact_sha256,
 )
+from tests.persona_snapshot.conftest import (
+    calibration_record,
+    confirmed_annotation,
+    ingested_snapshot,
+)
 
 PERSONA_A = "persona_synthetic_island_0a1b2c"
 PERSONA_B = "persona_synthetic_harbor_0d4e5f"
+
+PREFIX_PERSONA_A = "persona_synthetic_a_000001"
+PREFIX_PERSONA_B = "persona_synthetic_a_0000010b_0b0b0b"
+PREFIX_PERSONAS = (PREFIX_PERSONA_A, PREFIX_PERSONA_B)
 
 
 def _persona(persona_id: str, values, version: str = "1.0.0") -> PersonaConstraints:
@@ -284,6 +294,64 @@ def test_覆盖范围与成员按确定顺序投影():
         "persona_ids": sorted([PERSONA_A, PERSONA_B]),
         "constraint_types": ["identity_fact"],
     }
+
+
+def test_manifest的included_personas投影前缀碰撞下的persona_id升序():
+    expected_persona_order = sorted(PREFIX_PERSONAS)
+    expected_lineage_persona_order = sorted(
+        PREFIX_PERSONAS,
+        key=lambda persona_id: f"{persona_id}:",
+    )
+    assert expected_persona_order != expected_lineage_persona_order, (
+        "夹具失效：persona_id 序与 constraint_id 的 persona 前缀序不再分叉"
+    )
+    records = [
+        calibration_record(
+            PREFIX_PERSONA_A,
+            "0000000000000011",
+            confirmed_annotation(
+                subtype="background",
+                value="合成 manifest 前缀取值甲",
+            ),
+        ),
+        calibration_record(
+            PREFIX_PERSONA_B,
+            "0000000000000012",
+            confirmed_annotation(
+                subtype="experience",
+                value="合成 manifest 前缀取值乙",
+            ),
+        ),
+    ]
+    snapshot = ingested_snapshot(records)
+    scope = ReleaseScope(
+        persona_ids=frozenset(PREFIX_PERSONAS),
+        constraint_types=frozenset({"identity_fact"}),
+    )
+    compiled = compile_persona_snapshot(
+        snapshot,
+        release_scope=scope,
+        persona_versions={persona_id: "1.0.0" for persona_id in PREFIX_PERSONAS},
+    )
+    members = tuple(
+        {"path": f"{persona_id}.yaml", "sha256": digit * 64}
+        for persona_id, digit in zip(expected_persona_order, "12")
+    )
+
+    manifest = _build(
+        snapshot=snapshot,
+        release_scope=scope,
+        compiled=compiled,
+        members=members,
+        excluded_by_reason_counts={
+            "outside_release_scope": 0,
+            "rejected": 0,
+            "unsupported": 0,
+            "pending": 0,
+        },
+    )
+
+    assert manifest["included_personas"] == expected_persona_order
 
 
 def test_约束数与候选数分开记():

@@ -33,6 +33,7 @@ from __future__ import annotations
 import ast
 import inspect
 from dataclasses import replace
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,10 @@ from tests.persona_snapshot.conftest import (
 PERSONA_A = "persona_synthetic_island_0a1b2c"
 PERSONA_B = "persona_synthetic_harbor_0d4e5f"
 
+PREFIX_PERSONA_A = "persona_synthetic_a_000001"
+PREFIX_PERSONA_B = "persona_synthetic_a_0000010b_0b0b0b"
+PREFIX_PERSONAS = (PREFIX_PERSONA_A, PREFIX_PERSONA_B)
+
 SCOPE = ReleaseScope(
     persona_ids=frozenset({PERSONA_A, PERSONA_B}),
     constraint_types=frozenset({"identity_fact"}),
@@ -87,6 +92,26 @@ TWO_PERSONAS = [
     _record(PERSONA_B, "0000000000000003", subtype="personality", value="合成取值丙"),
 ]
 
+PREFIX_COLLISION_RECORDS = [
+    _record(
+        PREFIX_PERSONA_A,
+        "0000000000000011",
+        subtype="background",
+        value="合成前缀取值甲",
+    ),
+    _record(
+        PREFIX_PERSONA_B,
+        "0000000000000012",
+        subtype="experience",
+        value="合成前缀取值乙",
+    ),
+]
+PREFIX_SCOPE = ReleaseScope(
+    persona_ids=frozenset(PREFIX_PERSONAS),
+    constraint_types=frozenset({"identity_fact"}),
+)
+PREFIX_VERSIONS = {persona_id: "1.0.0" for persona_id in PREFIX_PERSONAS}
+
 
 def _compile(records=None, *, scope=SCOPE, versions=None):
     return compile_persona_snapshot(
@@ -106,6 +131,18 @@ def _members(compiled: CompiledPersonas):
         }
         for p in compiled.personas
     )
+
+
+def _assert_prefix_collision_orders_diverge():
+    persona_order = sorted(PREFIX_PERSONAS)
+    lineage_persona_order = sorted(
+        PREFIX_PERSONAS,
+        key=lambda persona_id: f"{persona_id}:",
+    )
+    assert persona_order != lineage_persona_order, (
+        "夹具失效：persona_id 序与 constraint_id 的 persona 前缀序不再分叉"
+    )
+    return persona_order, lineage_persona_order
 
 
 # ---------------------------------------------------------------------------
@@ -472,6 +509,56 @@ def test_lineage逐约束投影完整decision来源字段():
 # 确定性矩阵
 # ---------------------------------------------------------------------------
 
+def test_前缀碰撞经生产入口编译成功():
+    expected_persona_order, _ = _assert_prefix_collision_orders_diverge()
+
+    compiled = _compile(
+        PREFIX_COLLISION_RECORDS,
+        scope=PREFIX_SCOPE,
+        versions=PREFIX_VERSIONS,
+    )
+
+    assert list(compiled.included_personas) == expected_persona_order
+
+
+def test_前缀碰撞的persona与lineage分别遵守独立顺序并通过载体检查():
+    expected_persona_order, expected_lineage_persona_order = (
+        _assert_prefix_collision_orders_diverge()
+    )
+    selected = tuple(
+        sorted(PREFIX_COLLISION_RECORDS, key=lambda record: record.persona_id)
+    )
+    assert [record.persona_id for record in selected] == expected_persona_order
+
+    compiled = compiler_module._compile_selected_records(
+        selected,
+        persona_versions=PREFIX_VERSIONS,
+    )
+    persona_order = [persona.persona_id for persona in compiled.personas]
+    lineage_ids = [item.constraint_id for item in compiled.lineage]
+    lineage_persona_order = [
+        constraint_id.split(":", 1)[0] for constraint_id in lineage_ids
+    ]
+
+    assert persona_order != lineage_persona_order
+    assert persona_order == expected_persona_order
+    assert lineage_ids == sorted(lineage_ids)
+    assert lineage_persona_order == expected_lineage_persona_order
+    assert CompiledPersonas(
+        personas=compiled.personas,
+        lineage=compiled.lineage,
+    ) == compiled
+
+
+def test_普通多persona的两条canonical_order各自升序():
+    compiled = _compile()
+    persona_ids = [persona.persona_id for persona in compiled.personas]
+    lineage_ids = [item.constraint_id for item in compiled.lineage]
+
+    assert persona_ids == sorted(persona_ids)
+    assert lineage_ids == sorted(lineage_ids)
+
+
 def _bytes_of(compiled):
     return tuple(serialize_persona_yaml_v1(p) for p in compiled.personas)
 
@@ -479,6 +566,40 @@ def _bytes_of(compiled):
 def test_记录正序倒序产出同一字节():
     assert _bytes_of(_compile(TWO_PERSONAS)) == _bytes_of(
         _compile(list(reversed(TWO_PERSONAS)))
+    )
+
+
+def test_前缀碰撞候选全排列不改变两序字节或产物摘要():
+    expected_persona_order, expected_lineage_persona_order = (
+        _assert_prefix_collision_orders_diverge()
+    )
+    compiled_variants = [
+        _compile(records, scope=PREFIX_SCOPE, versions=PREFIX_VERSIONS)
+        for records in permutations(PREFIX_COLLISION_RECORDS)
+    ]
+    baseline = compiled_variants[0]
+    baseline_persona_order = [persona.persona_id for persona in baseline.personas]
+    baseline_lineage_order = [item.constraint_id for item in baseline.lineage]
+    baseline_lineage_personas = [
+        constraint_id.split(":", 1)[0] for constraint_id in baseline_lineage_order
+    ]
+    baseline_bytes = _bytes_of(baseline)
+    baseline_sha256 = persona_snapshot_artifact_sha256(_members(baseline))
+
+    assert baseline_persona_order == expected_persona_order
+    assert baseline_lineage_personas == expected_lineage_persona_order
+    assert all(
+        [persona.persona_id for persona in compiled.personas] == baseline_persona_order
+        for compiled in compiled_variants
+    )
+    assert all(
+        [item.constraint_id for item in compiled.lineage] == baseline_lineage_order
+        for compiled in compiled_variants
+    )
+    assert all(_bytes_of(compiled) == baseline_bytes for compiled in compiled_variants)
+    assert all(
+        persona_snapshot_artifact_sha256(_members(compiled)) == baseline_sha256
+        for compiled in compiled_variants
     )
 
 
