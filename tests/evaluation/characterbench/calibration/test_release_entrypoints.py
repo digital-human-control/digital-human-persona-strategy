@@ -10,6 +10,7 @@
     → 既有 privacy gates / binder / writer → 四类真实落盘字节
 
 ``annotation-state CLI``
+    → 当前 canonical A1 operation anchor
     → completed decision + 两份私有 batch 的原始 bytes
     → ``ingest_completed_decision_artifact``
     → ``release_annotation_state_v1``
@@ -93,6 +94,12 @@ AUDIT_ONLY_METADATA = {
     "mapping_risk_schema_version": "synthetic-risk-schema-v9",
 }
 
+RETIRED_AUDIT_ONLY_METADATA = {
+    "layer1_rule_version": "retired-layer1-rule-v8",
+    "mapping_pipeline_version": "retired-mapping-pipeline-v8",
+    "mapping_risk_schema_version": "retired-risk-schema-v8",
+}
+
 
 @dataclass
 class CalibrationScene:
@@ -100,6 +107,8 @@ class CalibrationScene:
     input_path: Path
     manifest_path: Path
     manifest: dict[str, Any]
+    stale_manifest_path: Path
+    stale_manifest: dict[str, Any]
     private_root: Path
     public_root: Path
 
@@ -128,6 +137,10 @@ class AnnotationScene:
     decision_bytes: bytes
     batch1_bytes: bytes
     batch2_bytes: bytes
+    manifest_path: Path
+    manifest: dict[str, Any]
+    stale_manifest_path: Path
+    stale_manifest: dict[str, Any]
     public_root: Path
 
 
@@ -142,9 +155,47 @@ def annotation_entry():
 
 
 def _write_manifest(scene: CalibrationScene) -> None:
-    scene.manifest_path.write_text(
-        json.dumps(scene.manifest, ensure_ascii=False), encoding="utf-8"
-    )
+    _write_manifest_data(scene.manifest_path, scene.manifest)
+
+
+def _write_manifest_data(path: Path, manifest: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+
+def _same_input_authority_pair(
+    root: Path, *, input_file: str, input_sha256: str,
+) -> tuple[Path, dict[str, Any], Path, dict[str, Any]]:
+    """合成同-input v4_17/v4_18；真实 audits namespace 永远不参与测试。"""
+    audits_root = root.joinpath(*AUDITS_RELATIVE)
+    stale_path = audits_root / "layer1_v4_17" / "manifest.json"
+    current_path = audits_root / "layer1_v4_18" / "manifest.json"
+    common = {
+        "artifact_type": "mapping_pipeline_release_manifest",
+        "input_file": input_file,
+        "input_sha256": input_sha256,
+        "mapping_eligibility_version": MAPPING_ELIGIBILITY_GATE_VERSION,
+        "mapping_eligibility_record_schema_version": (
+            MAPPING_ELIGIBILITY_SCHEMA_VERSION
+        ),
+    }
+    stale = {
+        "artifact_version": "layer1_v4.17",
+        **common,
+        **RETIRED_AUDIT_ONLY_METADATA,
+        "previous_input_sha256": "0" * 64,
+    }
+    current = {
+        "artifact_version": "layer1_v4.18",
+        **common,
+        **AUDIT_ONLY_METADATA,
+        # A1 canonical identity may remain unchanged across releases. This is the
+        # exact split that a comparison of input_sha256 alone cannot detect.
+        "previous_input_sha256": input_sha256,
+    }
+    _write_manifest_data(stale_path, stale)
+    _write_manifest_data(current_path, current)
+    return current_path, current, stale_path, stale
 
 
 def _calibration_args(
@@ -163,8 +214,12 @@ def _calibration_args(
     ]
 
 
-def _annotation_args(scene: AnnotationScene) -> list[str]:
+def _annotation_args(
+    scene: AnnotationScene, *, manifest_path: Path | None = None,
+) -> list[str]:
     return [
+        "--a1-audit-manifest",
+        str(scene.manifest_path if manifest_path is None else manifest_path),
         "--decision-artifact",
         str(scene.decision_path),
         "--batch1",
@@ -208,26 +263,20 @@ def calibration_scene(tmp_path, monkeypatch, make_candidate):
     input_path.parent.mkdir(parents=True)
     input_path.write_bytes(b"[]")
 
-    manifest_path = root.joinpath(
-        *AUDITS_RELATIVE, "layer1_v4_99", "manifest.json"
+    manifest_path, manifest, stale_manifest_path, stale_manifest = (
+        _same_input_authority_pair(
+            root,
+            input_file="synthetic/records_fixture.json",
+            input_sha256=sha256_file(input_path),
+        )
     )
-    manifest_path.parent.mkdir(parents=True)
-    manifest = {
-        "artifact_version": "layer1_v4.99",
-        "artifact_type": "mapping_pipeline_release_manifest",
-        "input_file": "synthetic/records_fixture.json",
-        "input_sha256": sha256_file(input_path),
-        **AUDIT_ONLY_METADATA,
-        "mapping_eligibility_version": MAPPING_ELIGIBILITY_GATE_VERSION,
-        "mapping_eligibility_record_schema_version": (
-            MAPPING_ELIGIBILITY_SCHEMA_VERSION
-        ),
-    }
     scene = CalibrationScene(
         root=root,
         input_path=input_path,
         manifest_path=manifest_path,
         manifest=manifest,
+        stale_manifest_path=stale_manifest_path,
+        stale_manifest=stale_manifest,
         private_root=root.joinpath(*PRIVATE_RELATIVE),
         public_root=root.joinpath(*PUBLIC_RELATIVE),
     )
@@ -258,6 +307,17 @@ def annotation_scene(
     batch1_path.write_bytes(batch_bytes[0])
     batch2_path.write_bytes(batch_bytes[1])
 
+    a1_input_path = root / "synthetic" / "records_fixture.json"
+    a1_input_path.parent.mkdir(parents=True)
+    a1_input_path.write_bytes(b"[]")
+    manifest_path, manifest, stale_manifest_path, stale_manifest = (
+        _same_input_authority_pair(
+            root,
+            input_file="synthetic/records_fixture.json",
+            input_sha256=sha256_file(a1_input_path),
+        )
+    )
+
     return AnnotationScene(
         root=root,
         decision_path=decision_path,
@@ -266,6 +326,10 @@ def annotation_scene(
         decision_bytes=decision_bytes,
         batch1_bytes=batch_bytes[0],
         batch2_bytes=batch_bytes[1],
+        manifest_path=manifest_path,
+        manifest=manifest,
+        stale_manifest_path=stale_manifest_path,
+        stale_manifest=stale_manifest,
         public_root=root.joinpath(*PUBLIC_RELATIVE),
     )
 
@@ -277,6 +341,7 @@ def test_calibration_entrypoint_runs_the_full_existing_release_chain(
     module = calibration_entry()
 
     parser_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    authority_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     build_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     release_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     bind_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
@@ -284,6 +349,12 @@ def test_calibration_entrypoint_runs_the_full_existing_release_chain(
     sentinel_gate_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     _wrap_call(monkeypatch, module, "build_arg_parser", parser_calls)
+    _wrap_call(
+        monkeypatch,
+        release,
+        "_load_current_a1_release_authority",
+        authority_calls,
+    )
     _wrap_call(monkeypatch, module, "build_calibration_core", build_calls)
     _wrap_call(
         monkeypatch,
@@ -308,6 +379,8 @@ def test_calibration_entrypoint_runs_the_full_existing_release_chain(
     assert module.main(_calibration_args(calibration_scene)) == 0
 
     assert len(parser_calls) == 1, "生产 main() 没有真实调用 build_arg_parser()"
+    assert len(authority_calls) == 1
+    assert authority_calls[0][0] == (calibration_scene.manifest_path,)
     assert len(build_calls) == 1 and build_calls[0][0] == ([],)
     assert len(release_calls) == 1, "CLI 没有抵达既有 calibration release API"
     assert release_calls[0][0][1] == calibration_scene.metadata
@@ -381,6 +454,61 @@ def test_calibration_cli_requires_an_explicit_named_a1_audit_manifest(
             ]
         )
     _assert_no_calibration_output(calibration_scene)
+
+
+def test_calibration_rejects_retired_v4_17_with_the_same_input_as_v4_18(
+    calibration_scene,
+):
+    assert (
+        calibration_scene.stale_manifest["input_sha256"]
+        == calibration_scene.manifest["input_sha256"]
+    )
+    assert calibration_scene.stale_manifest_path.parent.name == "layer1_v4_17"
+    assert calibration_scene.manifest_path.parent.name == "layer1_v4_18"
+
+    assert calibration_entry().main(
+        _calibration_args(
+            calibration_scene,
+            manifest_path=calibration_scene.stale_manifest_path,
+        )
+    ) == 1
+    _assert_no_calibration_output(calibration_scene)
+
+
+def test_calibration_does_not_fall_back_when_same_input_v4_18_is_invalid(
+    calibration_scene,
+):
+    del calibration_scene.manifest["previous_input_sha256"]
+    _write_manifest(calibration_scene)
+
+    assert calibration_entry().main(
+        _calibration_args(
+            calibration_scene,
+            manifest_path=calibration_scene.stale_manifest_path,
+        )
+    ) == 1
+    _assert_no_calibration_output(calibration_scene)
+
+
+def test_calibration_consumes_only_the_verified_authority_object(
+    calibration_scene, monkeypatch,
+):
+    authority_module = importlib.import_module(
+        "evaluation.characterbench.release_manifest_authority"
+    )
+    verified = authority_module.authority(
+        calibration_scene.root.joinpath(*AUDITS_RELATIVE)
+    )
+    monkeypatch.setattr(
+        release,
+        "_load_current_a1_release_authority",
+        lambda manifest_path: verified,
+    )
+
+    # authority() 已返回不可变选择结果后破坏磁盘上的第二事实源。入口若重新解析显式
+    # manifest 就会失败；只消费 ReleaseManifest.data 则仍能完成合成发布。
+    calibration_scene.manifest_path.write_text("{not-json", encoding="utf-8")
+    assert calibration_entry().main(_calibration_args(calibration_scene)) == 0
 
 
 def test_a_missing_a1_audit_manifest_fails_closed_without_output(
@@ -471,11 +599,18 @@ def test_annotation_entrypoint_ingests_raw_artifacts_and_publishes_real_bytes(
 ):
     module = annotation_entry()
     parser_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    authority_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     ingest_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     release_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     bind_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     _wrap_call(monkeypatch, module, "build_arg_parser", parser_calls)
+    _wrap_call(
+        monkeypatch,
+        release,
+        "_load_current_a1_release_authority",
+        authority_calls,
+    )
     _wrap_call(
         monkeypatch,
         module,
@@ -493,6 +628,8 @@ def test_annotation_entrypoint_ingests_raw_artifacts_and_publishes_real_bytes(
     assert module.main(_annotation_args(annotation_scene)) == 0
 
     assert len(parser_calls) == 1
+    assert len(authority_calls) == 1
+    assert authority_calls[0][0] == (annotation_scene.manifest_path,)
     assert len(ingest_calls) == 1, "annotation CLI 绕过了 raw-byte ingestion authority"
     assert ingest_calls[0][0] == (annotation_scene.decision_bytes,)
     assert ingest_calls[0][1]["batch1_bytes"] == annotation_scene.batch1_bytes
@@ -531,12 +668,52 @@ def test_annotation_cli_rejects_public_output_redirection(annotation_scene):
     assert not annotation_scene.public_root.exists()
 
 
+def test_annotation_cli_requires_an_explicit_a1_operation_anchor(annotation_scene):
+    parser = annotation_entry().build_arg_parser()
+    args = _annotation_args(annotation_scene)
+    option_index = args.index("--a1-audit-manifest")
+    del args[option_index:option_index + 2]
+    with pytest.raises(SystemExit):
+        parser.parse_args(args)
+    assert not annotation_scene.public_root.exists()
+
+
+def test_annotation_rejects_retired_v4_17_with_the_same_input_as_v4_18(
+    annotation_scene,
+):
+    assert (
+        annotation_scene.stale_manifest["input_sha256"]
+        == annotation_scene.manifest["input_sha256"]
+    )
+    assert annotation_entry().main(
+        _annotation_args(
+            annotation_scene,
+            manifest_path=annotation_scene.stale_manifest_path,
+        )
+    ) == 1
+    assert not annotation_scene.public_root.exists()
+
+
+def test_annotation_does_not_fall_back_when_same_input_v4_18_is_invalid(
+    annotation_scene,
+):
+    del annotation_scene.manifest["previous_input_sha256"]
+    _write_manifest_data(annotation_scene.manifest_path, annotation_scene.manifest)
+
+    assert annotation_entry().main(
+        _annotation_args(
+            annotation_scene,
+            manifest_path=annotation_scene.stale_manifest_path,
+        )
+    ) == 1
+    assert not annotation_scene.public_root.exists()
+
+
 @pytest.mark.parametrize(
     ("option", "value"),
     [
         ("--private-output-dir", "somewhere"),
         ("--input", "records.json"),
-        ("--a1-audit-manifest", "manifest.json"),
     ],
 )
 def test_annotation_cli_has_no_optional_calibration_lifecycle(
@@ -597,3 +774,23 @@ def test_phase_a_adds_no_second_writer_serializer_or_digest_path():
         }
         & set(annotation_calls)
     )
+
+
+def test_a1_release_authority_is_production_owned_without_a_test_mirror():
+    project_root = Path(release.__file__).resolve().parents[4]
+    production_authority = (
+        project_root / "evaluation" / "characterbench"
+        / "release_manifest_authority.py"
+    )
+    test_mirror = (
+        project_root / "tests" / "evaluation" / "characterbench"
+        / "release_manifest_authority.py"
+    )
+
+    assert production_authority.is_file()
+    assert not test_mirror.exists()
+    for production_entrypoint in (
+        Path(release.__file__),
+        Path(annotation_entry().__file__),
+    ):
+        assert "tests." not in production_entrypoint.read_text(encoding="utf-8")
