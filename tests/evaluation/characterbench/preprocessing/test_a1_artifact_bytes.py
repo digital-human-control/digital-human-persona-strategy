@@ -41,7 +41,7 @@ import pytest
 from evaluation.characterbench.artifact_io import characterbench_pipeline_json_bytes_v1
 from evaluation.characterbench.preprocessing import characterbench_pipeline, legacy_rules
 from evaluation.characterbench.preprocessing.private_assets import load_classification_lexicon
-from tests.evaluation.characterbench.release_manifest_authority import authority
+from evaluation.characterbench.release_manifest_authority import authority
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 

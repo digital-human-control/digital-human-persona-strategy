@@ -77,7 +77,7 @@ from evaluation.characterbench.preprocessing.private_assets import (
     load_manual_review_decision_asset,
     manual_review_decision_payload_sha256,
 )
-from tests.evaluation.characterbench.release_manifest_authority import authority
+from evaluation.characterbench.release_manifest_authority import authority
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 

@@ -58,7 +58,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 AUDITS_DIR = PROJECT_ROOT / "evaluation" / "characterbench" / "audits"
 
 #: 正式发布命名空间的目录名形状。**按数字解析，不做字符串排序**——

@@ -3,12 +3,14 @@
 用法：
 
     python -m evaluation.characterbench.calibration.io.release_annotation_state \
+        --a1-audit-manifest <current-manifest.json> \
         --decision-artifact <completed_decisions.json> \
         --batch1 <batch1.json> \
         --batch2 <batch2.json> \
         --sequence <N>
 
-本入口只读三份原始字节并组合两个既有 API：
+本入口先验证显式 A1 operation anchor 仍等于当前 canonical authority，再只读三份原始
+字节并组合两个既有 API：
 
 ``ingest_completed_decision_artifact`` → ``release_annotation_state_v1``。
 
@@ -35,6 +37,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--a1-audit-manifest",
+        required=True,
+        help=(
+            "本次 release 的显式 A1 operation anchor；必须等于当前 canonical "
+            "release authority"
+        ),
+    )
+    parser.add_argument(
         "--decision-artifact",
         required=True,
         help="completed_decisions.json 路径",
@@ -58,6 +68,11 @@ def main(argv: list[str] | None = None) -> int:
         # 原始字节读取与完整摄入都在诊断边界内：底层异常可能携带 evidence span 或
         # candidate identity，生产 CLI 只输出既有白名单错误类别。
         with release.diagnostic_boundary("人工决定 artifact 读取与摄入"):
+            # 两个 module entrypoint 共用 release 模块里的同一条 canonical authority
+            # 校验；annotation 生命周期不另行解析 metadata，也不把显式 anchor 当版本权威。
+            release._load_current_a1_release_authority(
+                Path(args.a1_audit_manifest)
+            )
             decision_bytes = Path(args.decision_artifact).read_bytes()
             batch1_bytes = Path(args.batch1).read_bytes()
             batch2_bytes = Path(args.batch2).read_bytes()
