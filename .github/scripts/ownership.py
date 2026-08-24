@@ -243,6 +243,134 @@ def resolve(codeowners_text: str, paths: Iterable[str], author: str) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# 迁移合同层（`#101` issuecomment-5380503889 / `#100` Round 2 第 2 项）
+#
+# 上面是**事实层**：CODEOWNERS 文本 → per-path resolution，不含任何政策判断。
+# 下面是**合同层**：在同一份 per-path resolution 上判「历史算法 A → 前向算法 C 的迁移
+# 是否已完成」。两层之间只有 `path_provenance()` 一条通道——合同层**不得**自己解析
+# CODEOWNERS，否则两份匹配实现会各自漂移，而漂移的那一次正好就是判错的那一次。
+# ---------------------------------------------------------------------------
+
+#: 历史算法 A 的治理资产，`#101` 已冻结为 `{AGENTS.md, .github/**}`。
+#:
+#: **不得扩大。** A 是历史账本的分母，加进一条就追溯改变了已登记条目的分类基础
+#: （`#101`：「已登记条目不因后续治理规则变化而重分类」）。`CLAUDE.md` 曾被提出加入，
+#: `#101` issuecomment-5380936372 明确裁定「补显式规则但不进 `A_assets`」。
+#:
+#: `AGENTS.md` 写成**精确文件名**而不是后缀匹配：`A_assets` 指的是仓库根那一份治理
+#: 合同，不是任何目录下碰巧同名的文件。
+A_ASSET_FILES = ("AGENTS.md",)
+A_ASSET_PREFIXES = (".github/",)
+
+#: CODEOWNERS 里声明「本文件的 ownership 已用显式规则表达、算法 C 可以启用」的开关。
+#:
+#: 匹配规则是**整行逐字相等**（仅去首尾空白），不是子串搜索：
+#:
+#:   - 子串搜索会让 `* @a @b  # ownership-semantics: explicit-v1` 这种行尾附注变成开关，
+#:     而那是评审时最容易漏看的位置；
+#:   - 近似写法（`explicit-v2`、少一个空格）一律**不识别**。识别失败的后果是不启用 C、
+#:     退回 A/legacy，是安全方向；识别过宽的后果是 C 在未验收的 CODEOWNERS 上生效。
+OWNERSHIP_SEMANTICS_MARKER = "# ownership-semantics: explicit-v1"
+
+#: 算法 C 的三种前向分类（`#101` 裁决第二节）。
+C_UNCLASSIFIED = "unclassified"
+C_SINGLE_OWNER = "explicit_single_owner"
+C_SHARED = "explicit_shared"
+
+
+class MigrationReport(NamedTuple):
+    """`A_assets ⊆ C_shared_paths(base)` 的一次实算结果。
+
+    `violations` 装的是 `PathOwnership` 而不是路径字符串：一条资产落选的**原因**
+    （`fallback` / `explicit` 单人 / 根本没规则匹配）三种都不同，只报路径的话，
+    读报告的人必须回头再解析一次 CODEOWNERS 才知道该改哪里。
+    """
+
+    marker_present: bool
+    checked: tuple[PathOwnership, ...]
+    shared: tuple[str, ...]
+    violations: tuple[PathOwnership, ...]
+    migration_complete: bool
+    marker_contract_ok: bool
+
+
+def has_semantics_marker(codeowners_text: str) -> bool:
+    """marker 是否存在。**从原始文本读，不过规则解析器。**
+
+    `parse_codeowners()` 第一步就是 `raw.split("#", 1)[0]`，注释在进入规则之前已经
+    被剥掉。实测在 CODEOWNERS 末尾追加 marker 行后，解析出的规则数不变、marker
+    在规则层完全不可见——所以这个判定只能在文本层做。
+    """
+    return any(
+        line.strip() == OWNERSHIP_SEMANTICS_MARKER
+        for line in codeowners_text.splitlines()
+    )
+
+
+def is_a_asset(path: str) -> bool:
+    """该路径是否属于冻结的 `A_assets`。输入是仓库相对的 POSIX 路径。"""
+    return path in A_ASSET_FILES or path.startswith(A_ASSET_PREFIXES)
+
+
+def a_asset_paths(tracked: Iterable[str]) -> tuple[str, ...]:
+    """从 tracked universe 里筛出 `A_assets`，排序后返回。
+
+    **必须传真实的 tracked universe，不能传手挑的代表路径。** `#101` 的实现约束 (a)：
+    归属以「最后匹配的规则获胜」，因此日后任何一条更靠后的单 owner 规则
+    （例如 `/.github/scripts/ @hn666`）都能在**不动** `/.github/` 那一行的前提下
+    静默打破包含关系。只探几个代表路径的 validator 看不见这种破坏。
+    """
+    return tuple(sorted(path for path in tracked if is_a_asset(path)))
+
+
+def c_classification(entry: PathOwnership) -> str:
+    """单条 per-path resolution → 算法 C 的前向分类。
+
+    **判据是 `match_kind`，不是 `len(owners)`。** 实测当前 CODEOWNERS 里 `AGENTS.md`
+    的 owners 恰好也是两个人（因为默认行 `*` 就写了两个），只看 owners 数量的判据会
+    判它已迁移、放行 marker，而 C 随后把这条 A 明确认定的共同域资产判成未分类——
+    迁移合同要挡的正是这种 authority 冲突。
+
+    `unmatched`（没有任何规则匹配）与 `fallback`（只被 catch-all 命中）在 C 下同为
+    未分类。两者的区别不丢：调用方拿到的是 `PathOwnership`，`match_kind` 还在里面。
+    """
+    if entry.match_kind != MATCH_EXPLICIT:
+        return C_UNCLASSIFIED
+    return C_SHARED if len(entry.owners) > 1 else C_SINGLE_OWNER
+
+
+def check_migration(codeowners_text: str, tracked: Iterable[str]) -> MigrationReport:
+    """判 `A_assets ⊆ C_shared_paths(base)`，并给出 marker 是否被允许存在。
+
+    合同（`#101`）：`marker 允许存在  <=>  A_assets ⊆ C_shared_paths(base)`。
+    **是包含，不是相等**——下界保证旧 authority 不被 C 降级，上方留白允许 C 表达 A
+    没有能力描述的共同 ownership，因此这里只检查 `A_assets` 一侧，不要求两集合相等。
+
+    `migration_complete` 额外要求 `checked` 非空。**空集合不算通过**：`A_assets`
+    至少应展开出 `AGENTS.md` 与 `.github/CODEOWNERS`，展开为空只可能是 tracked
+    universe 传错了（例如在错误的工作目录下枚举）。那种情况下「没有违规」是真的，
+    「已迁移」是假的，而两者在朴素实现里返回同一个 True。
+    """
+    rules = parse_codeowners(codeowners_text)
+    checked = tuple(path_provenance(path, rules) for path in a_asset_paths(tracked))
+    shared = tuple(e.path for e in checked if c_classification(e) == C_SHARED)
+    violations = tuple(e for e in checked if c_classification(e) != C_SHARED)
+    migration_complete = bool(checked) and not violations
+    marker_present = has_semantics_marker(codeowners_text)
+    return MigrationReport(
+        marker_present=marker_present,
+        checked=checked,
+        shared=shared,
+        violations=violations,
+        migration_complete=migration_complete,
+        # marker 存在 ⟹ 迁移已完成。marker 不存在时**恒为真**——这是 `#101` 实现约束
+        # (d) 指定的形状（「迁移前惰性，迁移后承重」），不是判据被绕过。因此它**不能**
+        # 单独用来回答「迁移完成了吗」：那个问题只有 `migration_complete` 能回答。
+        marker_contract_ok=migration_complete or not marker_present,
+    )
+
+
 def main(argv: list[str]) -> int:
     """`ownership.py <codeowners> <changed-files-json> <author>` → stdout JSON。
 
