@@ -83,6 +83,21 @@ jobs:
               'CLAUDE.md',
             ]);
 
+            // Round 2 Step 3R：agent 指令资产的退役分治。**当前是空集合。**
+            //
+            // 空集合意味着下面那段分治永不触发，路径分类行为与本次改动之前逐字节
+            // 相同。填充它是 3R-b 的动作，不是本次的。
+            //
+            // 为什么必须先按 status 分治、而不能等到退役那次 PR 再一起改：退役 PR 会
+            // 同时（a）删除这些文件、（b）把它们移出 publicRootFiles。而
+            // pulls.listFiles 仍然返回被删掉的路径（status 为 'removed'），本工作流
+            // 又是 on: pull_request——同仓库 PR 从 PR head 执行，用的就是那份已经改过
+            // 的白名单。若只看 filename、丢掉 status，那条 PR 会被自己判成「未分类
+            // 路径」而卡死。反过来「先保留白名单、事后再删」也不行：那会在合并后留下
+            // 一个可以把 agent 文件重新加回来的窗口。
+            const agentInstructionDenylist = new Set([]);
+            const agentInstructionDenylistPrefixes = [];
+
             const changedFiles = await github.paginate(
               github.rest.pulls.listFiles,
               {
@@ -96,8 +111,30 @@ jobs:
             const changedPaths = changedFiles.map((file) => file.filename);
             const detectedModules = new Map();
             const unknownPaths = [];
+            const agentArtifactViolations = [];
 
-            for (const path of changedPaths) {
+            for (const file of changedFiles) {
+              const path = file.filename;
+
+              const isAgentInstructionArtifact =
+                agentInstructionDenylist.has(path) ||
+                agentInstructionDenylistPrefixes.some((prefix) => path.startsWith(prefix));
+
+              if (isAgentInstructionArtifact) {
+                // 'removed' 就是退役迁移本身，放行。
+                //
+                // **必须在这里 continue**，不能只是「不报错」：否则这条路径仍会掉进
+                // 下面的 unknownPaths 桶，「允许删除」等于没写。
+                //
+                // renamed 只看 filename：改名**进入** denylist 会在这里被拒；改名
+                // **移出** denylist 时 filename 已不在名单里，落到普通分类，而旧路径
+                // 根本不会被单独分类——那正是我们要的放行。
+                if (file.status !== 'removed') {
+                  agentArtifactViolations.push(`${path}（${file.status}）`);
+                }
+                continue;
+              }
+
               const moduleEntry = Object.entries(moduleDirectories).find(
                 ([directory]) => path.startsWith(directory),
               );
@@ -152,6 +189,14 @@ jobs:
               errors.push(
                 `目标分支 ${targetBranch} 不允许修改：${details.join('；')}。` +
                 '请更换目标分支，或将跨模块改动拆分为不同 PR。',
+              );
+            }
+
+            if (agentArtifactViolations.length > 0) {
+              errors.push(
+                `禁止在版本库中新增或修改 agent 指令资产：${agentArtifactViolations.join('；')}。` +
+                '这类文件只保留在开发机本地（git info/exclude），不进版本库；' +
+                '删除它们是允许的。',
               );
             }
 

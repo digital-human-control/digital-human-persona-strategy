@@ -263,6 +263,22 @@ def resolve(codeowners_text: str, paths: Iterable[str], author: str) -> dict:
 A_ASSET_FILES = ("AGENTS.md",)
 A_ASSET_PREFIXES = (".github/",)
 
+#: **已显式退役**的历史 exact-file 资产（`#101` issuecomment-5394974153）。
+#:
+#: 为什么需要这个集合：`A_assets` 是历史账本的分母，永久冻结、不重算。但资产本身
+#: 可以有生命周期——委托交付边界收紧后，agent 指令文档要退出版本库。若不登记退役，
+#: 「资产被删掉」与「资产完成迁移」在包含式判据下**不可分辨**：两者都表现为
+#: 「没找到违规」。实测过这个洞：把 `AGENTS.md` 从工作树与 index 同时移除后，
+#: `violations` 为空、`migration_complete` 变 True——迁移因为被守护的对象消失而
+#: 宣告成功。
+#:
+#: **退役只对 exact file 成立。** 前缀型资产（`.github/**`）不参与：前缀展开出零条
+#: 路径不是「缺席」，而是 tracked universe 出了问题。把前缀写进这里一律判失败。
+#:
+#: **当前为空是有意的。** 本轮（Round 2 Step 3R-a）只部署机制，不声明任何退役；
+#: 真实仓库的迁移结论必须与部署前逐字相同。填充它是 3R-b 的动作。
+RETIRED_A_EXACT_FILES: frozenset[str] = frozenset()
+
 #: CODEOWNERS 里声明「本文件的 ownership 已用显式规则表达、算法 C 可以启用」的开关。
 #:
 #: 匹配规则是**整行逐字相等**（仅去首尾空白），不是子串搜索：
@@ -280,17 +296,34 @@ C_SHARED = "explicit_shared"
 
 
 class MigrationReport(NamedTuple):
-    """`A_assets ⊆ C_shared_paths(base)` 的一次实算结果。
+    """一次迁移实算的结果。
 
-    `violations` 装的是 `PathOwnership` 而不是路径字符串：一条资产落选的**原因**
+    **本报告回答的问题不是「有没有找到违规」，而是「每个历史成员最终是怎么被解释的」。**
+    前者在成员消失时静默为真，后者不会——这正是 `#101` issuecomment-5394974153
+    要求把结果模型扩开的理由。
+
+    每个历史 exact-file 资产必然落进下面**恰好一个**桶：
+
+        在场 ∧ 未退役 ∧ explicit+多 owner   ->  shared
+        在场 ∧ 未退役 ∧ 其余                ->  violations
+        在场 ∧ 已退役                       ->  retired_but_tracked   （永远失败）
+        缺席 ∧ 已退役                       ->  retired
+        缺席 ∧ 未退役                       ->  unexplained           （就是那个洞）
+
+    `violations` 装 `PathOwnership` 而不是路径字符串：一条资产落选的**原因**
     （`fallback` / `explicit` 单人 / 根本没规则匹配）三种都不同，只报路径的话，
-    读报告的人必须回头再解析一次 CODEOWNERS 才知道该改哪里。
+    读报告的人必须回头再解析一次 CODEOWNERS 才知道该改哪里。其余几个桶只有路径，
+    因为它们的原因由桶名本身给全了。
     """
 
     marker_present: bool
     checked: tuple[PathOwnership, ...]
     shared: tuple[str, ...]
     violations: tuple[PathOwnership, ...]
+    retired: tuple[str, ...]
+    unexplained: tuple[str, ...]
+    retired_but_tracked: tuple[str, ...]
+    invalid_retirements: tuple[str, ...]
     migration_complete: bool
     marker_contract_ok: bool
 
@@ -340,29 +373,74 @@ def c_classification(entry: PathOwnership) -> str:
     return C_SHARED if len(entry.owners) > 1 else C_SINGLE_OWNER
 
 
-def check_migration(codeowners_text: str, tracked: Iterable[str]) -> MigrationReport:
-    """判 `A_assets ⊆ C_shared_paths(base)`，并给出 marker 是否被允许存在。
+def check_migration(
+    codeowners_text: str,
+    tracked: Iterable[str],
+    retired: Iterable[str] | None = None,
+) -> MigrationReport:
+    """判迁移是否完成，并给出 marker 是否被允许存在。
 
     合同（`#101`）：`marker 允许存在  <=>  A_assets ⊆ C_shared_paths(base)`。
     **是包含，不是相等**——下界保证旧 authority 不被 C 降级，上方留白允许 C 表达 A
-    没有能力描述的共同 ownership，因此这里只检查 `A_assets` 一侧，不要求两集合相等。
+    没有能力描述的共同 ownership，因此只检查 `A_assets` 一侧，不要求两集合相等。
 
-    `migration_complete` 额外要求 `checked` 非空。**空集合不算通过**：`A_assets`
-    至少应展开出 `AGENTS.md` 与 `.github/CODEOWNERS`，展开为空只可能是 tracked
-    universe 传错了（例如在错误的工作目录下枚举）。那种情况下「没有违规」是真的，
-    「已迁移」是假的，而两者在朴素实现里返回同一个 True。
+    `retired` 走参数而不是直接读模块常量，是为了让合成用例能喂进任意退役集合。
+    默认值写 `None` 而不是 `RETIRED_A_EXACT_FILES`：Python 的默认参数在 **def 时**求值
+    一次，直接写常量会把当时那个 frozenset 对象钉死，模块常量之后再变也不会被读到。
+    反证跑批实测过这一条——把默认值换成 `()` 时全套仍然全绿，因为常量当前恰好也是空的，
+    两种写法今天不可判别，而 3R-b 填充常量之后它就是一个静默失效。晚绑定让这个接线
+    今天就可判别。
+
+    显式传 `retired=()` 与不传是**两件事**：前者是「明确没有退役」，后者是「用仓库当前
+    的退役登记」。
+
+    **完成条件是正面谓词，不是「没找到违规」**：每个历史 exact-file 资产都必须被
+    解释（在场→合规 / 缺席→已登记退役），前缀侧展开出的路径全部合规，且展开结果
+    非空。任何一条不满足都不算完成：
+
+        violations             在场但不合规
+        unexplained            缺席且无退役登记        <- 「删掉就算迁完」的洞
+        retired_but_tracked    已登记退役却仍在版本库  <- 退役声明不是永久豁免票
+        invalid_retirements    退役登记指向非 exact-file 历史资产
+        checked 为空           tracked universe 传错了（例如在错误工作目录下枚举）
     """
     rules = parse_codeowners(codeowners_text)
-    checked = tuple(path_provenance(path, rules) for path in a_asset_paths(tracked))
-    shared = tuple(e.path for e in checked if c_classification(e) == C_SHARED)
-    violations = tuple(e for e in checked if c_classification(e) != C_SHARED)
-    migration_complete = bool(checked) and not violations
+    tracked = frozenset(tracked)
+    retired = frozenset(RETIRED_A_EXACT_FILES if retired is None else retired)
+
+    # 退役只对 exact file 成立。前缀写进来一律失败：`.github/**` 展开出零条路径不是
+    # 「资产缺席」，而是 tracked universe 出了问题，用退役去解释它会掩盖真实故障。
+    invalid_retirements = tuple(sorted(retired - frozenset(A_ASSET_FILES)))
+
+    present = a_asset_paths(tracked)
+    checked = tuple(path_provenance(path, rules) for path in present)
+
+    retired_but_tracked = tuple(sorted(path for path in present if path in retired))
+    live = tuple(entry for entry in checked if entry.path not in retired)
+    shared = tuple(e.path for e in live if c_classification(e) == C_SHARED)
+    violations = tuple(e for e in live if c_classification(e) != C_SHARED)
+
+    absent = tuple(sorted(path for path in A_ASSET_FILES if path not in tracked))
+    retired_paths = tuple(path for path in absent if path in retired)
+    unexplained = tuple(path for path in absent if path not in retired)
+
+    migration_complete = (
+        bool(checked)
+        and not violations
+        and not unexplained
+        and not retired_but_tracked
+        and not invalid_retirements
+    )
     marker_present = has_semantics_marker(codeowners_text)
     return MigrationReport(
         marker_present=marker_present,
         checked=checked,
         shared=shared,
         violations=violations,
+        retired=retired_paths,
+        unexplained=unexplained,
+        retired_but_tracked=retired_but_tracked,
+        invalid_retirements=invalid_retirements,
         migration_complete=migration_complete,
         # marker 存在 ⟹ 迁移已完成。marker 不存在时**恒为真**——这是 `#101` 实现约束
         # (d) 指定的形状（「迁移前惰性，迁移后承重」），不是判据被绕过。因此它**不能**

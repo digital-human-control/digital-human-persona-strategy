@@ -95,3 +95,83 @@ def test_persona_snapshot_is_registered_to_the_persona_work_line():
 def test_unregistered_top_level_package_is_rejected():
     """未登记的顶层包必须落进 `unknown`——否则上一条会被一个过宽的分类器喂绿。"""
     assert classify("not_a_registered_package/__init__.py") == ("unknown", None)
+
+
+# ---------------------------------------------------------------------------
+# agent 指令资产的退役分治（Round 2 Step 3R-a）
+#
+# **证据等级必须写清楚。** 本节全部是**结构性**断言：它读得到工作流里的常量，
+# 读不到那段 JS 的**行为**。上面 `classify()` 那套是把分类规则在 Python 里复算了
+# 一遍，而 status 分治没有对应的复算——刻意不写，因为再写一份平行实现只会制造
+# 「两份都对不上真实 JS」的第三种可能。
+#
+#     source deployed              YES
+#     denylist                     EMPTY
+#     current behavior changed     NO
+#     static structure bound       YES   ← 本节
+#     behavioral unit test         NO
+#     first real behavioral canary       3R-b 那次 PR 运行
+#
+# 报告时不得把本节写成「status 分治已由测试守住」。
+# ---------------------------------------------------------------------------
+
+_DENYLIST_RE = re.compile(
+    r"agentInstructionDenylist\s*=\s*new Set\(\[(?P<items>[^\]]*)\]", re.S
+)
+_DENYLIST_PREFIX_RE = re.compile(
+    r"agentInstructionDenylistPrefixes\s*=\s*\[(?P<items>[^\]]*)\]", re.S
+)
+
+
+def _denylist() -> tuple[set[str], list[str]]:
+    body = WORKFLOW.read_text(encoding="utf-8")
+    exact = _DENYLIST_RE.search(body)
+    prefixes = _DENYLIST_PREFIX_RE.search(body)
+    assert exact and prefixes, (
+        "pr-path-check.yml 里找不到 agentInstructionDenylist / "
+        "agentInstructionDenylistPrefixes —— 退役分治能力被删掉了"
+    )
+    return set(_quoted(exact.group("items"))), _quoted(prefixes.group("items"))
+
+
+def test_the_agent_instruction_denylist_capability_is_deployed():
+    """能力已部署。删掉它会让 3R-b 那次退役 PR 把自己判成「未分类路径」。"""
+    _denylist()
+
+
+def test_the_denylist_is_still_empty():
+    """**3R-a 的非回归钉子。**
+
+    空集合是本轮的全部要点：分治分支永不触发，路径分类行为与部署前逐字相同。
+    填充它是 3R-b 的动作，且必须与「从 publicRootFiles 移除两项」同批发生——
+    只填一半会让退役 PR 卡在自己身上。
+    """
+    exact, prefixes = _denylist()
+
+    assert exact == set(), f"denylist 已被提前填充：{sorted(exact)}"
+    assert prefixes == [], f"denylist 前缀已被提前填充：{prefixes}"
+
+
+def test_the_two_agent_files_are_still_registered_as_public_root_files():
+    """3R-a **不得**动白名单。
+
+    与上一条成对：一头填 denylist、另一头删白名单，任何一半单独落地都会让
+    退役 PR 自锁或留下重新提交 agent 文件的窗口。
+    """
+    _, public_root_files = _public_paths(WORKFLOW.read_text(encoding="utf-8"))
+
+    assert "AGENTS.md" in public_root_files
+    assert "CLAUDE.md" in public_root_files
+
+
+def test_the_workflow_reads_file_status_not_only_filename():
+    """分治必须以 `status` 为判据——这是自锁问题的根因。
+
+    原实现是 `changedFiles.map((file) => file.filename)`：`status` 在那一行就被丢掉了，
+    于是被删除的路径与被新增的路径在后续分类里完全同形。**这是结构性断言**，
+    它挡的是「有人把分治改回只读 filename」，不证明分支逻辑正确。
+    """
+    body = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "file.status" in body, "工作流不再读取 file.status，退役 PR 会自锁"
+    assert "'removed'" in body, "工作流不再区分 removed，删除动作会被判成未分类路径"
