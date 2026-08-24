@@ -234,7 +234,7 @@ def test_a_fallback_only_asset_is_a_violation_even_with_two_owners():
     的实现能通过本档其余全部用例。
     """
     report = ownership.check_migration(
-        codeowners_text(NOT_MIGRATED), SYNTHETIC_TRACKED
+        codeowners_text(NOT_MIGRATED), SYNTHETIC_TRACKED, retired=()
     )
 
     (violation,) = report.violations
@@ -251,7 +251,9 @@ def test_a_fallback_only_asset_is_a_violation_even_with_two_owners():
 def test_an_explicit_single_owner_asset_is_also_a_violation():
     """显式但单人 ≠ 共同域。C 的三分类里它自成一类，不能并进「已迁移」。"""
     rules = NOT_MIGRATED + (("/AGENTS.md", "@alice"),)
-    report = ownership.check_migration(codeowners_text(rules), SYNTHETIC_TRACKED)
+    report = ownership.check_migration(
+        codeowners_text(rules), SYNTHETIC_TRACKED, retired=()
+    )
 
     (violation,) = report.violations
     assert violation.path == "AGENTS.md"
@@ -263,7 +265,9 @@ def test_an_explicit_single_owner_asset_is_also_a_violation():
 def test_an_asset_no_rule_matches_at_all_is_a_violation():
     """没有默认行时 `AGENTS.md` 谁都不归。这与「只落 fallback」是两回事，都不算已迁移。"""
     rules = (("/.github/", "@alice @bob"),)
-    report = ownership.check_migration(codeowners_text(rules), SYNTHETIC_TRACKED)
+    report = ownership.check_migration(
+        codeowners_text(rules), SYNTHETIC_TRACKED, retired=()
+    )
 
     (violation,) = report.violations
     assert violation.path == "AGENTS.md"
@@ -293,7 +297,7 @@ def test_a_later_single_owner_rule_silently_breaks_inclusion():
     # 前置：那条宽规则确实原样还在，破坏不是因为它被删了。
     assert ("/.github/", "@alice @bob") in rules
 
-    report = ownership.check_migration(text, SYNTHETIC_TRACKED)
+    report = ownership.check_migration(text, SYNTHETIC_TRACKED, retired=())
 
     (violation,) = report.violations
     assert violation.path == ".github/scripts/ownership.py"
@@ -314,7 +318,7 @@ def test_without_a_marker_the_contract_is_inert():
     Round 2 第 3 项之前的每一次提交都红着，判据随即被关掉——那才是真正失去保护。
     """
     report = ownership.check_migration(
-        codeowners_text(NOT_MIGRATED), SYNTHETIC_TRACKED
+        codeowners_text(NOT_MIGRATED), SYNTHETIC_TRACKED, retired=()
     )
 
     assert report.marker_present is False
@@ -330,7 +334,7 @@ def test_after_the_marker_a_violation_breaks_the_contract():
     这条用例就是那个证明，它必须留在合成侧——真实侧不允许为了测试而伪造 marker。
     """
     report = ownership.check_migration(
-        codeowners_text(NOT_MIGRATED, marker=True), SYNTHETIC_TRACKED
+        codeowners_text(NOT_MIGRATED, marker=True), SYNTHETIC_TRACKED, retired=()
     )
 
     assert report.marker_present is True
@@ -342,7 +346,7 @@ def test_after_the_marker_a_violation_breaks_the_contract():
 def test_a_marker_on_a_fully_migrated_codeowners_is_allowed():
     """包含关系成立时 marker 合法，且 `A_assets` 全部落进 `shared`。"""
     report = ownership.check_migration(
-        codeowners_text(MIGRATED, marker=True), SYNTHETIC_TRACKED
+        codeowners_text(MIGRATED, marker=True), SYNTHETIC_TRACKED, retired=()
     )
 
     assert report.marker_present is True
@@ -360,7 +364,9 @@ def test_inclusion_is_containment_not_equality():
     双 owner 规则就会让迁移判据莫名转红。
     """
     rules = MIGRATED + (("/README.md", "@alice @bob"),)
-    report = ownership.check_migration(codeowners_text(rules), SYNTHETIC_TRACKED)
+    report = ownership.check_migration(
+        codeowners_text(rules), SYNTHETIC_TRACKED, retired=()
+    )
 
     assert report.migration_complete is True
     assert "README.md" not in report.shared, "README.md 不是 A_asset，不该出现在检查面里"
@@ -405,7 +411,7 @@ def test_the_report_never_disagrees_with_the_per_path_provenance():
     """
     text = codeowners_text(NOT_MIGRATED)
     rules = ownership.parse_codeowners(text)
-    report = ownership.check_migration(text, SYNTHETIC_TRACKED)
+    report = ownership.check_migration(text, SYNTHETIC_TRACKED, retired=())
 
     for entry in report.checked:
         assert entry == ownership.path_provenance(entry.path, rules)
@@ -426,7 +432,9 @@ def test_classification_is_driven_by_the_authority_not_by_hardcoded_paths():
         (pattern, "@alice" if pattern == "/.github/" else owners)
         for pattern, owners in MIGRATED
     )
-    report = ownership.check_migration(codeowners_text(narrowed), SYNTHETIC_TRACKED)
+    report = ownership.check_migration(
+        codeowners_text(narrowed), SYNTHETIC_TRACKED, retired=()
+    )
 
     assert {e.path for e in report.violations} == {
         ".github/CODEOWNERS",
@@ -649,29 +657,32 @@ def real_report():
 def test_the_marker_contract_holds_on_the_real_codeowners():
     """**常驻判据本体。** marker 在场 ⟹ 包含关系成立。
 
-    当前无 marker，因此这条**空洞成立**；Round 2 第 3 项把 marker 与 `/AGENTS.md`
-    显式规则放进同一次提交之后，它开始承重：任何日后收窄 `.github/**` 的规则都会
-    在这里转红。它的非空洞性由合成侧的
+    3R-b 之前这条**空洞成立**（无 marker，蕴含式恒真）。3R-b 把 marker 与
+    `AGENTS.md` 的退役放进同一次提交之后，它开始**承重**：marker 已经在场，任何
+    日后收窄 `.github/**` 的规则都会在这里转红。它的非空洞性由合成侧的
     `test_after_the_marker_a_violation_breaks_the_contract` 保证。
-    """
-    assert real_report().marker_contract_ok is True
-
-
-def test_the_real_repository_still_has_exactly_one_migration_violation():
-    """**Round 2 第 3 项的绊线，故意留下的。**
-
-    当前实测：`A_assets` 展开 6 条，违规 1 条 —— `AGENTS.md`，`match_kind = fallback`。
-    第 3 项给 `/AGENTS.md` 补显式多 owner 规则时，这条会转红，必须在**同一次提交**里
-    更新为「零违规 + marker 在场」。不这样绑，第 3 项就可能只改 CODEOWNERS 而不动
-    marker，或只加 marker 而不动规则，两种都违反合同的三条 marker 规则。
     """
     report = real_report()
 
-    assert report.marker_present is False
-    assert [e.path for e in report.violations] == ["AGENTS.md"]
-    assert report.violations[0].match_kind == ownership.MATCH_FALLBACK
-    assert report.violations[0].matched_pattern == "*"
-    assert report.migration_complete is False
+    assert report.marker_present is True, "3R-b 之后 marker 必须在场"
+    assert report.marker_contract_ok is True
+
+
+def test_the_real_repository_has_completed_the_migration():
+    """**`#128` 绊线的翻转点。**
+
+    `#128` 把它写成「恰好一条违规（`AGENTS.md`，fallback）+ 无 marker」，并要求第 3 项
+    在**同一次提交**里更新为「零违规 + marker 在场」。方案 B 把「给 `AGENTS.md` 补显式
+    规则」换成了「`AGENTS.md` 退役」，但绑定关系不变：退役、落 marker、翻转本条必须同批。
+
+    原判据的三个量（违规数、marker、完成态）一个不少地重新钉在完成侧，**不是删掉它们
+    换一句「已完成」**——那样这条就不再能分辨「迁移完成」与「有人把断言删了」。
+    """
+    report = real_report()
+
+    assert report.violations == ()
+    assert report.marker_present is True
+    assert report.migration_complete is True
 
 
 def test_every_tracked_dot_github_path_is_already_explicitly_shared():
@@ -691,40 +702,51 @@ def test_every_tracked_dot_github_path_is_already_explicitly_shared():
         assert ownership.c_classification(entry) == ownership.C_SHARED, entry
 
 
-def test_the_real_a_asset_universe_expands_to_both_forms():
-    """两种 `A_asset` 形态都必须在检查面里出现。
+def test_the_real_a_asset_universe_still_accounts_for_both_forms():
+    """两种 `A_asset` 形态都必须被**解释**——在场的合规，缺席的有退役登记。
 
-    只展开出 `.github/**` 而漏掉 `AGENTS.md`（或反过来）时，上面几条真实断言会各自
-    以「没有违规」或「.github 全绿」的形式静默通过。
+    3R-b 之前这条要求 `AGENTS.md` 出现在 `checked` 里。退役之后它不再 tracked，
+    因此改钉它落在 `retired` 里：**判据从「在场」换成「已被解释」，不是删掉**。
+    直接删掉这条的话，「`AGENTS.md` 已退役」与「历史资产枚举漏了它」会重新变得
+    不可分辨——那正是 `#128` 那个 `unexplained` 洞的形状。
     """
-    checked = {e.path for e in real_report().checked}
+    report = real_report()
+    checked = {e.path for e in report.checked}
 
-    assert "AGENTS.md" in checked
+    assert "AGENTS.md" not in checked, "已退役资产不应再出现在在场检查面里"
+    assert "AGENTS.md" in report.retired, "缺席的历史资产必须有退役登记"
     assert ".github/CODEOWNERS" in checked
     assert any(p.startswith(".github/workflows/") for p in checked)
 
 
-def test_the_repository_declares_no_retirement_yet():
-    """**3R-a 的非回归钉子。**
+def test_the_repository_declares_exactly_one_retirement():
+    """退役集合**只有** `AGENTS.md`。
 
-    本轮只部署机制，不声明任何退役。这条一旦转红，说明有人在 capability PR 里
-    顺手做了 activation——而 activation 必须是 3R-b 的一次原子迁移，与删除文件、
-    清理引用、落 marker 同批发生。
+    `CLAUDE.md` 同时退出版本库，但它**从来不是** A_asset（`#101`
+    issuecomment-5380936372），因此不走退役生命周期。把它写进来会让
+    `invalid_retirements` 永远非空、`migration_complete` 永远为假——
+    「两份一起删所以两份一起登记」造出的是一个不可完成的迁移。
+
+    两个集合的分工由 `test_the_delivery_denylist_is_a_separate_set_from_retirement`
+    钉住。
     """
-    assert ownership.RETIRED_A_EXACT_FILES == frozenset()
+    assert ownership.RETIRED_A_EXACT_FILES == frozenset({"AGENTS.md"})
 
 
-def test_the_real_repository_has_nothing_retired_and_nothing_unexplained():
-    """真实仓库在退役维度上的当前姿态，与 `#128` 合并时逐字相同。
+def test_the_real_repository_has_one_retirement_and_nothing_unexplained():
+    """真实仓库在退役维度上的完成态姿态。
 
-    与 `test_the_real_repository_still_has_exactly_one_migration_violation` 分开写：
-    那一条是 `#128` 留下的原始绊线，**不动它**，否则「修正」与「改到通过」不可分辨。
-    本条只补新增字段的当前值。
+    四个字段一起钉，因为它们各自对应一种**不同**的失败：
+
+        retired              历史资产缺席且**有**登记        ← 正常退役
+        unexplained          缺席但**无**登记                ← #128 的洞
+        retired_but_tracked  登记了却仍在版本库里            ← 退役没真正执行
+        invalid_retirements  登记了一个从来不是 A_asset 的项  ← CLAUDE.md 陷阱
     """
     report = real_report()
 
-    assert report.retired == ()
+    assert report.retired == ("AGENTS.md",)
     assert report.unexplained == ()
     assert report.retired_but_tracked == ()
     assert report.invalid_retirements == ()
-    assert report.migration_complete is False
+    assert report.migration_complete is True

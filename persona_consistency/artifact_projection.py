@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from persona_consistency.models import PersonaSignalContractError
 
-# runtime-only：撞 `AGENTS.md` §3（明文 persona_id / 逐条 ID 列表），不得进入任何产物。
+# runtime-only：撞仓库数据边界（明文 persona_id / 逐条 ID 列表），不得进入任何产物。
 _PAYLOAD_DROP = frozenset({"constraint_ids"})
 _SNAPSHOT_REF_DROP = frozenset({"persona_id"})
 

@@ -138,7 +138,7 @@ def test_constraints_directory_is_registered_in_pr_path_check():
 
     `publicDirectories` 只有 tests/ docs/ .github/，`publicRootFiles` 是精确
     匹配集合。未登记的 `constraints/` 会落进 `unknownPaths`，PR 直接被拦。
-    AGENTS.md 对根目录**文件**有这条要求，根目录**目录**同理。
+    `publicRootFiles` 对根目录**文件**有这条要求，根目录**目录**同理。
     """
     body = (REPO_ROOT / ".github" / "workflows" / "pr-path-check.yml").read_text(encoding="utf-8")
     assert "'constraints/'" in body or '"constraints/"' in body, (

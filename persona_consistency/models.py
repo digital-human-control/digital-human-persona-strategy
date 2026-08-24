@@ -57,7 +57,7 @@ SUPPORTED_CONSTRAINT_TYPES = frozenset(
 class PersonaSnapshotRef:
     """`docs/cross_group_json_interface_v0.1.md` §1.5 的 Persona 快照引用。
 
-    `persona_id` 是 runtime-only 字段（`AGENTS.md` §3 明令不进仓库），
+    `persona_id` 是 runtime-only 字段（仓库数据边界明令不进仓库），
     删除它的唯一执行者是本包的产物投影函数，不由持有方各自裁剪。
     """
 

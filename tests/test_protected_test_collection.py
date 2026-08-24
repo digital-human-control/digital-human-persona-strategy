@@ -222,15 +222,53 @@ def test_the_real_repository_currently_passes_the_gate():
     nodes = verifier.verify(verifier.CI_WORKFLOW.read_text(encoding="utf-8"))
 
     assert nodes, "受保护用例集合为空"
-    assert all(node.startswith(PROTECTED) for node in nodes)
+    # 按**真实名单**逐条归属，不写死单个文件：3R-b 之后名单是两条，写死
+    # `startswith(PROTECTED)` 会把第二个文件的 node 判成越界。
+    assert all(
+        any(node.startswith(f) for f in verifier.PROTECTED_TEST_FILES) for node in nodes
+    )
+    # 每个受保护文件都必须**真的**贡献了 node——否则「名单加了一条但它一个用例
+    # 都没有」会以全绿的形式通过。
+    for protected in verifier.PROTECTED_TEST_FILES:
+        assert any(node.startswith(protected) for node in nodes), protected
 
 
 def test_the_protected_list_is_not_empty_and_every_entry_exists():
     """名单本身的守卫：不得为空，且每一条都必须真实存在。
 
-    不钉具体条数——将来给受保护文件加第 37 个用例是合法的，不该把这条弄红；
-    Round 2 Step 3R-b 之后 delivery cleanliness gate 会加入名单，那时条数还会变。
+    不钉具体条数——将来给受保护文件加第 37 个用例是合法的，不该把这条弄红。
+    **成员资格**由下一条单独钉住：这条是包含式的，名单缩水时它不会说话。
     """
     assert verifier.PROTECTED_TEST_FILES
     for relative in verifier.PROTECTED_TEST_FILES:
         assert (REPO_ROOT / relative).is_file(), relative
+
+
+def test_the_protected_list_names_exactly_the_declared_repo_boundary_gates():
+    """**成员资格钉成相等，不是包含。**
+
+    上面两条都在**当前名单上**逐条求值：名单里剩几条，它们就检查几条。于是从名单里
+    删掉一条的改动全绿——被守护对象消失，包含式判据跟着空洞成立。
+
+    这个缺口的强度还随名单长度反着变，很容易被忽略：
+
+        名单只有 1 条   删掉它 → 空表 → 撞上「不得为空」→ 红
+        名单有 2 条以上 删掉任意一条 → 剩下的仍然逐条通过 → 全绿
+
+    3R-b 把名单从 1 条加到 2 条，那层附带保护正好在这一刻消失，所以补在这里。
+    实测：把 `tests/test_delivery_cleanliness.py` 从名单里删掉，全量 3032 passed。
+
+    钉相等的两个方向都是有意的：
+
+        少一条 → 红。有人把仓库边界门禁移出保护范围，必须有人看见。
+        多一条 → 也红。新增受保护文件是一次治理决定（收录标准见
+                 `verify_protected_test_collection.py` 里 PROTECTED_TEST_FILES 的注释），
+                 应当在这里显式过一遍，而不是某个 PR 顺手加进去没人发现。
+
+    递归到此为止：本文件自己**不在**受保护名单里。把守卫的守卫也收进去会让名单按
+    收录标准之外的理由膨胀，而那份注释明确警告过膨胀的后果。这一层的登记见 PR 正文。
+    """
+    assert verifier.PROTECTED_TEST_FILES == (
+        "tests/evaluation/characterbench/test_tracked_content_gate.py",
+        "tests/test_delivery_cleanliness.py",
+    )

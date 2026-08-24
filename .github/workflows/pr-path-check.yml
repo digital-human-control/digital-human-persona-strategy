@@ -76,17 +76,21 @@ jobs:
               '.gitignore',
               '.gitattributes',
               'LICENSE',
-              // 编码 agent 的执行约定。必须放仓库根目录：Codex CLI 只自动读取
-              // 根目录的 AGENTS.md，Claude Code 只自动读取根目录的 CLAUDE.md，
-              // 挪进 docs/ 就不会被自动加载，等于没写。
-              'AGENTS.md',
-              'CLAUDE.md',
             ]);
 
-            // Round 2 Step 3R：agent 指令资产的退役分治。**当前是空集合。**
+            // Round 2 Step 3R-b：agent 指令资产已退役。**这是最终交付禁止项。**
             //
-            // 空集合意味着下面那段分治永不触发，路径分类行为与本次改动之前逐字节
-            // 相同。填充它是 3R-b 的动作，不是本次的。
+            // 与 ownership.py 的 RETIRED_A_EXACT_FILES 是**两个独立集合**，不要合并：
+            //
+            //   RETIRED_A_EXACT_FILES = {AGENTS.md}
+            //       历史 A_asset 的生命周期。CLAUDE.md 从来不是 A_asset，
+            //       写进去会让 migration 永远无法 complete。
+            //
+            //   agentInstructionDenylist = {AGENTS.md, CLAUDE.md}
+            //       最终交付物里禁止出现的 agent 指令资产。判据是「能不能进版本库」，
+            //       与历史账本分母无关。
+            //
+            // 合成一个集合的话，两条判据里必然有一条要迁就另一条。
             //
             // 为什么必须先按 status 分治、而不能等到退役那次 PR 再一起改：退役 PR 会
             // 同时（a）删除这些文件、（b）把它们移出 publicRootFiles。而
@@ -95,7 +99,10 @@ jobs:
             // 的白名单。若只看 filename、丢掉 status，那条 PR 会被自己判成「未分类
             // 路径」而卡死。反过来「先保留白名单、事后再删」也不行：那会在合并后留下
             // 一个可以把 agent 文件重新加回来的窗口。
-            const agentInstructionDenylist = new Set([]);
+            const agentInstructionDenylist = new Set([
+              'AGENTS.md',
+              'CLAUDE.md',
+            ]);
             const agentInstructionDenylistPrefixes = [];
 
             const changedFiles = await github.paginate(
