@@ -10,16 +10,32 @@ persona-only 的 PR（`#82`、`#83`）路由给了对话策略线负责人。
 本模块从它派生，不复述任何路径。`CLAUDE.md` 早写过「不单独维护第二份规则——两份规则
 各自漂移时，漏掉的那条正好会是出事的那条」，这里是它的自动化版本。
 
-## 两个必须分开的量
+## 三个必须分开的量
 
     responsibility set          = changed files → CODEOWNERS last-match → owners 并集
                                   **与 PR author 无关**
     actionable review-request   = responsibility set 中 GitHub 实际允许 request 的人
                                   （GitHub 不接受把作者请求成 reviewer）
+    per-path provenance         = 每个路径**凭哪条规则**拿到这些 owner
+                                  （`matched_pattern` + `match_kind`）
 
-合成一个量正是原实现出错的根源：它在求责任集的过程里就把作者过滤掉了，于是
+前两个合成一个量正是原实现出错的根源：它在求责任集的过程里就把作者过滤掉了，于是
 「唯一负责人恰好是作者」被兜底逻辑变成了「另一位工作线负责人负责」。责任不会因为
 谁提交而转移，只有**能不能发出请求**会变。
+
+## 为什么 provenance 不能由 owners 反推（`#100` Round 2 第 1 项）
+
+`owners` 丢掉了「凭什么」。实测当前仓库里四条路径的 owners **完全相同**：
+
+    AGENTS.md                     ('@hn666', '@Jy1-Xu')   ← 落 `*`，fallback
+    CLAUDE.md                     ('@hn666', '@Jy1-Xu')   ← 落 `*`，fallback
+    persona_snapshot/x.py         ('@hn666', '@Jy1-Xu')   ← 落 `*`，fallback
+    .github/scripts/ownership.py  ('@hn666', '@Jy1-Xu')   ← 落 `/.github/`，explicit
+
+只看 `len(owners) > 1` 的判据把这四条判成同一类。Round 2 的迁移 validator 要判的却是
+「这条资产是否**被明确指定**为共同域」——`AGENTS.md` 与本文件在那个判据下必须分属两类，
+而唯一能分辨它们的就是 `match_kind`。**默认行的 owners 恰好等于共同域负责人集合是一个
+巧合，不是一条可依赖的性质**：改一次 CODEOWNERS 默认行就会让基于 owners 的判据静默失真。
 
 ## 支持的 pattern 形态与 fail closed
 
@@ -60,6 +76,27 @@ class Rule(NamedTuple):
     """一条 CODEOWNERS 规则。`pattern` 保留原文，用于错误消息与调试。"""
 
     pattern: str
+    owners: tuple[str, ...]
+
+
+#: `match_kind` 的三个取值。写成常量而不是裸字符串：下游 validator 要按它分类，
+#: 拼错一个字母的后果是「那一类恰好没有成员」——一个静默通过的空集合判据。
+MATCH_EXPLICIT = "explicit"
+MATCH_FALLBACK = "fallback"
+MATCH_UNMATCHED = "unmatched"
+
+
+class PathOwnership(NamedTuple):
+    """单个路径的归属**及其来源**。
+
+    `matched_pattern` 是**获胜**规则的 pattern 原文，不是第一条匹配的，也不是全部匹配
+    规则的列表——CODEOWNERS 以最后匹配者为准，只有获胜者决定 owners，记录别的会让下游
+    以为自己在看一个多选项集合。无任何规则匹配时为 `None`。
+    """
+
+    path: str
+    matched_pattern: str | None
+    match_kind: str
     owners: tuple[str, ...]
 
 
@@ -127,16 +164,32 @@ def _matches(pattern: str, path: str) -> bool:
     return path == body or path.startswith(body + "/")
 
 
+def path_provenance(path: str, rules: Iterable[Rule]) -> PathOwnership:
+    """单个文件的归属及其来源。**最后匹配的规则获胜。**
+
+    `match_kind` 由 `_parse_pattern()` 判定而不是直接比对 `"*"` 字面量：pattern 语法的
+    authority 只有那一个函数，在这里重写一遍「什么算默认行」就又是一份会漂移的副本，
+    而漂移的那一版一定是把某些 fallback 误报成 explicit——那正是本函数要防的方向。
+    """
+    winner: Rule | None = None
+    for rule in rules:
+        if _matches(rule.pattern, path):
+            winner = rule
+    if winner is None:
+        return PathOwnership(path, None, MATCH_UNMATCHED, ())
+    kind = MATCH_FALLBACK if _parse_pattern(winner.pattern) == "*" else MATCH_EXPLICIT
+    return PathOwnership(path, winner.pattern, kind, winner.owners)
+
+
 def owners_for_path(path: str, rules: Iterable[Rule]) -> tuple[str, ...]:
     """单个文件的 owners。**最后匹配的规则获胜**，没有任何匹配时返回空元组。
 
+    直接派生自 `path_provenance()`，不自带第二个匹配循环：两份实现漂移时，
+    「owners 与 provenance 说的不是同一条规则」这种缺陷在任何单量断言下都看不出来。
+
     不在这里兜底：是否允许「无人负责」是调用方的策略，不是匹配算法的一部分。
     """
-    found: tuple[str, ...] = ()
-    for rule in rules:
-        if _matches(rule.pattern, path):
-            found = rule.owners
-    return found
+    return path_provenance(path, rules).owners
 
 
 def responsibility_set(paths: Iterable[str], rules: Iterable[Rule]) -> frozenset[str]:
@@ -171,15 +224,22 @@ def actionable_reviewers(responsibility: Iterable[str], author: str) -> tuple[st
 
 
 def resolve(codeowners_text: str, paths: Iterable[str], author: str) -> dict:
-    """一次算出两个量，供 workflow 消费。两者都输出，便于日志里看出差别。"""
+    """一次算出三个量，供 workflow 与迁移 validator 消费。全部输出，便于看出差别。
+
+    三者都从**同一份** provenance 派生，不各走一遍匹配：分别计算时，
+    「responsibility 说共同域、provenance 说 explicit 单人」这种自相矛盾会一直绿着。
+    """
     rules = parse_codeowners(codeowners_text)
-    paths = list(paths)
-    responsibility = responsibility_set(paths, rules)
-    unowned = [p for p in paths if not owners_for_path(p, rules)]
+    provenance = [path_provenance(path, rules) for path in paths]
+    responsibility = frozenset(
+        owner for entry in provenance for owner in entry.owners
+    )
+    unowned = [entry.path for entry in provenance if not entry.owners]
     return {
         "responsibility": sorted(responsibility),
         "actionable": list(actionable_reviewers(responsibility, author)),
         "unowned_paths": unowned,
+        "provenance": [entry._asdict() for entry in provenance],
     }
 
 
