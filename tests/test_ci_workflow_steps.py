@@ -149,3 +149,31 @@ def test_verification_is_not_neutralised_by_continue_on_error():
             assert not s.get("continue-on-error"), (
                 "版本验证 step 带了 continue-on-error，失败不会让 job 红"
             )
+
+
+def test_the_protected_collection_gate_runs_as_its_own_step():
+    """**收集完整性判据必须自己执行，不经过 pytest 的选择。**
+
+    写成套件里的一个测试会有同型漏洞：任何收窄 pytest selection 的改动会把被守护
+    对象与守卫**一起**排除，CI 仍然全绿——守卫和被守护对象一起消失。
+
+    本条钉的是「那一步真的在工作流里」，与 `tests/test_protected_test_collection.py`
+    钉的「脚本逻辑正确」是两件事，缺哪一件那道门禁都不成立。
+    """
+    steps = _steps()
+    runs = [step.get("run") or "" for step in steps]
+    gate = [r for r in runs if "verify_protected_test_collection.py" in r]
+
+    assert len(gate) == 1, "工作流里没有独立执行收集完整性判据的步骤"
+    assert not any("pytest" in r for r in gate), (
+        "收集完整性判据被塞进了 pytest 调用里——那样它会随 selection 一起被排除"
+    )
+
+    gate_index = next(
+        i for i, r in enumerate(runs) if "verify_protected_test_collection.py" in r
+    )
+    suite_index = next(
+        i for i, r in enumerate(runs)
+        if "pytest" in r and "--version" not in r
+    )
+    assert gate_index < suite_index, "判据应作为 preflight 先跑，失败时快速反馈"

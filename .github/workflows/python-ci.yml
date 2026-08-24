@@ -93,5 +93,16 @@ jobs:
       # -ra 把 skip 的原因打进摘要。CI 上必然有一条 skip：A1.5 清洗回归要读
       # data/ 下的 CharacterBench 原始数据，而那份数据没有再分发许可、不进仓库。
       # 不加 -ra 的话，「跳过了什么、为什么」在 CI 输出里是看不见的。
+      # 受保护的仓库边界门禁必须始终在 CI 的收集范围内。
+      #
+      # **必须是独立步骤，不能写成套件里的一个测试。** 写成测试会有一个同型漏洞：
+      # 任何收窄 pytest selection 的改动会把被守护对象与守卫**一起**排除，CI 仍然
+      # 全绿。守卫得自己执行，不经过 pytest 的选择。
+      #
+      # 判据落在收集**结果**上，不是命令字符串——`--ignore` / `-k` / `--deselect` /
+      # 路径收窄以及任何未来的选择方式，只要让受保护用例缺席就会红。
+      - name: Verify protected tests are still collected
+        run: python .github/scripts/verify_protected_test_collection.py
+
       - name: Run tests
         run: python -m pytest tests/ persona_schema/ -q -ra
