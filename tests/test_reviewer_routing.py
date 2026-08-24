@@ -206,6 +206,146 @@ def test_adding_a_later_rule_changes_the_winner():
 
 
 # ---------------------------------------------------------------------------
+# per-path provenance（`#100` Round 2 第 1 项）
+# ---------------------------------------------------------------------------
+#
+# 这一节钉的是「凭哪条规则」，不是「谁负责」。两者在当前仓库里恰好无法互推：
+#
+#     AGENTS.md                     ('@hn666', '@Jy1-Xu')   落 `*`          fallback
+#     .github/scripts/ownership.py  ('@hn666', '@Jy1-Xu')   落 `/.github/`  explicit
+#
+# owners 逐字相同。迁移 validator 要判的是「是否被**明确指定**为共同域」，只看 owners
+# 会把这两条判成同一类，于是 `AGENTS.md` 在 A 侧被认定为共同域资产、在 C 侧被判成
+# unclassified —— 正是迁移合同要挡的 authority 冲突。唯一能分辨的是 `match_kind`。
+
+def test_provenance_reports_the_exact_explicit_rule(rules):
+    """精确规则：四个字段都要对，不能只对 owners。"""
+    entry = ownership.path_provenance("README.md", rules)
+    assert entry.path == "README.md"
+    assert entry.matched_pattern == "/README.md"
+    assert entry.match_kind == ownership.MATCH_EXPLICIT
+    assert entry.owners == ("@alice", "@bob")
+
+
+def test_provenance_reports_the_directory_rule_that_actually_won(rules):
+    """目录形态：获胜的是 `/src/persona/`，不是同样匹配的默认行。"""
+    entry = ownership.path_provenance("src/persona/deep/nested/x.py", rules)
+    assert entry.matched_pattern == "/src/persona/"
+    assert entry.match_kind == ownership.MATCH_EXPLICIT
+    assert entry.owners == ("@alice",)
+
+
+def test_the_default_line_is_reported_as_fallback_not_as_an_explicit_owner(rules):
+    """落默认行必须**显式标成 fallback**。
+
+    把它标成 explicit 是本节要防的主缺陷形态：默认行的 owners 恰好等于共同域负责人
+    集合，标错之后每一个下游判据都会得到「这条资产被明确指定为共同域」这个假命题，
+    而它在 owners 层面看起来完全正确。
+    """
+    entry = ownership.path_provenance("pipeline.py", rules)
+    assert entry.matched_pattern == "*"
+    assert entry.match_kind == ownership.MATCH_FALLBACK
+    assert entry.owners == ("@alice", "@bob")
+
+
+def test_provenance_shows_the_winning_pattern_when_several_rules_match():
+    """多条规则同时匹配时，provenance 必须指向**真正获胜**的那条。
+
+    三层同时命中：`*` → `/src/persona/` → `/src/persona/secret/`。
+    读到第一条匹配就停会报 `*`（且 `match_kind` 变成 fallback），
+    这两处错误都能被本条抓到。
+    """
+    extended = ownership.parse_codeowners(
+        synthetic_text() + "/src/persona/secret/  @dave\n"
+    )
+    deep = ownership.path_provenance("src/persona/secret/x.py", extended)
+    assert deep.matched_pattern == "/src/persona/secret/"
+    assert deep.match_kind == ownership.MATCH_EXPLICIT
+    assert deep.owners == ("@dave",)
+
+    # 同一次里钉住"没被最后一条误伤"的那一半，否则一个"永远返回最后一条规则"的实现
+    # 也能通过上面三行。
+    shallow = ownership.path_provenance("src/persona/x.py", extended)
+    assert shallow.matched_pattern == "/src/persona/"
+    assert shallow.owners == ("@alice",)
+
+
+def test_an_unmatched_path_is_reported_as_unmatched_and_never_guesses_an_owner():
+    """没有默认行时：`unmatched` + `matched_pattern=None` + 空 owners。
+
+    这个状态在真实 CODEOWNERS 上**不可达**（它有默认行）。钉它是为了守住「删掉默认行」
+    这条改动：没有本条时，那种改动会让下游拿到一个 owners 为空却标着 fallback 的条目。
+    """
+    rules = ownership.parse_codeowners("/src/persona/  @alice\n")
+    entry = ownership.path_provenance("elsewhere.py", rules)
+    assert entry.matched_pattern is None
+    assert entry.match_kind == ownership.MATCH_UNMATCHED
+    assert entry.owners == ()
+
+
+def test_owners_for_path_and_provenance_cannot_disagree(rules):
+    """两个出口必须出自同一次匹配。
+
+    `owners_for_path()` 派生自 `path_provenance()`；本条是那个结构约束的可证伪形态——
+    有人把它改回自带匹配循环时，只要两份实现在任一路径上分叉就会转红。
+    """
+    paths = [
+        "src/persona/x.py", "src/dialogue/y.py", "tests/persona/z.py",
+        "README.md", "pipeline.py", "src/persona/secret/deep.py",
+    ]
+    for path in paths:
+        assert ownership.owners_for_path(path, rules) == ownership.path_provenance(path, rules).owners
+
+
+def test_resolve_emits_provenance_consistent_with_the_responsibility_set():
+    """`resolve()` 的三个量派生自同一份 provenance，不得互相矛盾。"""
+    text = synthetic_text()
+    paths = ["src/persona/a.py", "src/dialogue/b.py", "pipeline.py"]
+    result = ownership.resolve(text, paths, "@carol")
+
+    assert [entry["path"] for entry in result["provenance"]] == paths, "顺序即输入顺序"
+    union = {owner for entry in result["provenance"] for owner in entry["owners"]}
+    assert sorted(union) == result["responsibility"]
+    assert [entry["match_kind"] for entry in result["provenance"]] == [
+        ownership.MATCH_EXPLICIT, ownership.MATCH_EXPLICIT, ownership.MATCH_FALLBACK,
+    ]
+
+
+def test_identical_owners_are_still_distinguishable_by_match_kind():
+    """**本节最重要的一条。**
+
+    两条路径 owners 逐字相同、`match_kind` 必须不同。任何「由 owners 反推 provenance」
+    的实现都过不了这条，而那正是 Round 2 迁移 validator 会踩的坑。
+    """
+    rules = ownership.parse_codeowners(synthetic_text())
+    fallback = ownership.path_provenance("pipeline.py", rules)
+    explicit = ownership.path_provenance("README.md", rules)
+
+    assert fallback.owners == explicit.owners == ("@alice", "@bob")
+    assert fallback.match_kind == ownership.MATCH_FALLBACK
+    assert explicit.match_kind == ownership.MATCH_EXPLICIT
+
+
+def test_agents_md_currently_reaches_its_owners_through_the_default_line():
+    """真实 CODEOWNERS 上的迁移**起点**，`#100` Round 2 已实测登记。
+
+    与上面的合成用例不同，这条刻意绑真实文件：Round 2 第 3 步给 `AGENTS.md` 补显式
+    多 owner 规则时，本条**必须**跟着改红——那就是迁移生效的信号。改它的正确时机是
+    那一次提交，不是提前放宽。**在此之前它转红，说明有人在计划外改动了责任边界。**
+    """
+    real = ownership.parse_codeowners(CODEOWNERS.read_text(encoding="utf-8"))
+    agents = ownership.path_provenance("AGENTS.md", real)
+    shared_explicit = ownership.path_provenance(".github/scripts/ownership.py", real)
+
+    assert agents.matched_pattern == "*"
+    assert agents.match_kind == ownership.MATCH_FALLBACK
+    assert shared_explicit.match_kind == ownership.MATCH_EXPLICIT
+    assert agents.owners == shared_explicit.owners, (
+        "两者 owners 相同正是问题所在：只看 owners 的判据分辨不出它们"
+    )
+
+
+# ---------------------------------------------------------------------------
 # fail closed：不认识的形态必须炸，不得静默兜底
 # ---------------------------------------------------------------------------
 
