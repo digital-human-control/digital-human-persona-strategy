@@ -175,3 +175,20 @@ def test_the_workflow_reads_file_status_not_only_filename():
 
     assert "file.status" in body, "工作流不再读取 file.status，退役 PR 会自锁"
     assert "'removed'" in body, "工作流不再区分 removed，删除动作会被判成未分类路径"
+
+
+def test_the_workflow_also_reads_the_previous_filename():
+    """**denylisted 资产只有一种合法退出方式：删除。**
+
+    只看 `filename` 会把禁令从「禁止 agent 指令资产」悄悄降格成「禁止几个固定文件名」：
+    `git mv AGENTS.md docs/development_notes.md` 的 `filename` 不在名单里，于是按普通
+    公共路径分类并放行，内容原样留在版本库。`copied` 同样携带 `previous_filename`，
+    所以判据不能限定在 `status === 'renamed'` 上。
+
+    **结构性断言**：它挡的是「有人把旧路径这一侧删掉」，不证明分支逻辑正确。
+    """
+    body = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "previous_filename" in body, (
+        "工作流不再检查 previous_filename —— 改名/复制可以把 agent 指令资产带出 denylist"
+    )
