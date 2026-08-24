@@ -15,7 +15,16 @@
 ## 仓库根只有一个 authority，而测试用另一种方法推导它
 
 生产按 `__file__` 的固定层数上溯。测试**不得**用同样方式算期望值——那时层数写错，
-两边会一起错。测试改为从自己出发向上找 `AGENTS.md` 这个仓库标记文件。
+两边会一起错。测试改为从自己出发向上找**结构完整**的目录。
+
+判据是三项真实产品结构**按预期类型**同时在场——`requirements.txt` 是文件，
+`persona_schema/` 与 `evaluation/` 是目录——而不是某一个标记文件。初版找的是
+`AGENTS.md`，那让测试的根 authority 依赖一份 Agent 指令文档；换成 `README.md` /
+`LICENSE` 只是把依赖挪个名字，而且这两个名字在任意上级目录里出现的概率不可忽略。
+结构判据用的是仓库**本来就有**的组成部分，没有为了「能被认出来」而制造任何新东西。
+
+类型必须一起钉：只用 `exists()` 的话，三个**同名普通文件**就能让判据全为真，实际
+命题会从「三项产品结构同时在场」悄悄弱化成「这三个名字出现过」。
 
 ## symlink：本机拿不到权限，如实登记并换一条等强度的证明
 
@@ -80,12 +89,43 @@ def symlinks_available() -> bool:
         return True
 
 
-def repo_root_by_marker() -> Path:
-    """与生产**不同**的推导方式：向上找仓库标记文件，而不是数目录层数。"""
-    for candidate in Path(__file__).resolve().parents:
-        if (candidate / "AGENTS.md").is_file():
+#: 仓库根的**结构判据**，按**类型**分开声明。
+#:
+#: 这几项是仓库自身的组成部分，不是为了被认出来而存在的标记——所以它们不会因为
+#: 交付边界变化（例如 Agent 指令文档退出版本库）而消失。
+#:
+#: 分成两个元组而不是一个名字表，是因为 `exists()` 不区分类型：三个**同名普通文件**
+#: 也能让 `exists()` 全为真，判据于是退化成「这三个名字出现过」。那比「三项真实产品
+#: 结构同时在场」弱，而后者才是本判据作为独立 authority 的全部理由。
+REPO_ROOT_FILES = ("requirements.txt",)
+REPO_ROOT_DIRS = ("persona_schema", "evaluation")
+
+
+def _is_repo_root(candidate: Path) -> bool:
+    """判据**只**看类型化的结构组合，不看任何标记文件。"""
+    return all(
+        (candidate / name).is_file() for name in REPO_ROOT_FILES
+    ) and all((candidate / name).is_dir() for name in REPO_ROOT_DIRS)
+
+
+def repo_root_by_structure(start: Path | None = None) -> Path:
+    """与生产**不同**的推导方式：向上找结构完整的目录，而不是数目录层数。
+
+    搜索的是 `start` 的**祖先**，不含 `start` 自己——`start` 按生产的调用形态取一个
+    **文件**路径（默认 `__file__`），它所在的目录因此是第一个候选。
+
+    找不到就 **fail closed**。绝不退回某个 ancestor：本函数存在的唯一理由是给
+    `release._repo_root()` 的层数提供一个独立期望值，退回一个「看起来合理」的上级目录
+    会让层数写错这条缺陷带着一个自洽的路径通过检查。
+    """
+    origin = Path(__file__ if start is None else start).resolve()
+    for candidate in origin.parents:
+        if _is_repo_root(candidate):
             return candidate
-    raise AssertionError("找不到仓库标记 AGENTS.md")
+    raise AssertionError(
+        f"从 {origin} 向上找不到结构完整的仓库根，"
+        f"判据为 文件 {REPO_ROOT_FILES} + 目录 {REPO_ROOT_DIRS}"
+    )
 
 
 @pytest.fixture
@@ -128,7 +168,146 @@ def names_in(directory: Path) -> list[str]:
 
 def test_repo_root_points_at_the_repository():
     """层数写错时这条转红。期望值由**另一种**推导方式给出。"""
-    assert release._repo_root().resolve() == repo_root_by_marker()
+    assert release._repo_root().resolve() == repo_root_by_structure()
+
+
+# ------------------------------------------------ 根定位本身：不得依赖任何 Agent 指令文档
+#
+# 下面这组用**合成目录树**钉 `repo_root_by_structure()` 自己的性质。合成树建在系统临时
+# 目录（`tempfile`）而不是 `tmp_path`：`--basetemp=.pytest_tmp` 会把 `tmp_path` 放在**仓库
+# 内部**，那样向上搜索迟早会撞到真实仓库根，反例就只能弱化成「≠ 合成根」。落在仓库外时，
+# 反例可以直接断言 **抛异常**——它的祖先里没有任何结构完整的目录（实测成立）。
+
+
+def make_structure_tree(root: Path, files=(), dirs=()) -> Path:
+    """按给定的**文件**与**目录**造一棵树，返回树内一个**嵌套文件**作为搜索起点。
+
+    两个参数分开而不是靠后缀猜类型：靠后缀猜的话，这个夹具自己就带着一条未声明的
+    类型假设，于是它没法用来构造「名字对但类型错」的反例——而那正是要钉的东西。
+
+    起点取文件而不是目录，与生产调用形态（`__file__`）一致。
+    """
+    for name in files:
+        (root / name).write_text("x", encoding="utf-8")
+    for name in dirs:
+        (root / name).mkdir()
+    nested = root / "pkg" / "sub"
+    nested.mkdir(parents=True)
+    start = nested / "probe.py"
+    start.write_text("", encoding="utf-8")
+    return start
+
+
+def test_the_repo_root_is_found_without_any_agent_instruction_file():
+    """**这条是本次改动的承重点。**
+
+    合成树里结构齐全、且**故意没有** `AGENTS.md`。根定位必须照样成功——否则
+    Agent 指令文档退出版本库后，CI 的 fresh checkout 会红而本地（文件仍在磁盘）不会。
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        start = make_structure_tree(root, REPO_ROOT_FILES, REPO_ROOT_DIRS)
+
+        assert not (root / "AGENTS.md").exists()
+        assert repo_root_by_structure(start) == root
+
+
+@pytest.mark.parametrize("missing", (*REPO_ROOT_FILES, *REPO_ROOT_DIRS))
+def test_any_missing_structural_entry_means_not_a_repo_root(missing):
+    """所有项**同时**在场才算根。少任何一项都不认，并且 fail closed。
+
+    参数化直接绑两个判据元组：判据加项时这组用例自动跟着长，不会漏掉新项。
+    """
+    files = tuple(name for name in REPO_ROOT_FILES if name != missing)
+    dirs = tuple(name for name in REPO_ROOT_DIRS if name != missing)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        start = make_structure_tree(root, files, dirs)
+
+        with pytest.raises(AssertionError, match="结构完整"):
+            repo_root_by_structure(start)
+
+
+@pytest.mark.parametrize("name", REPO_ROOT_DIRS)
+def test_a_structural_directory_present_as_a_plain_file_is_not_a_repo_root(name):
+    """名字对、类型错，也不算根。
+
+    `exists()` 不区分类型，于是三个**同名普通文件**就能让判据全为真——判据会悄悄退化成
+    「这三个名字出现过」。那比「三项真实产品结构同时在场」弱，而后者才是本判据作为
+    独立 authority 的全部理由。
+    """
+    files = (*REPO_ROOT_FILES, name)
+    dirs = tuple(other for other in REPO_ROOT_DIRS if other != name)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        start = make_structure_tree(root, files, dirs)
+
+        assert (root / name).is_file()
+        assert (root / name).exists()          # 旧判据会认这棵树
+        with pytest.raises(AssertionError, match="结构完整"):
+            repo_root_by_structure(start)
+
+
+@pytest.mark.parametrize("name", REPO_ROOT_FILES)
+def test_a_structural_file_present_as_a_directory_is_not_a_repo_root(name):
+    """反方向同理：`requirements.txt` 是个**目录**时也不算根。"""
+    files = tuple(other for other in REPO_ROOT_FILES if other != name)
+    dirs = (*REPO_ROOT_DIRS, name)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        start = make_structure_tree(root, files, dirs)
+
+        assert (root / name).is_dir()
+        assert (root / name).exists()          # 旧判据会认这棵树
+        with pytest.raises(AssertionError, match="结构完整"):
+            repo_root_by_structure(start)
+
+
+def test_an_agent_instruction_file_alone_is_not_a_repo_root():
+    """只有 `AGENTS.md` 不算根。
+
+    钉的是反向：旧判据认这棵树，新判据必须不认。否则「去 marker 化」可能只是加了几项
+    结构、却把旧的标记判断留在 `or` 的另一侧。
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        start = make_structure_tree(root, ("AGENTS.md",))
+
+        assert (root / "AGENTS.md").is_file()
+        with pytest.raises(AssertionError, match="结构完整"):
+            repo_root_by_structure(start)
+
+
+def test_finding_nothing_raises_instead_of_returning_an_ancestor():
+    """搜不到时必须抛，不得退回任何祖先。
+
+    退回祖先是最危险的失败形态：`test_repo_root_points_at_the_repository` 会拿到一个
+    **看起来是路径**的期望值，于是「层数写错」这条缺陷带着自洽的比较结果通过。
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        start = make_structure_tree(root, ())
+
+        with pytest.raises(AssertionError, match="结构完整"):
+            repo_root_by_structure(start)
+
+
+def test_the_structural_criterion_names_no_agent_instruction_artifact():
+    """判据本身不得点名任何 Agent 指令文档——包括将来有人「顺手」加回来。"""
+    declared = (*REPO_ROOT_FILES, *REPO_ROOT_DIRS)
+    assert "AGENTS.md" not in declared
+    assert "CLAUDE.md" not in declared
+    assert REPO_ROOT_FILES == ("requirements.txt",)
+    assert REPO_ROOT_DIRS == ("persona_schema", "evaluation")
+
+
+def test_every_declared_entry_has_exactly_one_expected_type():
+    """同一个名字不得同时落进两个元组。
+
+    落进两个时判据自相矛盾（既要求是文件又要求是目录），恒为假——根定位会在真实仓库上
+    永久 fail closed。那种失败很响，但读起来像「结构判据坏了」而不是「声明写重了」。
+    """
+    assert not set(REPO_ROOT_FILES) & set(REPO_ROOT_DIRS)
 
 
 def test_canonical_roots_are_the_frozen_relative_paths(fake_repo):
