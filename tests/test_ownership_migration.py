@@ -437,6 +437,206 @@ def test_classification_is_driven_by_the_authority_not_by_hardcoded_paths():
 
 
 # ---------------------------------------------------------------------------
+# 退役生命周期（`#101` issuecomment-5394974153 / Round 2 Step 3R-a）
+#
+# 本节钉的是**正面谓词**：每个历史 exact-file 资产都必须被解释。旧实现只问
+# 「有没有找到违规」，于是资产被删掉时静默判定迁移完成——那是 `#128` 留下的洞。
+# ---------------------------------------------------------------------------
+
+#: 与 `SYNTHETIC_TRACKED` 只差一条：`AGENTS.md` 不在 tracked universe 里。
+#: 用它模拟「历史资产已从版本库移除」，不去动真实仓库。
+SYNTHETIC_TRACKED_NO_AGENTS = tuple(
+    path for path in SYNTHETIC_TRACKED if path != "AGENTS.md"
+)
+
+
+def test_deleting_the_asset_is_not_a_way_to_complete_the_migration():
+    """**本节的承重点，也是 `#128` 那个洞的直接反证。**
+
+    `AGENTS.md` 从 tracked universe 消失、且没有任何退役登记时：
+
+        violations          空      —— 因为它根本没进入检查面
+        migration_complete  False   —— 但**不能**因此判定迁移完成
+
+    旧实现两者都成立于同一个 `not violations`，于是「资产被删掉」与「资产完成迁移」
+    不可分辨。这条用例把它们分开：判据必须落在 `unexplained` 上。
+    """
+    report = ownership.check_migration(
+        codeowners_text(MIGRATED), SYNTHETIC_TRACKED_NO_AGENTS, retired=()
+    )
+
+    assert report.violations == (), "它不在 tracked universe 里，本来就不会产生 violation"
+    assert report.unexplained == ("AGENTS.md",)
+    assert report.migration_complete is False
+
+
+def test_an_absent_historical_asset_with_a_retirement_record_is_explained():
+    """缺席 + 已显式退役 = 已解释。这是删除资产的**唯一**合法形态。"""
+    report = ownership.check_migration(
+        codeowners_text(MIGRATED), SYNTHETIC_TRACKED_NO_AGENTS, retired=("AGENTS.md",)
+    )
+
+    assert report.retired == ("AGENTS.md",)
+    assert report.unexplained == ()
+    assert report.violations == ()
+    assert report.migration_complete is True
+
+
+def test_a_retired_asset_that_is_still_tracked_fails():
+    """退役声明**不是永久豁免票**。
+
+    登记退役之后又把文件提交回来，若判据只看「缺席时是否已登记」，这条资产就会
+    永远绕过 explicit-shared 要求——退役声明变成一张一次写入、永久生效的豁免。
+    """
+    report = ownership.check_migration(
+        codeowners_text(NOT_MIGRATED), SYNTHETIC_TRACKED, retired=("AGENTS.md",)
+    )
+
+    assert report.retired_but_tracked == ("AGENTS.md",)
+    assert report.migration_complete is False
+
+
+def test_a_retired_asset_still_tracked_fails_even_when_it_is_compliant():
+    """即便它已经是显式共同域，`retired ∧ tracked` 仍然必须失败。
+
+    这条把上一条的判据与「合规性」彻底分开：失败原因是**状态自相矛盾**
+    （声称已退出版本库，却在版本库里），不是它归属写得对不对。
+    """
+    report = ownership.check_migration(
+        codeowners_text(MIGRATED), SYNTHETIC_TRACKED, retired=("AGENTS.md",)
+    )
+
+    assert report.violations == (), "它在 MIGRATED 下是合规的"
+    assert report.retired_but_tracked == ("AGENTS.md",)
+    assert report.migration_complete is False
+
+
+def test_retiring_a_prefix_asset_is_rejected():
+    """退役只对 exact file 成立。
+
+    `.github/**` 展开出零条路径不是「资产缺席」，而是 tracked universe 出了问题；
+    允许用退役去解释它，等于给一整类真实故障准备了一个静默出口。
+    """
+    report = ownership.check_migration(
+        codeowners_text(MIGRATED), SYNTHETIC_TRACKED, retired=(".github/",)
+    )
+
+    assert report.invalid_retirements == (".github/",)
+    assert report.migration_complete is False
+
+
+def test_retiring_something_that_was_never_a_historical_asset_is_rejected():
+    """只能退役**历史分母里有的**东西。
+
+    否则退役集合会变成第二张随手可写的名单，而历史分母是 `#101` 冻结、
+    13 笔账赖以分类的那一个。
+    """
+    report = ownership.check_migration(
+        codeowners_text(MIGRATED), SYNTHETIC_TRACKED, retired=("README.md",)
+    )
+
+    assert report.invalid_retirements == ("README.md",)
+    assert report.migration_complete is False
+
+
+def test_every_historical_exact_file_lands_in_exactly_one_bucket():
+    """分桶必须是**划分**：不重不漏。
+
+    漏一个成员就意味着它没被解释而报告说完成了；重复计一个则意味着两个桶的语义
+    重叠，读报告的人无法判断该改哪里。四种输入形态各验一次。
+    """
+    cases = [
+        (SYNTHETIC_TRACKED, (), codeowners_text(MIGRATED)),
+        (SYNTHETIC_TRACKED, (), codeowners_text(NOT_MIGRATED)),
+        (SYNTHETIC_TRACKED_NO_AGENTS, (), codeowners_text(MIGRATED)),
+        (SYNTHETIC_TRACKED_NO_AGENTS, ("AGENTS.md",), codeowners_text(MIGRATED)),
+        # 少了这一条就漏掉「同时 tracked 且 retired」这个形态——而那正是唯一可能
+        # 让一条资产同时落进 violations 与 retired_but_tracked 两个桶的输入。
+        (SYNTHETIC_TRACKED, ("AGENTS.md",), codeowners_text(NOT_MIGRATED)),
+    ]
+    for tracked, retired, text in cases:
+        report = ownership.check_migration(text, tracked, retired=retired)
+        buckets = [
+            [p for p in report.shared if p in ownership.A_ASSET_FILES],
+            [e.path for e in report.violations if e.path in ownership.A_ASSET_FILES],
+            list(report.retired),
+            list(report.unexplained),
+            list(report.retired_but_tracked),
+        ]
+        landed = [path for bucket in buckets for path in bucket]
+        assert sorted(landed) == sorted(ownership.A_ASSET_FILES), (tracked, retired)
+        assert len(landed) == len(set(landed)), f"某条资产落进了多个桶：{landed}"
+
+
+def test_an_empty_universe_is_still_not_complete_even_with_retirements():
+    """空 tracked universe 的守卫**不能**被退役登记绕过。
+
+    「全都退役了所以迁移完成」和「枚举出错所以什么都没看到」在朴素实现里同样
+    返回 True，而后者是环境故障，不是迁移成果。
+    """
+    report = ownership.check_migration(
+        codeowners_text(MIGRATED), [], retired=("AGENTS.md",)
+    )
+
+    assert report.checked == ()
+    assert report.retired == ("AGENTS.md",)
+    assert report.unexplained == ()
+    assert report.migration_complete is False
+
+
+def test_the_marker_contract_still_binds_under_retirement():
+    """退役不给 marker 合同开后门。
+
+    marker 在场时仍然要求迁移真正完成；「删掉资产 + 忘了登记退役 + 挂上 marker」
+    必须转红，否则退役机制会成为绕过 `marker_present ⇒ migration_complete` 的路径。
+    """
+    report = ownership.check_migration(
+        codeowners_text(MIGRATED, marker=True), SYNTHETIC_TRACKED_NO_AGENTS, retired=()
+    )
+
+    assert report.marker_present is True
+    assert report.unexplained == ("AGENTS.md",)
+    assert report.migration_complete is False
+    assert report.marker_contract_ok is False
+
+
+def test_the_default_retirement_set_is_read_late_from_the_module_constant(monkeypatch):
+    """不传 `retired` 时必须**在调用时**读模块常量。
+
+    这条是反证跑批逼出来的。原实现把默认值写成 `retired=RETIRED_A_EXACT_FILES`，
+    而 Python 的默认参数在 def 时求值一次——常量当前是空集合，所以「读常量」与
+    「写死成 `()`」今天完全不可判别，跑批里那条变异**存活**。它不是等价变异：
+    3R-b 填充常量之后，早绑定会让生产调用永远看不到已登记的退役，症状是
+    「明明登记了退役，validator 还说 unexplained」。
+
+    monkeypatch 能改变结果，正是晚绑定的可观测证据；早绑定实现过不了这一条。
+    """
+    monkeypatch.setattr(ownership, "RETIRED_A_EXACT_FILES", frozenset({"AGENTS.md"}))
+    report = ownership.check_migration(
+        codeowners_text(MIGRATED), SYNTHETIC_TRACKED_NO_AGENTS
+    )
+
+    assert report.retired == ("AGENTS.md",)
+    assert report.unexplained == ()
+    assert report.migration_complete is True
+
+
+def test_passing_an_explicit_empty_retirement_set_is_not_the_same_as_omitting_it():
+    """显式 `retired=()` 表示「明确没有退役」，与「用仓库当前登记」是两件事。
+
+    把两者合并成一个含义，就没法在用例里表达「假设本仓库尚未退役任何东西」
+    而同时让生产调用继续读真实登记。
+    """
+    monkeypatch_free_report = ownership.check_migration(
+        codeowners_text(MIGRATED), SYNTHETIC_TRACKED_NO_AGENTS, retired=()
+    )
+
+    assert monkeypatch_free_report.retired == ()
+    assert monkeypatch_free_report.unexplained == ("AGENTS.md",)
+    assert monkeypatch_free_report.migration_complete is False
+
+
+# ---------------------------------------------------------------------------
 # 真实仓库：常驻断言（(d)）
 # ---------------------------------------------------------------------------
 
@@ -502,3 +702,29 @@ def test_the_real_a_asset_universe_expands_to_both_forms():
     assert "AGENTS.md" in checked
     assert ".github/CODEOWNERS" in checked
     assert any(p.startswith(".github/workflows/") for p in checked)
+
+
+def test_the_repository_declares_no_retirement_yet():
+    """**3R-a 的非回归钉子。**
+
+    本轮只部署机制，不声明任何退役。这条一旦转红，说明有人在 capability PR 里
+    顺手做了 activation——而 activation 必须是 3R-b 的一次原子迁移，与删除文件、
+    清理引用、落 marker 同批发生。
+    """
+    assert ownership.RETIRED_A_EXACT_FILES == frozenset()
+
+
+def test_the_real_repository_has_nothing_retired_and_nothing_unexplained():
+    """真实仓库在退役维度上的当前姿态，与 `#128` 合并时逐字相同。
+
+    与 `test_the_real_repository_still_has_exactly_one_migration_violation` 分开写：
+    那一条是 `#128` 留下的原始绊线，**不动它**，否则「修正」与「改到通过」不可分辨。
+    本条只补新增字段的当前值。
+    """
+    report = real_report()
+
+    assert report.retired == ()
+    assert report.unexplained == ()
+    assert report.retired_but_tracked == ()
+    assert report.invalid_retirements == ()
+    assert report.migration_complete is False
