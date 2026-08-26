@@ -275,9 +275,16 @@ A_ASSET_PREFIXES = (".github/",)
 #: **退役只对 exact file 成立。** 前缀型资产（`.github/**`）不参与：前缀展开出零条
 #: 路径不是「缺席」，而是 tracked universe 出了问题。把前缀写进这里一律判失败。
 #:
-#: **当前为空是有意的。** 本轮（Round 2 Step 3R-a）只部署机制，不声明任何退役；
-#: 真实仓库的迁移结论必须与部署前逐字相同。填充它是 3R-b 的动作。
-RETIRED_A_EXACT_FILES: frozenset[str] = frozenset()
+#: **只放 `AGENTS.md` 一项。** `CLAUDE.md` 同时退出版本库，但它**从来不是** A_asset
+#: （`#101` issuecomment-5380936372 已裁定它不进 `A_assets`），因此不走退役生命周期：
+#:
+#:     AGENTS.md    historical A_asset  →  retirement lifecycle（本集合）
+#:     CLAUDE.md    never an A_asset    →  delivery-boundary deletion only
+#:
+#: 把 `CLAUDE.md` 一并写进来会让 `invalid_retirements` 永远非空，`migration_complete`
+#: 因此**永远无法为真**——「两份一起删所以两份一起登记」这个直觉造出的是一个不可完成
+#: 的迁移，不是一次更彻底的登记。
+RETIRED_A_EXACT_FILES: frozenset[str] = frozenset({"AGENTS.md"})
 
 #: CODEOWNERS 里声明「本文件的 ownership 已用显式规则表达、算法 C 可以启用」的开关。
 #:

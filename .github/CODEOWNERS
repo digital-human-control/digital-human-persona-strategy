@@ -1,5 +1,14 @@
-# 责任划分按**工作线**，不按 PR 作者身份。规则见 AGENTS.md §5；本文件是路径归属的唯一权威。
+# 责任划分按**工作线**，不按 PR 作者身份。本文件是路径归属的唯一权威。
+#
+# 工作线模型此前写在仓库根的 AGENTS.md §5。该文档已按交付边界退出版本库
+# （#130 / Round 2 3R-b），其规则改由开发者本地 overlay 承载，因此这里不再
+# 指向一个仓库内已不存在的文件——留着会让读者去找一份 clone 里没有的 authority。
 # CODEOWNERS 以**最后**匹配的规则为准，因此默认行必须排在最前。
+#
+# 下面这行是算法 C 的启用开关，必须**整行逐字相等**才识别（见 ownership.py
+# 的 OWNERSHIP_SEMANTICS_MARKER）。它只允许在 A_assets ⊆ C_shared_paths 成立时
+# 存在；`check_migration()` 的 marker_contract_ok 就是这条的执行者。
+# ownership-semantics: explicit-v1
 
 # 默认及公共区域由两位负责人共同维护。
 *                                   @hn666 @Jy1-Xu

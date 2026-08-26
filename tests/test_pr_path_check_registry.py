@@ -139,29 +139,31 @@ def test_the_agent_instruction_denylist_capability_is_deployed():
     _denylist()
 
 
-def test_the_denylist_is_still_empty():
-    """**3R-a 的非回归钉子。**
+def test_the_denylist_names_both_agent_instruction_files():
+    """3R-b 已填充：两份 agent 指令文档都在禁止项里。
 
-    空集合是本轮的全部要点：分治分支永不触发，路径分类行为与部署前逐字相同。
-    填充它是 3R-b 的动作，且必须与「从 publicRootFiles 移除两项」同批发生——
-    只填一半会让退役 PR 卡在自己身上。
+    钉相等而不是包含：多一条会静默扩大禁止面（例如把某个正常根文件误列，导致它
+    只能以删除方式退出）；少一条会给它留一条交付通道。前缀名单保持为空——当前没有
+    任何**目录形态**的 agent 指令资产，凭空加前缀会让判据覆盖不存在的对象。
     """
     exact, prefixes = _denylist()
 
-    assert exact == set(), f"denylist 已被提前填充：{sorted(exact)}"
-    assert prefixes == [], f"denylist 前缀已被提前填充：{prefixes}"
+    assert exact == {"AGENTS.md", "CLAUDE.md"}
+    assert prefixes == []
 
 
-def test_the_two_agent_files_are_still_registered_as_public_root_files():
-    """3R-a **不得**动白名单。
+def test_the_two_agent_files_are_no_longer_public_root_files():
+    """与上一条成对，必须同批落地。
 
-    与上一条成对：一头填 denylist、另一头删白名单，任何一半单独落地都会让
-    退役 PR 自锁或留下重新提交 agent 文件的窗口。
+    一头填 denylist、另一头留着白名单，两个集合会同时包含同一条路径：workflow 的
+    分类先撞 denylist 分支就 `continue`，白名单那条永远走不到，读代码的人却会以为
+    它仍是合法根文件。反过来只删白名单不填 denylist，则留下一个可以把 agent 文件
+    重新提交进来的窗口。
     """
     _, public_root_files = _public_paths(WORKFLOW.read_text(encoding="utf-8"))
 
-    assert "AGENTS.md" in public_root_files
-    assert "CLAUDE.md" in public_root_files
+    assert "AGENTS.md" not in public_root_files
+    assert "CLAUDE.md" not in public_root_files
 
 
 def test_the_workflow_reads_file_status_not_only_filename():

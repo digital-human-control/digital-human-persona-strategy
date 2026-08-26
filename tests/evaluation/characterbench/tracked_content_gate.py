@@ -40,7 +40,7 @@ from evaluation.characterbench.calibration.schema import (
     parse_mapping_candidate_id,
 )
 
-#: 受保护的**逐条**标识键。取自 `AGENTS.md` §3 点名禁止公开的那几类，
+#: 受保护的**逐条**标识键。取自仓库数据边界点名禁止公开的那几类，
 #: 与 `synthetic_provenance.SENSITIVE_KWARGS` 同源。
 PROTECTED_RECORD_KEYS = frozenset({
     "mapping_candidate_id",

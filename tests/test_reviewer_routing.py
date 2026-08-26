@@ -326,21 +326,31 @@ def test_identical_owners_are_still_distinguishable_by_match_kind():
     assert explicit.match_kind == ownership.MATCH_EXPLICIT
 
 
-def test_agents_md_currently_reaches_its_owners_through_the_default_line():
-    """真实 CODEOWNERS 上的迁移**起点**，`#100` Round 2 已实测登记。
+def test_real_default_line_provenance_remains_distinct_from_explicit_shared():
+    """同一命题在**真实** CODEOWNERS 上的形态。上一条用的是合成 fixture。
 
-    与上面的合成用例不同，这条刻意绑真实文件：Round 2 第 3 步给 `AGENTS.md` 补显式
-    多 owner 规则时，本条**必须**跟着改红——那就是迁移生效的信号。改它的正确时机是
-    那一次提交，不是提前放宽。**在此之前它转红，说明有人在计划外改动了责任边界。**
+    算法 C 的分类跑在真实文件上：`fallback-only → unclassified`、
+    `explicit + >1 owner → 共同域`。真实文件里默认行的 owners 恰好等于共同域显式规则的
+    owners，所以这两类在 owners 层面**完全不可分辨**；合成 fixture 绿着、真实文件上两者
+    塌成同一形态时，分类会静默给出错误答案而没有任何用例说话。
+
+    探针用一条**不被任何显式规则覆盖**的路径，不绑具体资产。此前这条绑 `AGENTS.md`
+    并把它记述成「Round 2 迁移起点，第 3 步补显式多 owner 规则时本条必须转红」——那条
+    路径已被方案 B 永久取代：现在走的是 retirement，不会再给 `AGENTS.md` 补显式归属，
+    该资产本身也已按交付边界退出版本库（`#130` / Round 2 3R-b）。
+
+    机械绊线保留，触发条件比原来更宽：默认行被删、默认行 owners 被改、`/.github/` 的
+    显式 owners 被改、或有人新增规则把这条探针路径纳入显式归属——任一都转红。
     """
     real = ownership.parse_codeowners(CODEOWNERS.read_text(encoding="utf-8"))
-    agents = ownership.path_provenance("AGENTS.md", real)
+    fallback = ownership.path_provenance("a/path/nobody/declared.py", real)
     shared_explicit = ownership.path_provenance(".github/scripts/ownership.py", real)
 
-    assert agents.matched_pattern == "*"
-    assert agents.match_kind == ownership.MATCH_FALLBACK
+    assert fallback.matched_pattern == "*"
+    assert fallback.match_kind == ownership.MATCH_FALLBACK
+    assert shared_explicit.matched_pattern == "/.github/"
     assert shared_explicit.match_kind == ownership.MATCH_EXPLICIT
-    assert agents.owners == shared_explicit.owners, (
+    assert fallback.owners == shared_explicit.owners, (
         "两者 owners 相同正是问题所在：只看 owners 的判据分辨不出它们"
     )
 

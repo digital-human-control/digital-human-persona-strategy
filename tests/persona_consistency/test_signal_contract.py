@@ -13,7 +13,7 @@
 本模块与本测试都不定义第二套 envelope。
 
 示例里的 persona_id 与 constraint_id 全部合成（`persona_synthetic_*`）。
-真实 `persona_id` 明文属于 `AGENTS.md` §3 禁止进仓库的内容，测试也不例外。
+真实 `persona_id` 明文属于仓库数据边界禁止进仓库的内容，测试也不例外。
 """
 import sys
 from pathlib import Path
@@ -236,7 +236,7 @@ def test_clear_and_not_applicable_are_not_distinguishable_by_payload():
 def test_projector_removes_the_two_runtime_only_fields():
     """`constraint_ids` 与 `persona_snapshot_ref.persona_id` 不得进入产物。
 
-    两者都撞 `AGENTS.md` §3：constraint_id 形如 `<persona_id>:...`（见
+    两者都撞仓库数据边界：constraint_id 形如 `<persona_id>:...`（见
     `persona_schema/models.py` 对前缀的强制校验），既是明文 persona_id 又是逐条 ID 列表。
     """
     payload = PersonaConsistencyPayload(

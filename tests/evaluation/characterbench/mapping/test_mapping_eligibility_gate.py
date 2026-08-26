@@ -7,7 +7,7 @@
 判断相互背离的记录，任何一处偷偷回读 quality_status 都会让它们变红。
 
 全部使用合成数据：公开 CI 上没有 CharacterBench 原始数据，真实输入的验收留在
-本地受控环境（AGENTS.md 数据边界）。
+本地受控环境（仓库数据边界）。
 """
 from __future__ import annotations
 

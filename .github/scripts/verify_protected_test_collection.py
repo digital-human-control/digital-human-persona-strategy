@@ -63,9 +63,11 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "python-ci.yml"
 #: 属于不同的判据，混进来会让这张名单膨胀到没人愿意维护，进而退化成「从名单里
 #: 删一条」就能绕过。
 #:
-#: Round 2 Step 3R-b 落地后，delivery cleanliness gate 加入本列表。
+#: Round 2 Step 3R-b 已落地，delivery cleanliness gate 因此在列：它守的正是
+#: 「agent 指令资产不得进入版本库」，与收录标准同类。
 PROTECTED_TEST_FILES = (
     "tests/evaluation/characterbench/test_tracked_content_gate.py",
+    "tests/test_delivery_cleanliness.py",
 )
 
 #: 纯信息型调用，不是测试选择。`python -m pytest --version` 在 CI 里真实存在。

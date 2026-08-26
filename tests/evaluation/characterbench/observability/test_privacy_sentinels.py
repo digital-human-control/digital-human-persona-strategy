@@ -34,7 +34,7 @@ from evaluation.characterbench.observability.run_manifest import (
     validate_run_manifest,
 )
 
-#: 一眼可辨的假值。真实角色信息不得进入测试（`AGENTS.md` 数据边界）。
+#: 一眼可辨的假值。真实角色信息不得进入测试（仓库数据边界）。
 #:
 #: 刻意做成「含空格 + CJK」的形状：这正是本项目真实泄露风险的形状（角色名是
 #: 中文、来源正文是长句），也刚好落在投影的拒绝侧。**token 形状的英文短串在

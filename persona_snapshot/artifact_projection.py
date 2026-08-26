@@ -2,7 +2,7 @@
 
 ## 白名单构造，不是「复制后删几个字段」
 
-manifest 里同时住着可公开的版本号与计数，和 `AGENTS.md` §3 明令禁止进仓库的东西
+manifest 里同时住着可公开的版本号与计数，和仓库数据边界明令禁止进仓库的东西
 （`persona_id` 明文、逐条 ID 列表）。删除白名单对**新增字段**是沉默的：manifest 将来
 长出一个字段时，「复制后删这几个」会把它合法带出去。构造式白名单则默认不带。
 
@@ -14,7 +14,7 @@ manifest 里同时住着可公开的版本号与计数，和 `AGENTS.md` §3 明
 
 ## 具名执行者
 
-`AGENTS.md` §3 是一条**声明**。声明没有执行者时，下游任何一个合规的白名单都可能把
+仓库数据边界是一条**声明**。声明没有执行者时，下游任何一个合规的白名单都可能把
 嵌套正文带出去。边界因此由这一个函数承担；删掉它，产物里就会出现 persona 身份。
 
 ## 为什么保留四个来源引用
@@ -57,7 +57,7 @@ ARTIFACT_SAFE_MANIFEST_KEYS: tuple[str, ...] = (
 
 #: 排除项与**理由**一起登记。只列键名时，后来的人无从判断它是被裁定过还是被漏掉。
 ARTIFACT_EXCLUDED_REASONS: dict[str, str] = {
-    "release_scope": "含 persona_ids —— AGENTS.md §3 禁止 persona_id 明文进仓库",
+    "release_scope": "含 persona_ids —— 数据边界禁止 persona_id 明文进仓库",
     "included_personas": "persona_id 列表 —— 同时踩明文与逐条 ID 列表两条",
 }
 

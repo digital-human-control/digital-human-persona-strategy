@@ -112,7 +112,7 @@ def entry(rel: str, text: str) -> tuple[str, bytes]:
 
 
 def test_aggregate_only_document_is_clean():
-    """版本号、计数、布尔、聚合摘要是 `AGENTS.md` §3 明确允许公开的四类。"""
+    """版本号、计数、布尔、聚合摘要是仓库数据边界明确允许公开的四类。"""
     doc = {"schema_version": "v0.1", "record_count": 34, "complete": True,
            "artifact_sha256": "0" * 64}
     assert scan_entries([entry("audits/manifest.json", json.dumps(doc))]) == []
